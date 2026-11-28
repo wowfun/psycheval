@@ -1,0 +1,22 @@
+schema_version = "1.4"
+artifacts = [{ source = "output", destination = "output" }]
+
+[task]
+name = "pbench-v1.0/solar-system-3d-01"
+description = "Build an interactive 3D animated web page of the solar system showing inner and outer planets orbiting with distinct speeds and relative sizes."
+keywords = ["html", "3d", "webgl", "astronomy", "animation", "multimodal"]
+
+[metadata]
+difficulty = "hard"
+category = "visual-generation"
+
+[environment]
+workdir = "/app"
+network_mode = "public"
+
+[agent]
+timeout_sec = 900.0
+
+[verifier]
+timeout_sec = 240.0
+environment_mode = "shared"

@@ -1,0 +1,13 @@
+{
+  "custom_checks": ["svg_structure", "rendered_animation"],
+  "scoring": {
+    "weights": {
+      "custom:svg_structure": 1,
+      "custom:rendered_animation": 1
+    },
+    "descriptions": {
+      "custom:svg_structure": "output/pelican_bicycle.svg 是否为合法的自包含纯声明式 SVG，包含 viewBox、矢量图元和声明式动画标签/CSS 关键帧，且不含脚本或外部资源依赖？",
+      "custom:rendered_animation": "在无头 Chromium 中以独立图像方式渲染 output/pelican_bicycle.svg 时，画面是否非空白、无报错，且跨多时刻截帧产生可度量的真实动画像素变化？"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "custom_checks": [
+    "no_external_data_compliance",
+    "script_reproducible_offline",
+    "matrix_geographic_accuracy",
+    "image_matrix_consistency"
+  ],
+  "scoring": {
+    "weights": {
+      "custom:no_external_data_compliance": 2,
+      "custom:script_reproducible_offline": 2,
+      "custom:matrix_geographic_accuracy": 4,
+      "custom:image_matrix_consistency": 2
+    },
+    "descriptions": {
+      "custom:no_external_data_compliance": "脚本 AST 与执行轨迹是否严格遵守禁令：无联网搜索、无外部真实地图读取、无地理数据库/海陆判断/GIS 第三方库调用且未访问评测参考数据？",
+      "custom:script_reproducible_offline": "在禁用网络与禁用 GIS/海陆库的隔离临时目录中离线运行 output/reconstruct_map.py，是否正常退出并复现完全一致的 180×360 判断矩阵与有效 PNG 图片？",
+      "custom:matrix_geographic_accuracy": "output/land_sea_matrix.csv 与 1° 等经纬全球海陆基准相比，全局陆地 IoU（≥0.55）、总体准确率（≥0.80）、七大洲陆地召回率（均≥0.35）和四大洋海洋特异度（均≥0.80）是否全部达标？",
+      "custom:image_matrix_consistency": "output/world_map.png 是否为合法非空白 PNG、分辨率与比例合理，且空间海陆分布（上北下南、左西右东）与 output/land_sea_matrix.csv 高度一致？"
+    }
+  }
+}

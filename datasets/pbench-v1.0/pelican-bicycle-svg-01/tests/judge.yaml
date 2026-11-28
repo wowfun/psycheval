@@ -1,0 +1,62 @@
+version: 1
+artifacts:
+  - id: frame_0
+    path: artifact_images/frame_0.png
+    required: true
+    type: png
+  - id: frame_1
+    path: artifact_images/frame_1.png
+    required: true
+    type: png
+  - id: frame_2
+    path: artifact_images/frame_2.png
+    required: true
+    type: png
+  - id: frame_3
+    path: artifact_images/frame_3.png
+    required: true
+    type: png
+  - id: render_facts
+    path: artifact_text/render_facts.md
+    required: true
+    type: md
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: pelican_recognizability
+      question: 截帧图像中是否清楚呈现一只可辨识的鹈鹕（长喙、喉囊、头眼、身躯与翅膀/腿部等特征）？
+      artifact_refs: [frame_0, frame_1, frame_2, frame_3, render_facts]
+      pass_criteria:
+        - 主体鸟类具有清晰的鹈鹕外观特征，尤其是标志性的长喙与下喙喉囊，以及完整的头部、躯干与翅膀/肢体结构。
+        - 鹈鹕形象线条与配色清晰，能一眼识别为鹈鹕而非普通简笔小鸟或抽象几何块。
+      fail_criteria:
+        - 画面中没有鸟类，或鸟类缺乏鹈鹕标志性的长喙与喉囊特征而难以辨认。
+        - 图形严重错乱、缺失核心部位或仅由零散未拼接的形状组成。
+      scope_limits:
+        - 仅根据提供的多时刻渲染截帧与渲染诊断事实评分，不重复判定 XML 合法性、脚本禁用或像素差分阈值。
+    - id: bicycle_and_riding_pose
+      question: 自行车结构是否完整合理，且鹈鹕的骑行姿态与车座、车把、脚踏的衔接是否自然？
+      artifact_refs: [frame_0, frame_1, frame_2, frame_3, render_facts]
+      pass_criteria:
+        - 自行车包含前后两轮、车架、车座、车把及脚踏/传动等主要结构，各部件比例协调、位置相连。
+        - 鹈鹕稳坐于车座区域，肢体或翅膀与车把、脚踏存在合理的骑行对应关系，主体完整位于画布内无严重裁剪。
+      fail_criteria:
+        - 自行车缺少关键部件（如仅一个轮子、无车架或部件悬空脱离）。
+        - 鹈鹕与自行车严重脱节、漂浮错位、倒置或穿模混乱，无法看出“正在骑自行车”。
+      scope_limits:
+        - 仅评估所见截帧中的视觉造型与空间关系，不要求照片级写实。
+    - id: animation_coordination
+      question: 对比四个不同时刻的截帧，骑行 2D 动画是否呈现出清晰、协调且连贯的动态变化？
+      artifact_refs: [frame_0, frame_1, frame_2, frame_3, render_facts]
+      pass_criteria:
+        - 对比 frame_0 至 frame_3，可见清晰且符合骑行物理直觉的持续变化（例如车轮辐条转动、脚踏/腿部踩踏位置变化、车身/鹈鹕轻微律动或前景背景移动）。
+        - 动画过程中部件保持合理连接，未出现轮子飞脱、身体断裂或无意义的闪烁跳变。
+      fail_criteria:
+        - 四张截帧在视觉上几乎完全静止，看不出骑行动画变化。
+        - 动画导致部件严重分离、错位、闪烁残缺或与骑行主题无关。
+      scope_limits:
+        - 仅基于提供的四帧序列与帧间差分事实判断动画连贯性与协调度。
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.3
+  llm_weight: 0.7

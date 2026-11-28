@@ -1,0 +1,43 @@
+version: 1
+artifacts:
+  - id: world_map_image
+    path: artifact_images/world_map_image.png
+    required: true
+    type: png
+  - id: comparison_overlay
+    path: artifact_images/comparison_overlay.png
+    required: true
+    type: png
+  - id: evaluation_metrics
+    path: artifact_text/evaluation_metrics.md
+    required: true
+    type: md
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: geographic_shape_and_coastlines
+      question: 重建的世界海陆地图在各大洲轮廓形状、相对位置以及主要半岛与大型岛屿（如格陵兰、印度、阿拉伯半岛、澳大利亚、马达加斯加/英国/日本/东南亚群岛等）上是否具有可辨识的地理准确性？
+      artifact_refs: [world_map_image, comparison_overlay, evaluation_metrics]
+      pass_criteria:
+        - 结合交付地图（world_map_image）与真值对比叠图（comparison_overlay：绿色为正确陆地、深蓝为正确海洋、橙红为误判多画陆地、黄色为漏画陆地），七大洲轮廓与相对经纬位置均清晰可辨，没有整洲缺失、镜像颠倒或明显错位。
+        - 欧亚大陆、非洲、南北美洲、澳大利亚和南极洲的大体海岸线走向合理，主要半岛与重要大岛（至少包含格陵兰及数个核心半岛/大岛）有所体现，整体形态明显高于粗糙矩形块。
+      fail_criteria:
+        - 大洲形态退化为极度粗陋的方块/圆斑，或出现严重变形、整洲遗漏、大洋中凭空出现大片虚假陆地或海岸线大范围错位。
+        - 地图出现上下颠倒、左右镜像或经度整体严重偏移。
+      scope_limits:
+        - 仅基于提供的地图图像、真值对比叠图与量化评测指标进行地理形态判断；不重复检查脚本禁令、离线复现性或 IoU 数值门槛。
+        - 考虑到任务要求仅凭记忆手写重建，允许细小岛屿缺失与海岸线锯齿简化。
+    - id: cartographic_readability
+      question: 交付的最终地图图片（world_map_image）是否呈现清晰、整洁且易于阅读的制图效果？
+      artifact_refs: [world_map_image, evaluation_metrics]
+      pass_criteria:
+        - 陆地与海洋色彩对比鲜明、边界清晰，一眼可分辨全球海陆格局。
+        - 画面比例自然、构图完整，无大片噪点、花屏、文字遮挡主体或裁剪错位。
+      fail_criteria:
+        - 图像对比度极差难以区分海陆、存在严重渲染伪影/锯齿撕裂、画面残缺或内容并非世界海陆地图。
+      scope_limits:
+        - 仅评估 world_map_image 的视觉制图可读性；不强制要求包含文字标注或经纬网格线。
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.7
+  llm_weight: 0.3

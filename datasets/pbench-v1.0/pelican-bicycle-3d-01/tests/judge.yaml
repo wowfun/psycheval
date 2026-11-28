@@ -1,0 +1,62 @@
+version: 1
+artifacts:
+  - id: frame_0
+    path: artifact_images/frame_0.png
+    required: true
+    type: png
+  - id: frame_1
+    path: artifact_images/frame_1.png
+    required: true
+    type: png
+  - id: frame_2
+    path: artifact_images/frame_2.png
+    required: true
+    type: png
+  - id: frame_3
+    path: artifact_images/frame_3.png
+    required: true
+    type: png
+  - id: render_facts
+    path: artifact_text/render_facts.md
+    required: true
+    type: md
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: pelican_3d_form
+      question: 画面中是否呈现出清晰可辨的 3D 鹈鹕造型（包含长喙、喉囊、头眼、躯干与翅膀/肢体）并具有三维立体光照质感？
+      artifact_refs: [frame_0, frame_1, frame_2, frame_3, render_facts]
+      pass_criteria:
+        - 主体明显呈现三维建模与光影层次（立体透视、明暗过渡或阴影），而非纯扁平 2D 贴图。
+        - 鹈鹕具有清晰可辨的长喙、下喙喉囊、头眼、身体和翅膀/双腿，造型完整且视觉美观。
+      fail_criteria:
+        - 画面为空白、纯 2D 平面图形、抽象色块，或无法辨认出鹈鹕形象。
+        - 鹈鹕缺少标志性长喙/喉囊，或几何体破碎、严重重叠失真。
+      scope_limits:
+        - 仅基于提供的多时刻渲染截帧与渲染诊断事实评分，不重复检查 HTTP 服务、canvas 尺寸或 JS 异常计数。
+    - id: bicycle_3d_assembly
+      question: 3D 自行车结构是否完整、比例合理，且鹈鹕的骑行姿态与车辆各部件衔接自然？
+      artifact_refs: [frame_0, frame_1, frame_2, frame_3, render_facts]
+      pass_criteria:
+        - 自行车在三维空间中具备前后车轮、车架、车把、车座与脚踏/曲柄等主要部件，结构连接稳固、无明显散架。
+        - 鹈鹕端坐于车座上，身体朝向与车把、脚踏的骑行姿态合理，整车主体在默认镜头内完整可见。
+      fail_criteria:
+        - 自行车缺失车轮、车架或各部件彼此悬空脱离。
+        - 鹈鹕漂浮于车外、位置错乱或严重穿模，难以识别为骑行状态。
+      scope_limits:
+        - 仅评估所见截帧中的三维建模装配与默认镜头构图。
+    - id: riding_3d_animation
+      question: 对比四个不同时刻的截帧，3D 骑行动画是否呈现连贯、协调且富有生气的动态效果？
+      artifact_refs: [frame_0, frame_1, frame_2, frame_3, render_facts]
+      pass_criteria:
+        - 对比 frame_0 至 frame_3，可见清晰的骑行运动变化（如车轮/辐条转动、脚踏与腿部踩踏、车身起伏、翅膀摆动、场景前行或镜头轻缓运动）。
+        - 运动过程中模型各部分保持正确连接，没有异常撕裂、穿模失控或画面闪烁。
+      fail_criteria:
+        - 四张截帧几乎完全静止，看不出骑行动作。
+        - 动画导致零件飞散、视角完全丢失主体或渲染严重闪烁破损。
+      scope_limits:
+        - 仅基于提供的四帧图像序列与帧间差分事实评估动画表现。
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.3
+  llm_weight: 0.7

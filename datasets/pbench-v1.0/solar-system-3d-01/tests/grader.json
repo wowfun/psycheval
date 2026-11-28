@@ -1,0 +1,13 @@
+{
+  "custom_checks": ["page_runtime", "orbital_motion"],
+  "scoring": {
+    "weights": {
+      "custom:page_runtime": 1,
+      "custom:orbital_motion": 1
+    },
+    "descriptions": {
+      "custom:page_runtime": "通过本地 HTTP 服务在无头 Chromium 中打开 output/index.html 时，是否可见足够尺寸的渲染画布、画面非空白且无未捕获运行时错误（pageerror）？",
+      "custom:orbital_motion": "跨数秒连续采样多时刻截帧时，太阳系 3D 场景是否自动运行并产生可度量的持续公转像素变化？"
+    }
+  }
+}

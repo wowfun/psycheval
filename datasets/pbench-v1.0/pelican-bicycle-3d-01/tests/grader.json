@@ -1,0 +1,13 @@
+{
+  "custom_checks": ["page_runtime", "animated_motion"],
+  "scoring": {
+    "weights": {
+      "custom:page_runtime": 1,
+      "custom:animated_motion": 1
+    },
+    "descriptions": {
+      "custom:page_runtime": "通过本地 HTTP 服务在无头 Chromium 中打开 output/index.html 时，是否可见足够尺寸的渲染画布、画面非空白且无未捕获运行时错误（pageerror）？",
+      "custom:animated_motion": "连续采样多时刻截帧时，3D 场景是否自动播放并产生可度量的持续画面像素变化？"
+    }
+  }
+}

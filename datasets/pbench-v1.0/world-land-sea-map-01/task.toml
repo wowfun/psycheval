@@ -1,0 +1,22 @@
+schema_version = "1.4"
+artifacts = [{ source = "output", destination = "output" }]
+
+[task]
+name = "pbench-v1.0/world-land-sea-map-01"
+description = "Reconstruct a global 1-degree world land/sea map purely from geographic knowledge, delivering an offline runnable script, binary matrix CSV, and rendered PNG map."
+keywords = ["geography", "python", "image", "offline-reconstruction", "multimodal"]
+
+[metadata]
+difficulty = "hard"
+category = "visual-generation"
+
+[environment]
+workdir = "/app"
+network_mode = "public"
+
+[agent]
+timeout_sec = 900.0
+
+[verifier]
+timeout_sec = 240.0
+environment_mode = "shared"

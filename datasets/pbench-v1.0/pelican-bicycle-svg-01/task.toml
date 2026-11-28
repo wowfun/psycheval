@@ -1,0 +1,22 @@
+schema_version = "1.4"
+artifacts = [{ source = "output", destination = "output" }]
+
+[task]
+name = "pbench-v1.0/pelican-bicycle-svg-01"
+description = "Create a self-contained declarative 2D animated SVG depicting a pelican riding a bicycle."
+keywords = ["svg", "2d-animation", "visual-generation", "multimodal"]
+
+[metadata]
+difficulty = "medium"
+category = "visual-generation"
+
+[environment]
+workdir = "/app"
+network_mode = "public"
+
+[agent]
+timeout_sec = 600.0
+
+[verifier]
+timeout_sec = 240.0
+environment_mode = "shared"
