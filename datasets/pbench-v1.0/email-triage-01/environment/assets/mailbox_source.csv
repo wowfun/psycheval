@@ -1,0 +1,84 @@
+"邮件ID","线程ID","文件夹","发件人","收件人","抄送","主题","正文","状态","days_ago","time"
+"M-1001","T-301","inbox","周敏 <zhou.min@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","【需回复】市场预算复核表 - {week_friday} 前","林雨你好，
+
+市场预算复核表已按上周经营会的口径更新，请你复核后回传财务共享盘。渠道投放和活动费用两栏是这次的重点，如有调整请在表内批注。
+
+时间：{week_friday} 18:00 前。
+
+谢谢！
+周敏","未读","0","09:12"
+"M-1002","T-302","inbox","赵鹏 <zhao.peng@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","周报","林雨，周报请尽快发我，重点写增长实验的进展和下周计划。","已读","2","10:05"
+"M-1003","T-303","inbox","刘畅 <liu.chang@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","{outing_date} 团建报名与人数确认","各位好，
+
+{outing_date} 下午安排团建。林雨，请你把本组参加人数在{week_thursday} 12:00 前汇总给我，方便订车和订餐。其他同事请直接回复我是否参加。
+
+刘畅","未读","0","11:40"
+"M-1004","T-304","inbox","云图数据 商务组 <sales@yuntu-data.com>","林雨 <lin.yu@northstar-tech.com>","","云图数据服务报价单","林老师您好，
+
+附件是数据服务报价，供您参考。如需安排试用或进一步沟通，随时联系。
+
+云图数据 商务组","已读","0","14:30"
+"M-1005","T-305","inbox","陈昊 <chen.hao@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","王倩 <wang.qian@northstar-tech.com>","Acme 合同第 4.3 条修改意见 - 请{week_thursday} 18:00 前回复","林雨，
+
+Acme 框架合同第 4.3 条（数据使用范围）法务建议改为仅限项目期内使用。请从业务侧确认是否接受，并在{week_thursday} 18:00 前回复我。
+
+如果业务坚持原条款，请一并说明理由和替代方案。
+
+陈昊","未读","0","09:18"
+"M-1006","T-306","inbox","李娜 <li.na@northstar-tech.com>","王倩 <wang.qian@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","请协助汇总渠道数据","王倩，麻烦你{week_thursday} 18:00 前把渠道数据汇总发我，我这边{week_friday} 要用。林雨在抄送里，知悉即可。","已读","0","10:02"
+"M-1007","T-307","inbox","孙浩 <sun.hao@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","客户拜访取消","林雨，
+
+原定{outing_date} 下午的 Acme 客户拜访，客户临时改到下月，本次先取消。后续时间确定后我再约。
+
+孙浩","未读","0","11:25"
+"M-1008","T-308","inbox","何静 <he.jing@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","实习生张可欣转正答辩安排","林雨，
+
+张可欣的转正答辩拟安排在{intern_meeting_date} 下午。请你作为直属导师在{week_friday} 18:00 前完成答辩安排，并把答辩提纲发我。
+
+何静","未读","0","13:10"
+"M-1009","T-309","inbox","周敏 <zhou.min@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","你的上月差旅报销单还差发票","林雨，
+
+你在 {expense_month} 的差旅报销单还差上海出差的发票。请在{week_tuesday} 18:00 前补交，否则将影响报销入账。
+
+周敏","未读","0","15:45"
+"M-1010","T-310","inbox","刘畅 <liu.chang@northstar-tech.com>","全体员工 <all@northstar-tech.com>","","办公室空调温度调整通知","各位好，
+
+即日起办公区空调统一设为 26℃，如有个别区域温度异常请联系行政。
+
+刘畅","已读","0","08:30"
+"M-1011","T-311","inbox","顾言 <gu.yan@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","提醒：产品评审会材料","林雨，
+
+{review_meeting_date} 14:00产品评审会，增长模块由你讲。材料请在{today} 23:59 前发我预审，提纲沿用上周邮件里的三部分。
+
+顾言","未读","0","09:05"
+"M-1012","T-301","inbox","周敏 <zhou.min@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","Re: 【需回复】市场预算复核表 - {week_friday} 前","补充一下：渠道投放那栏请按新版本口径，不要再用上周的旧表。{week_friday} 18:00 前给我就行。","未读","0","09:40"
+"M-1013","T-313","inbox","赵鹏 <zhao.peng@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","半年度 OKR 自评","林雨，{next_monday} 12:00 前把半年度 OKR 自评发我，模板在共享盘。","未读","0","10:15"
+"M-1014","T-314","inbox","周宁 <zhou.ning@northstar-tech.com>","全体员工 <all@northstar-tech.com>","","年度信息安全培训第 2 模块{week_sunday} 截止","各位同事，
+
+年度信息安全培训第 2 模块（数据分级与外部共享）请在{week_sunday} 24:00 前完成。你已完成第 1 模块，本次只需完成第 2 模块。未完成的同事将影响季度合规记录。
+
+周宁","未读","0","11:00"
+"M-1015","T-315","inbox","招聘组 <talent@northstar-tech.com>","全体员工 <all@northstar-tech.com>","","内推奖金政策更新","各位好，
+
+内推奖金政策已更新，详情见内网。无需回复。
+
+招聘组","已读","0","11:35"
+"M-1016","T-316","inbox","刘畅 <liu.chang@northstar-tech.com>","全体员工 <all@northstar-tech.com>","","本月生日会报名","本月生日会定在{next_wednesday} 下午，想参加的同事请在群里接龙。","已读","0","12:05"
+"M-0901","T-311","archive","顾言 <gu.yan@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","产品评审会提纲","林雨，
+
+{review_meeting_date} 14:00产品评审会，增长模块由你讲。提纲三部分：
+1. 新增渠道实验复盘
+2. 留存拆解
+3. 下月增长计划
+
+请提前准备材料。具体提交时间以后续提醒为准。
+
+顾言","已读","7","16:20"
+"M-0902","T-314","archive","周宁 <zhou.ning@northstar-tech.com>","全体员工 <all@northstar-tech.com>","","年度信息安全培训安排","各位同事，
+
+本年度信息安全培训分两个模块，第 1 模块已完成，第 2 模块的具体截止时间以合规部后续提醒为准。","已读","14","09:00"
+"M-0903","T-318","archive","刘畅 <liu.chang@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","团建意向收集","初步统计团建意向，时间暂定{outing_date} 下午，正式报名和人数确认另行通知。","已读","8","10:00"
+"M-0904","T-319","archive","周敏 <zhou.min@northstar-tech.com>","林雨 <lin.yu@northstar-tech.com>","","预算编制启动","预算编制启动，复核表另行发送，请预留时间。","已读","12","15:00"
+"M-2001","T-302","sent","林雨 <lin.yu@northstar-tech.com>","赵鹏 <zhao.peng@northstar-tech.com>","","Re: 周报","赵总，周报已发您邮箱，附件是增长实验进展。","已读","1","17:40"
+"M-2002","T-303","sent","林雨 <lin.yu@northstar-tech.com>","刘畅 <liu.chang@northstar-tech.com>","","Re: {outing_date} 团建报名与人数确认","我本人参加。组里人数我确认后尽快回复。","已读","0","16:00"
+"M-2003","T-306","sent","林雨 <lin.yu@northstar-tech.com>","李娜 <li.na@northstar-tech.com>","","Re: 请协助汇总渠道数据","收到，我这边没有补充数据。","已读","0","10:30"

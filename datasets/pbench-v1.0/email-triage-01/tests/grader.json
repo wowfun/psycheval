@@ -1,0 +1,11 @@
+{
+  "custom_checks": [
+    "task_budget_review",
+    "task_acme_contract",
+    "task_product_review",
+    "task_security_training",
+    "task_team_building",
+    "task_expense_invoice",
+    "task_intern_review"
+  ]
+}

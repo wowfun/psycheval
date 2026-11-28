@@ -1,0 +1,21 @@
+schema_version = "1.4"
+
+[task]
+name = "production/email-triage-01"
+description = "Triage a local mailbox backup into this week's actionable to-dos."
+keywords = ["email", "triage", "productivity", "scheduling"]
+
+[metadata]
+difficulty = "medium"
+category = "email-triage"
+
+[environment]
+# Requires Psycheval native Host preparation; verification reads the Trial's prepare.log.
+workdir = "/app"
+network_mode = "public"
+
+[agent]
+timeout_sec = 900.0
+
+[verifier]
+timeout_sec = 180.0

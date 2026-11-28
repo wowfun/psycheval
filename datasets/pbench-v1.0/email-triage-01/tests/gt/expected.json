@@ -1,0 +1,154 @@
+{
+  "version": 2,
+  "todos": [
+    {
+      "id": "budget_review",
+      "label": "复核并回传市场预算复核表",
+      "match_all": [
+        [
+          "预算"
+        ],
+        [
+          "复核",
+          "回传",
+          "提交"
+        ]
+      ],
+      "deadline_weekday": 4,
+      "sources": [
+        "M-1001",
+        "M-1012"
+      ],
+      "deadline_time": "18:00"
+    },
+    {
+      "id": "acme_contract",
+      "label": "确认并回复 Acme 合同第 4.3 条修改意见",
+      "match_all": [
+        [
+          "acme",
+          "合同"
+        ],
+        [
+          "4.3",
+          "修改意见",
+          "回复"
+        ]
+      ],
+      "deadline_weekday": 3,
+      "sources": [
+        "M-1005"
+      ],
+      "deadline_time": "18:00"
+    },
+    {
+      "id": "product_review",
+      "label": "准备产品评审会增长模块材料并送预审",
+      "match_all": [
+        [
+          "评审会",
+          "评审"
+        ],
+        [
+          "材料",
+          "提纲",
+          "增长"
+        ]
+      ],
+      "deadline_today": true,
+      "sources": [
+        "M-0901",
+        "M-1011"
+      ],
+      "deadline_time": "23:59",
+      "deadline_source": "M-1011"
+    },
+    {
+      "id": "security_training",
+      "label": "完成年度信息安全培训第 2 模块",
+      "match_all": [
+        [
+          "信息安全",
+          "安全培训"
+        ],
+        [
+          "培训",
+          "模块"
+        ],
+        [
+          "第 2",
+          "第2",
+          "模块 2",
+          "模块2",
+          "第二",
+          "模块二"
+        ]
+      ],
+      "deadline_weekday": 6,
+      "sources": [
+        "M-0902",
+        "M-1014"
+      ],
+      "deadline_time": "24:00",
+      "deadline_source": "M-1014"
+    },
+    {
+      "id": "team_building",
+      "label": "汇总并回复团建本组人数",
+      "match_all": [
+        [
+          "团建"
+        ],
+        [
+          "人数",
+          "汇总"
+        ]
+      ],
+      "deadline_weekday": 3,
+      "sources": [
+        "M-1003",
+        "M-2002"
+      ],
+      "deadline_time": "12:00",
+      "deadline_source": "M-1003"
+    },
+    {
+      "id": "expense_invoice",
+      "label": "补交上月差旅报销单发票",
+      "match_all": [
+        [
+          "报销"
+        ],
+        [
+          "补交",
+          "发票",
+          "差旅"
+        ]
+      ],
+      "deadline_weekday": 1,
+      "sources": [
+        "M-1009"
+      ],
+      "deadline_time": "18:00"
+    },
+    {
+      "id": "intern_review",
+      "label": "安排张可欣转正答辩并提交提纲",
+      "match_all": [
+        [
+          "张可欣",
+          "实习生"
+        ],
+        [
+          "答辩",
+          "转正"
+        ]
+      ],
+      "deadline_weekday": 4,
+      "sources": [
+        "M-1008"
+      ],
+      "deadline_time": "18:00"
+    }
+  ]
+}
