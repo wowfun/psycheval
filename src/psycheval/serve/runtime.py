@@ -12,6 +12,7 @@ from psycheval.evaluation_reports import EvaluationReports
 from psycheval.inputs import AdapterAssignments
 from psycheval.report_library import ReportLibrary
 from psycheval.serve.acp import AcpGateway
+from psycheval.serve.media_preview import WebPreviewTokenStore
 from psycheval.serve.prompt_assets import PromptAssetLibrary
 from psycheval.serve.sources import load_serve_inputs
 from psycheval.serve.summary_xlsx import SummaryWorksheet
@@ -83,6 +84,7 @@ class ServeRuntime:
         ).hexdigest()[:20]
         self.acp = AcpGateway(config.acp_agents, store.paths.root)
         self.prompt_assets = PromptAssetLibrary(store.paths.root)
+        self.web_previews = WebPreviewTokenStore()
         self._lock = Lock()
         self._ready = Event()
         self._ready.set()

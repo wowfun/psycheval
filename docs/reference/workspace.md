@@ -366,15 +366,32 @@ same inventory, but the entire Dataset workbench is read-only: Task creation,
 rename, archive, restore, deletion, file writes, and manifest synchronization are
 rejected at the server boundary. A Dataset selected through a symlink is stored
 as its strict physical directory; hand-authored configured paths still reject
-symlink traversal. Each Task file entry separates text-preview capability from
-editability: regular UTF-8 files within the text-size limit can be previewed even
-in read-only Datasets. Binary and oversized files expose metadata only. Clients
-enable editing only when both the file and the current view permit it.
-The Home and Dataset Task browsers share the Verification browser's Markdown
-preview: complete `.md` and `.markdown` files open rendered, with a raw-text
-toggle. Task editing uses the raw view and preserves drafts when switching views.
-Embedded HTML remains literal text. These file browsers expose no per-file
-download controls. For direct localhost administrator sessions, the Verification
+symlink traversal. Each Task file entry separates preview capability (`preview_kind`: `text`,
+`image`, `svg`, `html`, or `null`) from editability: regular UTF-8 files within
+the text-size limit can be previewed (and edited when writable), raster and
+animated images (`.png`, `.apng`, `.gif`, `.webp`, `.jpg`, `.jpeg`, `.avif`,
+`.bmp`, `.ico`) within the media limit preview read-only, and `.svg` / `.html`
+/ `.htm` files open in visual preview with a Raw toggle (preserving text
+editing when permitted). Binary and oversized files expose metadata only.
+Clients enable editing only when both the file and the current view permit it.
+The Home, Jobs, and Dataset Task browsers share the Verification browser's
+Markdown, image (including animated), SVG, and sandboxed web-page previews:
+complete `.md` and `.markdown` files open rendered with a Raw toggle; `.svg`
+files render safely with script execution disabled over read-only raw routes
+that emit no cross-origin read grants; `.html` and `.htm` files render inside a
+`sandbox="allow-scripts"` iframe over short-lived, unguessable, directory-scoped
+preview URLs (`/api/media-preview/{token}/{path}`) minted inside the same-origin
+file-tree response. Those scoped preview routes revalidate current files on
+every request, forbid escaping the HTML file's directory (and block `tests/`
+from Task-root previews unless the HTML itself lives under `tests/`), and emit
+credential-less `Access-Control-Allow-Origin: null` with `Vary: Origin` only
+when requested from an opaque `null` origin so sibling ES modules and
+subresources load without exposing raw APIs to third-party sites or unrelated
+files. Image, SVG, and web-page previews provide an Expand control that opens
+an in-page full-viewport modal with Escape/backdrop dismissal, focus
+restoration, and replay/reload controls. Task editing uses the raw view and
+preserves drafts when switching views; embedded HTML inside Markdown remains
+literal text. These file browsers expose no per-file download controls. For direct localhost administrator sessions, the Verification
 and Task file preview headers offer a Reveal in file manager action for the
 currently selected file (including images and metadata-only binary files).
 The server enforces administrator access, same-origin JSON guards, a direct

@@ -645,6 +645,59 @@ def write_verification_trial(root: Path) -> None:
         encoding="utf-8",
     )
     (verifier / "raw_artifacts/report.xlsx").write_bytes(b"fixture workbook")
+    if os.environ.get("PEVAL_E2E_MEDIA") == "1":
+        from PIL import Image, ImageDraw
+
+        (task / "assets").mkdir(exist_ok=True)
+        (trial / "artifacts/demo").mkdir(parents=True, exist_ok=True)
+        (verifier / "artifact_images").mkdir(parents=True, exist_ok=True)
+
+        frames = []
+        for idx, color in enumerate(((40, 120, 220), (220, 140, 40))):
+            img = Image.new("RGB", (160, 100), (245, 248, 255))
+            draw = ImageDraw.Draw(img)
+            draw.ellipse((20 + idx * 40, 20, 80 + idx * 40, 80), fill=color)
+            frames.append(img)
+        frames[0].save(verifier / "artifact_images/frame_0.png", format="PNG")
+        frames[0].save(
+            verifier / "artifact_images/preview.webp",
+            format="WEBP",
+            save_all=True,
+            append_images=frames[1:],
+            duration=300,
+            loop=0,
+        )
+        frames[0].save(task / "assets/banner.png", format="PNG")
+        svg_markup = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">'
+            '<rect width="200" height="120" fill="#eef6ff"/>'
+            '<circle cx="60" cy="60" r="24" fill="#e67e22">'
+            '<animate attributeName="cx" values="50;150;50" dur="1.5s" repeatCount="indefinite"/>'
+            "</circle></svg>"
+        )
+        (trial / "artifacts/demo/pelican.svg").write_text(svg_markup, encoding="utf-8")
+        (task / "assets/icon.svg").write_text(svg_markup, encoding="utf-8")
+        html_markup = (
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<link rel='stylesheet' href='./style.css'></head>"
+            "<body><h1 id='title'>Sandboxed Preview</h1>"
+            "<p id='status'>waiting</p><script src='./app.js'></script>"
+            "<script type='module'>import { suffix } from './mod.mjs';"
+            "document.getElementById('status').textContent += suffix;</script>"
+            "</body></html>"
+        )
+        css_markup = (
+            "body { font-family: sans-serif; background: #f8fafc; color: #0f172a; }"
+        )
+        js_markup = (
+            "document.getElementById('status').textContent = 'sibling-script-ran';"
+        )
+        mjs_markup = "export const suffix = '+esm';"
+        for folder in (trial / "artifacts/demo", task / "assets"):
+            (folder / "index.html").write_text(html_markup, encoding="utf-8")
+            (folder / "style.css").write_text(css_markup, encoding="utf-8")
+            (folder / "app.js").write_text(js_markup, encoding="utf-8")
+            (folder / "mod.mjs").write_text(mjs_markup, encoding="utf-8")
     (verifier / "reward.json").write_text('{"reward":0.676}', encoding="utf-8")
     (verifier / "judge").mkdir()
     (verifier / "judge/rubric-0001.json").write_text(

@@ -1091,4 +1091,13 @@ EN_MESSAGES: dict[str, str] = {
     "comment_step": "Step",
     "comment_body_required": "Enter a comment before saving",
     "comment_conflict": "Comment changed elsewhere; reload to see the latest version.",
+    "harbor_image": "image",
+    "media_expand": "Expand",
+    "media_expand_hint": "Click to expand preview",
+    "media_replay": "Replay",
+    "media_reload": "Reload",
+    "media_zoom_fit": "Fit",
+    "media_zoom_actual": "100%",
+    "media_web_preview": "Web page preview",
+    "media_html_dirty_notice": "Showing last saved version — save to update HTML preview",
 }

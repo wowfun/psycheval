@@ -90,7 +90,7 @@ def test_raster_previews_and_download_limits_are_explicit(tmp_path):
     assert image.media_type == "image/png"
     assert image.content == b"\x89PNG\r\n"
     svg = rows["artifacts/page.svg"]
-    assert svg["preview_kind"] == "text"
+    assert svg["preview_kind"] == "svg"
     assert read_verification_file(trial, tmp_path, svg["id"])["content"].startswith(
         "<svg"
     )
@@ -98,6 +98,275 @@ def test_raster_previews_and_download_limits_are_explicit(tmp_path):
     assert not binary["previewable"] and not binary["downloadable"]
     with pytest.raises(ValueError, match="exceeds"):
         read_verification_file(trial, tmp_path, binary["id"], download=True)
+
+
+def test_verification_raw_preview_serves_html_svg_and_assets_with_strict_csp(
+    tmp_path,
+):
+    trial = tmp_path / "jobs/job/trial"
+    write_evidence_trial(trial, result={"verifier_result": {"rewards": {"reward": 1}}})
+    (trial / "artifacts/site").mkdir(parents=True)
+    (trial / "artifacts/site/index.html").write_text(
+        '<!doctype html><script src="./app.js"></script>', encoding="utf-8"
+    )
+    (trial / "artifacts/site/app.js").write_text("console.log('ok');", encoding="utf-8")
+    (trial / "artifacts/anim.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle r="4"/></svg>',
+        encoding="utf-8",
+    )
+    (trial / "verifier/artifact_images").mkdir(parents=True)
+    (trial / "verifier/artifact_images/preview.webp").write_bytes(
+        b"RIFF\x10\x00\x00\x00WEBPVP8 \x00\x00\x00\x00"
+    )
+    store = open_workspace_state(str(tmp_path / "workspace"))
+    runtime = ServeRuntime(
+        store,
+        ToolConfig(
+            workspace_root=str(tmp_path / "workspace"),
+            harbor_mounts=(HarborMount(id="jobs", path=str(tmp_path / "jobs")),),
+        ),
+    )
+    runtime.catalog.reconcile()
+    key = runtime.catalog.query(CatalogQuery()).items[0].source_key
+    server = LocalHTTPServer(("127.0.0.1", 0), make_handler(runtime))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        try:
+            conn.request("GET", path, headers=headers or {})
+            resp = conn.getresponse()
+            return (
+                resp.status,
+                {k.lower(): v for k, v in resp.getheaders()},
+                resp.read(),
+            )
+        finally:
+            conn.close()
+
+    try:
+        status, _, body = request(f"/api/verification-files/{key}")
+        assert status == 200
+        rows = {row["path"]: row for row in json.loads(body)["tree"]}
+        assert rows["artifacts/site/index.html"]["preview_kind"] == "html"
+        assert rows["artifacts/anim.svg"]["preview_kind"] == "svg"
+        assert rows["verifier/artifact_images/preview.webp"]["preview_kind"] == "image"
+
+        status, headers, body = request(
+            f"/api/verification-files/{key}/raw/artifacts/site/index.html"
+        )
+        assert status == 200
+        assert headers["content-type"].startswith("text/html")
+        assert "sandbox allow-scripts" in headers["content-security-policy"]
+        assert "allow-same-origin" not in headers["content-security-policy"]
+        assert headers["content-disposition"].startswith("inline")
+
+        status, headers, _ = request(
+            f"/api/verification-files/{key}/raw/artifacts/site/app.js"
+        )
+        assert status == 200
+        assert headers["content-type"].startswith("application/javascript")
+
+        status, headers, _ = request(
+            f"/api/verification-files/{key}/raw/artifacts/anim.svg"
+        )
+        assert status == 200
+        assert headers["content-type"] == "image/svg+xml"
+        assert headers["content-security-policy"].startswith(
+            "sandbox; default-src 'none'"
+        )
+
+        # Rejects ?download=true, omits CORS on /raw/, and rejects disallowed roots
+        status, headers, _ = request(
+            f"/api/verification-files/{key}/raw/artifacts/site/app.js",
+            headers={"Origin": "null"},
+        )
+        assert status == 200
+        assert "access-control-allow-origin" not in headers
+
+        # HTML items expose directory-scoped capability preview_url
+        html_entry = rows["artifacts/site/index.html"]
+        preview_url = html_entry["preview_url"]
+        assert preview_url.startswith("/api/media-preview/")
+        assert preview_url.endswith("/index.html")
+        assert "preview_url" not in rows["artifacts/anim.svg"]
+        token = preview_url.split("/")[3]
+
+        status, headers, body = request(
+            f"/api/media-preview/{token}/app.js", headers={"Origin": "null"}
+        )
+        assert status == 200
+        assert b"console.log('ok')" in body
+        assert headers.get("access-control-allow-origin") == "null"
+        assert "access-control-allow-credentials" not in headers
+        assert headers.get("vary") == "Origin"
+
+        status, headers, _ = request(
+            f"/api/media-preview/{token}/app.js",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert status == 200
+        assert "access-control-allow-origin" not in headers
+
+        # Scoped token cannot escape artifacts/site/ into sibling or verifier files
+        assert request(f"/api/media-preview/{token}/../anim.svg")[0] == 404
+        assert request(f"/api/media-preview/{token}/../result.json")[0] == 404
+        assert request(f"/api/media-preview/{token}/verifier/score.json")[0] == 404
+        assert request("/api/media-preview/invalid-token-000000000000/app.js")[0] == 404
+        assert request(f"/api/media-preview/{token}/index.html?download=true")[0] == 400
+
+        assert (
+            request(
+                f"/api/verification-files/{key}/raw/artifacts/anim.svg?download=true"
+            )[0]
+            == 400
+        )
+        assert request(f"/api/verification-files/{key}/raw/result.json")[0] == 404
+        assert (
+            request(f"/api/verification-files/{key}/raw/verifier/../result.json")[0]
+            == 404
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        runtime.close()
+        store.close()
+
+
+def test_task_raw_preview_route_and_guest_visibility_preserve_preview_kind(tmp_path):
+    from tests.peval.test_harbor_evidence import write_task
+
+    dataset_dir = tmp_path / "ds"
+    task_dir = dataset_dir / "media-task"
+    write_task(task_dir, "org/media-task")
+    (task_dir / "assets").mkdir()
+    (task_dir / "assets/sample.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    (task_dir / "assets/anim.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle r="8"/></svg>',
+        encoding="utf-8",
+    )
+    (task_dir / "assets/page.html").write_text(
+        '<!doctype html><script src="./script.js"></script>', encoding="utf-8"
+    )
+    (task_dir / "assets/script.js").write_text("window.__ok = true;", encoding="utf-8")
+    (task_dir / "root.html").write_text(
+        "<!doctype html><h1>root</h1>", encoding="utf-8"
+    )
+    (task_dir / "tests").mkdir(exist_ok=True)
+    (task_dir / "tests/secret_gt.json").write_text('{"gt": 1}', encoding="utf-8")
+
+    store = open_workspace_state(str(tmp_path / "workspace"))
+    runtime = ServeRuntime(
+        store,
+        ToolConfig(
+            workspace_root=str(tmp_path / "workspace"),
+            harbor_datasets=(HarborDataset(id="ds", path=str(dataset_dir)),),
+        ),
+    )
+    server = LocalHTTPServer(
+        ("127.0.0.1", 0), make_handler(runtime, access=ServeAccess("secret"))
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        try:
+            conn.request("GET", path, headers=headers or {})
+            resp = conn.getresponse()
+            return (
+                resp.status,
+                {k.lower(): v for k, v in resp.getheaders()},
+                resp.read(),
+            )
+        finally:
+            conn.close()
+
+    try:
+        # Guest visibility retains preview_kind for media files
+        status, _, body = request("/api/harbor/datasets/ds/tasks/media-task")
+        assert status == 200
+        tree = {row["path"]: row for row in json.loads(body)["tree"]}
+        assert tree["assets/sample.png"]["preview_kind"] == "image"
+        assert tree["assets/sample.png"]["previewable"] is True
+        assert tree["assets/sample.png"]["editable"] is False
+        assert tree["assets/anim.svg"]["preview_kind"] == "svg"
+        assert tree["assets/page.html"]["preview_kind"] == "html"
+
+        # Raw routes serve with strict CSP and reject ?download=true
+        status, headers, _ = request(
+            "/api/harbor/datasets/ds/tasks/media-task/raw/assets/page.html"
+        )
+        assert status == 200
+        assert "sandbox allow-scripts" in headers["content-security-policy"]
+        assert "allow-same-origin" not in headers["content-security-policy"]
+        assert headers["content-disposition"].startswith("inline")
+
+        status, headers, _ = request(
+            "/api/harbor/datasets/ds/tasks/media-task/raw/assets/anim.svg"
+        )
+        assert status == 200
+        assert headers["content-type"] == "image/svg+xml"
+        assert headers["content-security-policy"].startswith(
+            "sandbox; default-src 'none'"
+        )
+
+        # /raw/ never grants cross-origin reads even for Origin: null
+        status, headers, _ = request(
+            "/api/harbor/datasets/ds/tasks/media-task/raw/assets/script.js",
+            headers={"Origin": "null"},
+        )
+        assert status == 200
+        assert "access-control-allow-origin" not in headers
+
+        # Scoped capability URL grants Origin: null only within the HTML's directory
+        assets_preview = tree["assets/page.html"]["preview_url"]
+        assert assets_preview.startswith("/api/media-preview/")
+        assets_token = assets_preview.split("/")[3]
+
+        status, headers, _ = request(
+            f"/api/media-preview/{assets_token}/script.js",
+            headers={"Origin": "null"},
+        )
+        assert status == 200
+        assert headers.get("access-control-allow-origin") == "null"
+        assert "access-control-allow-credentials" not in headers
+        assert headers.get("vary") == "Origin"
+
+        status, headers, _ = request(
+            f"/api/media-preview/{assets_token}/script.js",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert status == 200
+        assert "access-control-allow-origin" not in headers
+
+        # Task-root HTML preview cannot read tests/ ground truth
+        root_preview = tree["root.html"]["preview_url"]
+        root_token = root_preview.split("/")[3]
+        assert (
+            request(f"/api/media-preview/{root_token}/tests/secret_gt.json")[0] == 404
+        )
+        assert (
+            request(f"/api/media-preview/{assets_token}/../tests/secret_gt.json")[0]
+            == 404
+        )
+
+        status, _, _ = request(
+            "/api/harbor/datasets/ds/tasks/media-task/raw/assets/sample.png?download=true"
+        )
+        assert status == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        runtime.close()
+        store.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows junction")

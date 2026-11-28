@@ -22,10 +22,14 @@ from psycheval.serve.api_http import (
     json_response,
 )
 from psycheval.serve.api_models import EmptyRequest
+from psycheval.serve.api_support import harbor_workspace
 from psycheval.serve.file_reveal import FileRevealUnavailable
+from psycheval.serve.harbor_workspace import HarborNotFoundError
+from psycheval.serve.media_preview import preview_response, safe_preview_subpath
 from psycheval.serve.runtime import ServeRuntime
 from psycheval.state.verification_files import (
     read_verification_file,
+    read_verification_raw_file,
     resolve_verification_file_path,
     verification_file_tree,
 )
@@ -51,12 +55,86 @@ def register_verification_routes(app: FastAPI) -> None:
     @app.get("/api/verification-files/{source_key}")
     @access(GUEST_ACCESS)
     def verification_files(request: Request, source_key: str) -> JSONResponse:
+        runtime: ServeRuntime = request.app.state.runtime
         try:
-            location = verification_location(request.app.state.runtime, source_key)
+            location = verification_location(runtime, source_key)
             tree = verification_file_tree(*location) if location else []
         except (OSError, ValueError) as exc:
             raise ProblemException(404, str(exc)) from exc
+        runtime.web_previews.attach_html_preview_urls(
+            tree, kind="verification", base_scope=(source_key,)
+        )
         return json_response({"tree": tree})
+
+    @app.get("/api/verification-files/{source_key}/raw/{file_path:path}")
+    @access(GUEST_ACCESS)
+    def verification_raw_file(
+        request: Request,
+        source_key: str,
+        file_path: str,
+        download: str | None = None,
+    ) -> Response:
+        if download is not None:
+            raise ProblemException(
+                400, "Verification raw previews do not support downloads"
+            )
+        try:
+            location = verification_location(request.app.state.runtime, source_key)
+            if location is None:
+                raise ValueError("source has no retained verification files")
+            path, content = read_verification_raw_file(*location, file_path)
+        except (OSError, ValueError) as exc:
+            raise ProblemException(404, str(exc)) from exc
+        return preview_response(path.name, content, path=path)
+
+    @app.get("/api/media-preview/{token}/{file_path:path}")
+    @access(GUEST_ACCESS)
+    def scoped_media_preview(
+        request: Request,
+        token: str,
+        file_path: str,
+        download: str | None = None,
+    ) -> Response:
+        if download is not None:
+            raise ProblemException(400, "Sandboxed previews do not support downloads")
+        runtime: ServeRuntime = request.app.state.runtime
+        grant = runtime.web_previews.resolve(token)
+        if grant is None:
+            raise ProblemException(404, "Preview session unavailable")
+        try:
+            subpath = safe_preview_subpath(file_path)
+            if grant.kind == "verification":
+                source_key, dir_posix = grant.scope
+                location = verification_location(runtime, source_key)
+                if location is None:
+                    raise ValueError("source has no retained verification files")
+                relative = (
+                    f"{dir_posix}/{subpath.as_posix()}"
+                    if dir_posix
+                    else subpath.as_posix()
+                )
+                path, content = read_verification_raw_file(*location, relative)
+            else:
+                dataset_id, task, dir_posix = grant.scope
+                if not dir_posix and subpath.parts[0] == "tests":
+                    raise ValueError("task-root preview cannot read tests/")
+                relative = (
+                    f"{dir_posix}/{subpath.as_posix()}"
+                    if dir_posix
+                    else subpath.as_posix()
+                )
+                path, content = harbor_workspace(runtime.store, runtime).read_raw_file(
+                    dataset_id, task, relative
+                )
+        except (HarborNotFoundError, OSError, ValueError) as exc:
+            raise ProblemException(404, str(exc)) from exc
+        return preview_response(
+            path.name,
+            content,
+            path=path,
+            request_origin=request.headers.get("origin"),
+            allow_opaque_origin_cors=True,
+        )
 
     @app.get(
         "/api/verification-files/{source_key}/{file_id}",

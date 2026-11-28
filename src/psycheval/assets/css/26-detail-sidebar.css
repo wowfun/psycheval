@@ -108,6 +108,8 @@
 .verification-notice { margin:0; padding:10px; font-size:12px; overflow-wrap:anywhere; }
 .verification-content { grid-row:3; min-height:0; min-width:0; overflow:auto; }
 .verification-content>img { display:block; max-width:100%; height:auto; }
+.detail-sidebar .media-preview-web, .collection-sidebar .media-preview-web { height:100%; min-height:280px; }
+.detail-sidebar .media-preview-frame, .collection-sidebar .media-preview-frame { min-height:260px; }
 .verification-raw { margin:0; max-height:none; overflow:visible; padding:12px; font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
 .json-view { padding:12px; font:12px/1.6 var(--mono); overflow-wrap:anywhere; }
 .json-view summary { cursor:pointer; padding:3px 0; }

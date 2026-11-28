@@ -173,7 +173,10 @@ browser shares file-tree, scoring-file preview, scoring-item comment, and
 selection primitives between Datasets Task editing/browsing, Home Trial Task
 inspection, and read-only verification; format renderers interpret selected
 retained documents without changing the canonical score projection.
-Verifier artifact previews and downloads use that Verification file boundary.
+Verifier artifact previews and downloads use that Verification file boundary;
+`serve.media_preview` owns shared inline media CSP headers, zero-CORS raw image
+and SVG responses, and bounded directory-scoped capability tokens for sandboxed
+HTML previews.
 
 The browser UI is one persistent document. The server renders every page shell
 allowed for the current role and the requested route selects the initial page;

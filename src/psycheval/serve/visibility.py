@@ -334,7 +334,15 @@ def _project_harbor_task_summary(value: dict[str, Any]) -> dict[str, Any]:
 def _project_harbor_file(value: dict[str, Any]) -> dict[str, Any]:
     return {
         key: value[key]
-        for key in ("path", "kind", "size", "previewable", "editable")
+        for key in (
+            "path",
+            "kind",
+            "size",
+            "preview_kind",
+            "previewable",
+            "editable",
+            "preview_url",
+        )
         if key in value
     }
 

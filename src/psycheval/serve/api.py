@@ -169,6 +169,7 @@ from psycheval.serve.harbor_workspace import (
     HarborWorkspaceError,
     config_revision,
 )
+from psycheval.serve.media_preview import preview_response
 from psycheval.serve.path_inputs import source_path_lines
 from psycheval.serve.path_picker import PathPickerUnavailable, pick_file_paths
 from psycheval.serve.payloads import (
@@ -1447,6 +1448,9 @@ def _register_harbor_routes(app: FastAPI) -> None:
     def harbor_task(request: Request, dataset_id: str, task: str) -> JSONResponse:
         runtime: ServeRuntime = request.app.state.runtime
         payload = harbor_workspace(runtime.store, runtime).task_detail(dataset_id, task)
+        runtime.web_previews.attach_html_preview_urls(
+            payload["tree"], kind="task", base_scope=(dataset_id, task)
+        )
         cached = runtime.task_inventory.conflict(
             dataset_id, task, payload["task"].get("revision")
         )
@@ -1593,6 +1597,24 @@ def _register_harbor_routes(app: FastAPI) -> None:
 
 def _register_harbor_file_routes(app: FastAPI) -> None:
     base = "/api/harbor/datasets/{dataset_id}/tasks/{task}/files/{file_path:path}"
+    raw_base = "/api/harbor/datasets/{dataset_id}/tasks/{task}/raw/{file_path:path}"
+
+    @app.get(raw_base)
+    @access(GUEST_ACCESS)
+    def read_harbor_raw_file(
+        request: Request,
+        dataset_id: str,
+        task: str,
+        file_path: str,
+        download: str | None = None,
+    ) -> Response:
+        if download is not None:
+            raise ProblemException(400, "Task file downloads are not supported")
+        runtime: ServeRuntime = request.app.state.runtime
+        path, content = harbor_workspace(runtime.store, runtime).read_raw_file(
+            dataset_id, task, file_path
+        )
+        return preview_response(path.name, content, path=path)
 
     @app.get(base)
     @access(GUEST_ACCESS)

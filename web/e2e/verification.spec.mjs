@@ -173,3 +173,66 @@ test("JSON starts fully expanded, supports keyboard folding, and raw copy preser
     expect(await verification.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(false);
   } finally { await stopFixture(fixture); }
 });
+
+test("Task and Trial browsers preview animated images, SVGs, and sandboxed HTML with Expand modal", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_VERIFICATION: "1", PEVAL_E2E_MEDIA: "1", PYTHONPATH: process.cwd() });
+  try {
+    await page.goto(fixture.origin);
+    const catalog = await (await page.request.get(`${fixture.origin}/api/catalog`)).json();
+    const trial = catalog.items.find(row => row.task_name === "workbuddy/office-one");
+    await page.locator(`.trajectory-row[data-source-key="${trial.source_key}"]`).click();
+    const verification = page.locator('#detail-sidebar [data-trial-panel="verification"]');
+
+    // Animated WebP image preview + Expand modal + Zoom + Replay + Escape
+    await verification.locator('.harbor-file-row[title="verifier/artifact_images/preview.webp"]').click();
+    const img = verification.locator(".media-preview-img");
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+    await verification.locator("[data-media-expand]").click();
+    const modal = page.locator("[data-media-modal]");
+    await expect(modal).toBeVisible();
+    await modal.locator("[data-media-zoom]").click();
+    await expect(modal.locator(".media-modal-stage")).toHaveClass(/is-actual-size/);
+    await modal.locator("[data-media-replay]").click();
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+
+    // Animated SVG preview + Raw toggle + Expand
+    await verification.locator('.harbor-file-row[title="artifacts/demo/pelican.svg"]').click();
+    await expect(verification.locator(".media-preview-img")).toBeVisible();
+    await verification.getByRole("button", { name: "Raw", exact: true }).click();
+    await expect(verification.locator(".verification-raw")).toContainText("<animate");
+    await verification.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(verification.locator(".media-preview-img")).toBeVisible();
+
+    // Sandboxed HTML page with sibling JS/CSS + Expand modal
+    await verification.locator('.harbor-file-row[title="artifacts/demo/index.html"]').click();
+    const frame = verification.locator("iframe.media-preview-frame");
+    await expect(frame).toBeVisible();
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(verification.frameLocator("iframe.media-preview-frame").locator("#status")).toHaveText("sibling-script-ran+esm");
+    await verification.locator("[data-media-expand]").click();
+    await expect(page.locator("[data-media-modal] iframe.media-modal-frame")).toBeVisible();
+    await expect(page.frameLocator("[data-media-modal] iframe.media-modal-frame").locator("#status")).toHaveText("sibling-script-ran+esm");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-media-modal]")).toHaveCount(0);
+
+    // Task file preview in Datasets page (PNG + HTML + Expand)
+    await page.goto(`${fixture.origin}/datasets`);
+    const datasets = page.locator("[data-harbor-workbench]");
+    await datasets.locator('[data-task-row-key="dataset:office|task:office-one"]').click();
+    await datasets.locator('.harbor-file-row[title="assets/banner.png"]').click();
+    await expect(datasets.locator(".media-preview-img")).toBeVisible();
+    await datasets.locator('.harbor-file-row[title="assets/index.html"]').click();
+    await expect(datasets.frameLocator("iframe.media-preview-frame").locator("#status")).toHaveText("sibling-script-ran+esm");
+    await datasets.locator("[data-media-expand]").click();
+    await expect(page.locator("[data-media-modal] iframe.media-modal-frame")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      expect(overflow).toBe(false);
+    }
+  } finally { await stopFixture(fixture); }
+});

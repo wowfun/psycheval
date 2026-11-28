@@ -43,6 +43,11 @@ from psycheval.harbor.tasks import (
     load_harbor_task_config,
     select_publishable_task_files,
 )
+from psycheval.serve.media_preview import (
+    PREVIEW_MAX_BYTES,
+    RASTER_IMAGE_TYPES,
+    preview_kind_for_suffix,
+)
 from psycheval.serve.task_metadata_writer import update_task_toml_metadata
 from psycheval.state.task_catalog import TaskCatalog
 
@@ -636,6 +641,17 @@ class HarborWorkspace:
             "default_file_path": _default_task_file_path(task_dir, tree),
         }
 
+    def read_raw_file(
+        self, dataset_id: str, task: str, relative_path: str
+    ) -> tuple[Path, bytes]:
+        resolved = self._resolved_dataset(self._dataset(dataset_id))
+        task_dir = self._task_path(resolved.task_root, task)
+        path = self._safe_task_file(task_dir, relative_path, must_exist=True)
+        if "__pycache__" in path.relative_to(task_dir).parts:
+            raise HarborNotFoundError(f"Task path not found: {relative_path}")
+        content = _read_regular_file(path, limit=PREVIEW_MAX_BYTES)
+        return path, content
+
     def read_file(
         self, dataset_id: str, task: str, relative_path: str
     ) -> dict[str, Any]:
@@ -1085,10 +1101,17 @@ class HarborWorkspace:
                 "size": value.st_size if stat.S_ISREG(value.st_mode) else None,
             }
             if stat.S_ISREG(value.st_mode):
-                item["previewable"] = value.st_size <= TEXT_EDIT_LIMIT and _is_utf8(
-                    path
+                is_utf8 = (
+                    path.suffix.lower() not in RASTER_IMAGE_TYPES
+                    and value.st_size <= TEXT_EDIT_LIMIT
+                    and _is_utf8(path)
                 )
-                item["editable"] = editable and item["previewable"]
+                preview_kind = preview_kind_for_suffix(
+                    path.suffix, size=value.st_size, is_text=is_utf8
+                )
+                item["preview_kind"] = preview_kind
+                item["previewable"] = preview_kind is not None
+                item["editable"] = editable and is_utf8
             result.append(item)
         return result
 

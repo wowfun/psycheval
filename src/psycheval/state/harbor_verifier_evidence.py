@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import math
-import mimetypes
 import os
 import re
 import stat
@@ -17,22 +16,21 @@ from typing import Any, BinaryIO, Literal
 
 from psycheval.file_access import open_read_descriptor
 from psycheval.harbor.datasets import DatasetFormat
+from psycheval.state.media_types import (
+    PREVIEW_MAX_BYTES,
+    RASTER_IMAGE_TYPES,
+    media_type_for_path,
+)
 
 JSON_MAX_BYTES = 1024 * 1024
 TEXT_PREVIEW_MAX_BYTES = 128 * 1024
-ARTIFACT_DOWNLOAD_MAX_BYTES = 32 * 1024 * 1024
+ARTIFACT_DOWNLOAD_MAX_BYTES = PREVIEW_MAX_BYTES
 ARTIFACT_TOTAL_MAX_BYTES = 128 * 1024 * 1024
 ARTIFACT_LIMIT = 128
 _PUBLIC_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _PUBLIC_TYPE = re.compile(r"[A-Za-z0-9_.+-]{1,32}")
 _SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}")
-_IMAGE_TYPES = {
-    ".gif": "image/gif",
-    ".jpeg": "image/jpeg",
-    ".jpg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
+_IMAGE_TYPES = RASTER_IMAGE_TYPES
 _TEXT_TYPES = {
     ".csv": "text/csv; charset=utf-8",
     ".json": "application/json; charset=utf-8",
@@ -263,17 +261,17 @@ def read_harbor_verifier_artifact(
         artifact_id=artifact_id,
         purpose=purpose,
     )
+    media_type = (
+        _preview_media_type(path) if purpose == "preview" else _media_type(path)
+    )
     content = _read_regular(
         containment_root,
         path,
         max_bytes=(
-            TEXT_PREVIEW_MAX_BYTES
-            if purpose == "preview"
-            else ARTIFACT_DOWNLOAD_MAX_BYTES
+            ARTIFACT_DOWNLOAD_MAX_BYTES
+            if purpose == "download" or media_type.startswith("image/")
+            else TEXT_PREVIEW_MAX_BYTES
         ),
-    )
-    media_type = (
-        _preview_media_type(path) if purpose == "preview" else _media_type(path)
     )
     if purpose == "preview" and media_type.startswith("text/"):
         content = _normalize_text_bytes(content)
@@ -703,12 +701,7 @@ def _is_link(path: Path) -> bool:
 
 
 def _media_type(path: Path) -> str:
-    suffix = path.suffix.lower()
-    if suffix in _IMAGE_TYPES:
-        return _IMAGE_TYPES[suffix]
-    if suffix in _TEXT_TYPES:
-        return _TEXT_TYPES[suffix]
-    return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return media_type_for_path(path)
 
 
 def _preview_media_type(path: Path) -> str:

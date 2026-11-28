@@ -3,10 +3,28 @@ import { bindFilePreviewToggle, createFileMarkdown, createFileRead, formatBytes,
 import { applyScoringCommentsToTask, createScoringCommentActions } from "./comments-ui.js";
 import { createScoringPreview } from "./task-file-preview.js";
 import { serveApi } from "./http.js";
+import {
+  createExpandButton,
+  createImagePreview,
+  createWebPreview,
+  encodePathSegments,
+  filePreviewKind,
+  openExpandedMediaModal,
+  previewKindLabel,
+} from "./media-preview.js";
+
+function defaultRawFileUrl(taskRef, path) {
+  if (!taskRef?.dataset_id || !taskRef?.task || !path) return "";
+  return `/api/harbor/datasets/${encodeURIComponent(taskRef.dataset_id)}/tasks/${encodeURIComponent(taskRef.task)}/raw/${encodePathSegments(path)}`;
+}
 
 function createTaskBrowser(options = {}) {
   const fileRead = createFileRead();
   const collapsed = new Set();
+  let activeMedia = null;
+  function cleanupMedia() {
+    if (activeMedia) { activeMedia.dispose?.(); activeMedia = null; }
+  }
   const browser = {
     root: options.root || null,
     editable: Boolean(options.editable),
@@ -30,6 +48,7 @@ function createTaskBrowser(options = {}) {
     busy: false,
     revealing: false,
     revealError: "",
+    mediaReadError: "",
     taskRequestId: 0,
     taskRequestPromise: null,
     previewStatus: "empty",
@@ -75,6 +94,11 @@ function createTaskBrowser(options = {}) {
     toggle.dataset.filePreviewToggle = "";
     toggle.hidden = true;
     actionHost.append(toggle);
+    const expand = createExpandButton(() => {
+      openCurrentMediaExpanded(expand);
+    });
+    expand.hidden = true;
+    actionHost.append(expand);
     if (browser.canReveal?.()) {
       const reveal = document.createElement("button");
       reveal.type = "button";
@@ -199,16 +223,34 @@ function createTaskBrowser(options = {}) {
     const isCurrent = fileRead.begin();
     clearStructuredPreview();
     browser.revealError = "";
+    browser.mediaReadError = "";
     browser.filePath = item.path;
     browser.fileRevision = null;
     browser.savedText = "";
     browser.draftText = "";
     browser.raw = false;
     setDirty(false);
-    if (!item.previewable || typeof browser.readFile !== "function" || !browser.taskRef) {
+    if (!item.previewable || !browser.taskRef) {
       showUnavailable(item.path, item.previewable
         ? t("task_file_unavailable", "Task file unavailable")
         : t("harbor_metadata_only", "metadata only"), item);
+      return null;
+    }
+    const kind = filePreviewKind(item);
+    if (kind === "image") {
+      browser.previewStatus = "ready";
+      browser.previewMessage = "";
+      render(item);
+      return { path: item.path, preview_kind: "image" };
+    }
+    if (typeof browser.readFile !== "function") {
+      if (kind === "svg" || kind === "html") {
+        browser.previewStatus = "ready";
+        browser.previewMessage = "";
+        render(item);
+        return { path: item.path, preview_kind: kind };
+      }
+      showUnavailable(item.path, t("task_file_unavailable", "Task file unavailable"), item);
       return null;
     }
     browser.previewStatus = "loading";
@@ -235,6 +277,13 @@ function createTaskBrowser(options = {}) {
       return payload;
     } catch (error) {
       if (!isCurrent() || browser.filePath !== item.path) return null;
+      if (kind === "svg" || kind === "html") {
+        browser.previewStatus = "ready";
+        browser.previewMessage = "";
+        browser.mediaReadError = error?.message || String(error);
+        render(item);
+        return null;
+      }
       showUnavailable(item.path, error?.message || String(error), item);
       browser.onError?.(error);
       return null;
@@ -274,6 +323,7 @@ function createTaskBrowser(options = {}) {
   }
 
   function resetState({ keepRoot = false } = {}) {
+    cleanupMedia();
     clearStructuredPreview();
     fileRead.invalidate();
     browser.taskRequestId += 1;
@@ -290,6 +340,7 @@ function createTaskBrowser(options = {}) {
     browser.dirty = false;
     browser.revealing = false;
     browser.revealError = "";
+    browser.mediaReadError = "";
     browser.previewStatus = "empty";
     browser.previewMessage = "";
     browser.preferredStep = null;
@@ -361,18 +412,50 @@ function createTaskBrowser(options = {}) {
     };
   }
 
+  function currentMediaContext(metadataItem = null) {
+    const item = metadataItem || listValue(browser.detail?.tree).find(value => value?.path === browser.filePath) || null;
+    const kind = filePreviewKind(item);
+    if (!item || !browser.taskRef || !browser.filePath || !["image", "svg", "html"].includes(kind)) return null;
+    const src = kind === "html" && item.preview_url
+      ? item.preview_url
+      : defaultRawFileUrl(browser.taskRef, browser.filePath);
+    const svgText = kind === "svg" && browser.dirty ? browser.draftText : null;
+    const dirtyNotice = kind === "html" && browser.dirty
+      ? t("media_html_dirty_notice", "Showing last saved version — save to update HTML preview")
+      : "";
+    return { item, kind, src, svgText, dirtyNotice };
+  }
+
+  function openCurrentMediaExpanded(opener = null) {
+    const media = currentMediaContext();
+    if (!media) return;
+    openExpandedMediaModal({
+      kind: media.kind,
+      src: media.src,
+      svgText: media.svgText,
+      title: browser.filePath,
+      subtitle: `${previewKindLabel(media.kind)} · ${formatBytes(media.item.size)}`,
+      dirtyNotice: media.dirtyNotice,
+      opener,
+    });
+  }
+
   function renderPreview(metadataItem = null) {
     const editor = node("[data-harbor-editor]");
     const path = node("[data-harbor-editor-path]");
     const meta = node("[data-harbor-editor-meta]");
     const item = metadataItem || listValue(browser.detail?.tree).find(value => value?.path === browser.filePath) || null;
+    const kind = filePreviewKind(item);
     if (path) path.textContent = browser.filePath
       ? `${browser.filePath}${browser.dirty ? " •" : ""}`
       : t("harbor_editor_empty", "Select a text file");
-    if (meta) meta.textContent = item
-      ? `${formatBytes(item.size)} · ${item.previewable ? t("harbor_text", "text") : t("harbor_metadata_only", "metadata only")}`
-      : "";
-    if (!editor) return;
+    if (meta) {
+      const kindLabel = !item?.previewable
+        ? t("harbor_metadata_only", "metadata only")
+        : previewKindLabel(kind);
+      meta.textContent = item ? `${formatBytes(item.size)} · ${kindLabel}` : "";
+    }
+    if (!editor) { cleanupMedia(); return; }
     editor.readOnly = !canEditFile();
     editor.disabled = browser.previewStatus === "empty";
     if (browser.previewStatus === "ready") showFileText(editor, browser.draftText);
@@ -381,13 +464,16 @@ function createTaskBrowser(options = {}) {
     else editor.value = "";
     const preview = node("[data-harbor-markdown]");
     const toggle = node("[data-file-preview-toggle]");
+    const expand = node("[data-media-expand]");
     let resources = node("[data-task-resources]");
     if (!resources) { resources = document.createElement("section"); resources.dataset.taskResources = ""; resources.className = "task-resource-list"; editor.before(resources); }
     resources.hidden = browser.previewStatus !== "resources";
     if (!resources.hidden) {
+      cleanupMedia();
       editor.hidden = true;
       if (preview) preview.hidden = true;
       if (toggle) toggle.hidden = true;
+      if (expand) expand.hidden = true;
       const kind = browser.resourceKind;
       const entries = listValue(browser.detail?.task?.resources?.[kind]);
       if (path) path.textContent = t(`task_${kind}`, kind);
@@ -397,6 +483,71 @@ function createTaskBrowser(options = {}) {
       renderRevealError();
       return;
     }
+    const mediaContext = browser.previewStatus === "ready" ? currentMediaContext(item) : null;
+    if (mediaContext) {
+      const canShowRaw = mediaContext.kind !== "image" && Boolean(browser.savedText || browser.draftText || item?.editable) && !browser.mediaReadError;
+      const showVisual = !browser.raw || !canShowRaw;
+      const mediaKey = showVisual
+        ? `${browser.taskRef?.dataset_id || ""}\0${browser.taskRef?.task || ""}\0${browser.filePath}\0${mediaContext.kind}\0${mediaContext.src}\0${mediaContext.svgText ?? ""}\0${mediaContext.dirtyNotice}`
+        : null;
+      if (showVisual) {
+        if (!activeMedia || activeMedia.key !== mediaKey) {
+          cleanupMedia();
+          const media = mediaContext.kind === "html"
+            ? createWebPreview({
+              src: mediaContext.src,
+              title: browser.filePath,
+              dirtyNotice: mediaContext.dirtyNotice,
+            })
+            : createImagePreview({
+              src: mediaContext.src,
+              svgText: mediaContext.svgText,
+              alt: browser.filePath,
+              title: browser.filePath,
+              onExpand: opener => openCurrentMediaExpanded(opener),
+            });
+          activeMedia = { key: mediaKey, element: media.element, dispose: media.dispose };
+        }
+        if (preview) {
+          preview.hidden = false;
+          if (preview.childNodes.length !== 1 || preview.firstChild !== activeMedia.element) {
+            preview.replaceChildren(activeMedia.element);
+          }
+        }
+      } else {
+        cleanupMedia();
+        if (preview) {
+          preview.hidden = true;
+          preview.replaceChildren();
+        }
+      }
+      editor.hidden = showVisual;
+      if (expand) expand.hidden = false;
+      if (toggle) {
+        toggle.hidden = !canShowRaw;
+        toggle.disabled = false;
+        bindFilePreviewToggle(toggle, !showVisual, raw => {
+          browser.raw = raw;
+          renderPreview();
+        });
+      }
+      let notice = node("[data-task-preview-error]");
+      if (!notice && browser.mediaReadError) {
+        notice = document.createElement("p");
+        notice.dataset.taskPreviewError = "";
+        notice.className = "copy task-preview-error";
+        notice.setAttribute("role", "status");
+        editor.before(notice);
+      }
+      if (notice) {
+        notice.hidden = !browser.mediaReadError;
+        notice.textContent = browser.mediaReadError;
+      }
+      renderRevealError();
+      return;
+    }
+    cleanupMedia();
+    if (expand) expand.hidden = true;
     const markdown = browser.previewStatus === "ready" ? createFileMarkdown(browser.filePath, browser.draftText) : null;
     const scoring = browser.previewStatus === "ready" && isScoringFile();
     const structured = scoring && browser.structuredText === browser.draftText

@@ -1091,4 +1091,13 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "comment_step": "步骤",
     "comment_body_required": "请输入评论内容后再保存",
     "comment_conflict": "评论已被他人修改，请刷新后重试。",
+    "harbor_image": "图片",
+    "media_expand": "展开预览",
+    "media_expand_hint": "点击展开大图或全屏预览",
+    "media_replay": "重播",
+    "media_reload": "重新加载",
+    "media_zoom_fit": "适应窗口",
+    "media_zoom_actual": "100%",
+    "media_web_preview": "网页预览",
+    "media_html_dirty_notice": "当前显示上次保存的版本 — 保存后将更新网页预览",
 }

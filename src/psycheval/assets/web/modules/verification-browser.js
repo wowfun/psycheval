@@ -5,6 +5,15 @@ import { bindCopyButton } from "./clipboard.js";
 import { bindFilePreviewToggle, createFileMarkdown, createFileRead, formatBytes, renderFileTree, selectFile, showFileText } from "./file-browser.js";
 import { interpretVerificationFile, renderVerificationDocument } from "./verification-formats.js";
 import { createJsonView } from "./json-view.js";
+import {
+  createExpandButton,
+  createImagePreview,
+  createWebPreview,
+  encodePathSegments,
+  filePreviewKind,
+  openExpandedMediaModal,
+  previewKindLabel,
+} from "./media-preview.js";
 
 function createVerificationBrowser({ request = serveApi, canReveal = localFileRevealEnabled } = {}) {
   const judge = createJudgeWorkbench({ request });
@@ -17,9 +26,26 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
   const fileRead = createFileRead(); const treeRead = createFileRead();
   const collapsed = new Set();
   let sourceKey = null, contextKey = null, tree = [], selected = null, payload = null, loaded = false, loading = null;
+  let activeMedia = null;
+  function cleanupMedia() {
+    if (activeMedia) { activeMedia.dispose?.(); activeMedia = null; }
+  }
+  function mountMedia(body, key, createMedia) {
+    if (activeMedia && activeMedia.key === key) {
+      if (body.childNodes.length !== 1 || body.firstChild !== activeMedia.element) {
+        body.replaceChildren(activeMedia.element);
+      }
+      return;
+    }
+    cleanupMedia();
+    const media = createMedia();
+    activeMedia = { key, element: media.element, dispose: media.dispose };
+    body.replaceChildren(media.element);
+  }
   function notice(text) { const target = node("[data-verification-notice]"); target.textContent = text; target.hidden = !text; }
   const contentNode = () => node("[data-verification-content]");
   const url = item => `/api/verification-files/${encodeURIComponent(sourceKey)}/${encodeURIComponent(item.id)}`;
+  const rawUrl = path => `/api/verification-files/${encodeURIComponent(sourceKey)}/raw/${encodePathSegments(path)}`;
   function renderTree() {
     renderFileTree(node("[data-verification-tree]"), tree, { selectedPath: selected?.path, onOpen: open,
       collapsed, search: search.value, emptyMessage: t("verification_no_files", "No retained verification files") });
@@ -43,17 +69,17 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
       const linked = path => safe(path) ? tree.find(item => item.kind === "file" && item.path === `verifier/${path}`) : null;
       const retainedOriginal = linked(artifact?.verifier_raw_path);
       const declared = score?.diagnostics?.evidence?.records?.find(item => item?.id === id);
-      const item = linked(artifact?.text_path) || retainedOriginal || linked(declared?.uri);
+      const item = linked(artifact?.text_path) || linked(artifact?.image_path) || retainedOriginal || linked(declared?.uri);
       if (!item) notice(manifestError?.message || t("verification_evidence_missing", "Linked evidence is unavailable"));
       else await open(item);
     } catch (error) { if (current === sourceKey && currentSelection === selected) notice(error.message); }
   }
   function renderPreview() {
-    const body = contentNode(); body.replaceChildren();
+    const body = contentNode();
     const actions = node("[data-verification-actions]"); actions.replaceChildren();
     node("[data-verification-path]").textContent = selected?.path || "";
     node("[data-verification-size]").textContent = selected ? formatBytes(selected.size) : "";
-    if (!selected) return;
+    if (!selected) { cleanupMedia(); body.replaceChildren(); return; }
     let reveal = null;
     if (canReveal?.() && sourceKey && selected.id) {
       reveal = document.createElement("button");
@@ -78,16 +104,74 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
       };
       actions.append(reveal);
     }
-    if (selected.preview_kind === "image") {
-      const image = document.createElement("img"); image.alt = selected.path; image.src = url(selected);
-      image.onerror = () => { if (body.contains(image)) notice(t("verification_preview_failed", "File preview unavailable")); };
-      body.append(image); return;
+    const kind = filePreviewKind(selected);
+    const insertAction = btn => {
+      if (reveal) actions.insertBefore(btn, reveal); else actions.append(btn);
+    };
+    if (kind === "image") {
+      const src = url(selected);
+      const subtitle = `${previewKindLabel("image")} · ${formatBytes(selected.size)}`;
+      const openModal = opener => openExpandedMediaModal({
+        kind: "image", src, title: selected.path, subtitle, opener,
+      });
+      insertAction(createExpandButton(openModal));
+      mountMedia(body, `${sourceKey || ""}\0${selected.path}\0image\0${src}`, () => createImagePreview({
+        src,
+        alt: selected.path,
+        title: selected.path,
+        onError: () => notice(t("verification_preview_failed", "File preview unavailable")),
+        onExpand: openModal,
+      }));
+      return;
     }
+    if (kind === "svg" || kind === "html") {
+      const src = kind === "html" ? (selected.preview_url || rawUrl(selected.path)) : rawUrl(selected.path);
+      const subtitle = `${previewKindLabel(kind)} · ${formatBytes(selected.size)}`;
+      const openModal = opener => openExpandedMediaModal({
+        kind, src, title: selected.path, subtitle, opener,
+      });
+      const mediaKey = `${sourceKey || ""}\0${selected.path}\0${kind}\0${src}`;
+      const createMedia = () => kind === "html"
+        ? createWebPreview({ src, title: selected.path })
+        : createImagePreview({
+          src,
+          alt: selected.path,
+          title: selected.path,
+          onError: () => notice(t("verification_preview_failed", "File preview unavailable")),
+          onExpand: openModal,
+        });
+      insertAction(createExpandButton(openModal));
+      if (!payload) {
+        mountMedia(body, mediaKey, createMedia);
+        return;
+      }
+      const raw = document.createElement("pre"); raw.className = "verification-raw"; showFileText(raw, payload.content);
+      const copy = document.createElement("button"); copy.type = "button"; copy.className = "action-button compact"; copy.textContent = t("copy", "Copy");
+      bindCopyButton(copy, () => payload?.content || "", selected.path);
+      insertAction(copy);
+      if (payload.truncated) notice(t("verification_truncated", "Preview truncated at 2 MiB."));
+      const toggle = document.createElement("button"); toggle.type = "button"; toggle.className = "action-button compact";
+      toggle.dataset.verificationRaw = "";
+      const changeMode = showRaw => {
+        if (showRaw) {
+          cleanupMedia();
+          body.replaceChildren(raw);
+        } else {
+          mountMedia(body, mediaKey, createMedia);
+        }
+        bindFilePreviewToggle(toggle, showRaw, changeMode, t("preview", "Preview"));
+      };
+      changeMode(false);
+      actions.prepend(toggle);
+      return;
+    }
+    cleanupMedia();
+    body.replaceChildren();
     if (!payload) return;
     const raw = document.createElement("pre"); raw.className = "verification-raw"; showFileText(raw, payload.content);
     const copy = document.createElement("button"); copy.className = "action-button compact"; copy.textContent = t("copy", "Copy");
     bindCopyButton(copy, () => payload?.content || "", selected.path);
-    if (reveal) actions.insertBefore(copy, reveal); else actions.append(copy);
+    insertAction(copy);
     const model = interpretVerificationFile(selected.path, payload.content, payload.truncated);
     const markdown = createFileMarkdown(selected.path, payload.content, payload.truncated);
     const documentView = markdown || (model ? renderVerificationDocument(model, evidence, {
@@ -128,17 +212,21 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     const isCurrent = fileRead.begin();
     selected = item; payload = null; notice(""); renderTree(); renderPreview();
     if (!item.previewable) { notice(t("harbor_metadata_only", "metadata only")); return; }
-    if (item.preview_kind === "image") return;
-    notice(t("loading", "Loading…"));
+    const kind = filePreviewKind(item);
+    if (kind === "image") return;
+    if (kind !== "svg" && kind !== "html") notice(t("loading", "Loading…"));
     try {
       const result = await request(url(item));
       if (!isCurrent()) return;
       payload = result; notice(""); renderPreview();
-    } catch (error) { if (isCurrent()) notice(error.message); }
+    } catch (error) {
+      if (isCurrent() && kind !== "svg" && kind !== "html") notice(error.message);
+    }
   }
   function setSource(key, revision = "") {
     const nextContext = `${key || ""}\0${revision || ""}`;
     if (nextContext === contextKey) return;
+    cleanupMedia();
     contextKey = nextContext; sourceKey = key; loaded = false; loading = null;
     judge.setSource(key);
     treeRead.invalidate(); fileRead.invalidate(); tree = []; selected = null; payload = null;
