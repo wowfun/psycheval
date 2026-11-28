@@ -502,7 +502,7 @@ def _artifact_specs(
             raw_path = _artifact_path(raw.get("verifier_raw_path"), "raw_artifacts")
             preview_path = _artifact_path(
                 raw.get("text_path"), "artifact_text", "judge_evidence"
-            )
+            ) or _artifact_path(raw.get("image_path"), "artifact_images")
             extract_status = raw.get("extract_status")
             if (
                 raw_path is None

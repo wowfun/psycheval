@@ -14,6 +14,7 @@ from psycheval._harbor_trials import load_harbor_trial_bundle
 from psycheval.config import load_config
 from psycheval.harbor.runtime_config import VerifierInvocation
 from psycheval.harbor.verifier import (
+    diagnostic_messages,
     parse_judge_config,
     prepare_judge,
     run_judge,
@@ -335,9 +336,11 @@ class JudgeService:
 
     def preview(self, **draft):
         prepared, _, metadata, _ = self._prepare(**draft)
-        return protected(
-            {"status": "unsent", "messages": prepared.to_dict()["messages"], **metadata}
-        )
+        messages = {
+            rubric_id: diagnostic_messages(values)
+            for rubric_id, values in prepared.to_dict()["messages"].items()
+        }
+        return protected({"status": "unsent", "messages": messages, **metadata})
 
     async def run(self, *, expected_fingerprint=None, **draft):
         prepared, profile, metadata, baseline = await run_blocking(

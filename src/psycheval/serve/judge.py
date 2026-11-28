@@ -109,9 +109,21 @@ def register_judge_routes(app: FastAPI):
             value["truncated"] = False
             for message in value.get("messages") or []:
                 content = message["content"]
-                message["content"] = content[:remaining]
-                remaining = max(0, remaining - len(content))
-                value["truncated"] |= len(message["content"]) != len(content)
+                if isinstance(content, str):
+                    message["content"] = content[:remaining]
+                    remaining = max(0, remaining - len(content))
+                    value["truncated"] |= len(message["content"]) != len(content)
+                elif isinstance(content, list):
+                    for part in content:
+                        if (
+                            isinstance(part, dict)
+                            and part.get("type") == "text"
+                            and isinstance(part.get("text"), str)
+                        ):
+                            text = part["text"]
+                            part["text"] = text[:remaining]
+                            remaining = max(0, remaining - len(text))
+                            value["truncated"] |= len(part["text"]) != len(text)
             return json_response(value)
 
         return safe(request, call)

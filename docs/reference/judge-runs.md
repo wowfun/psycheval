@@ -51,20 +51,25 @@ does not prove provider receipt. A null message array with no attempts means no
 request was made; an absent snapshot means the request was not retained.
 Neither condition silently triggers preview or execution.
 
-Messages retain role order, Unicode, line breaks and literal escaping. Reads
-apply retained-content credential redaction. Bounded previews declare truncation;
-complete exports remain subject to bounded safe reads. Diagnostic files are not
-another score authority.
+Messages retain role order, Unicode, line breaks and literal escaping, and may
+carry either plain text `content` or multimodal content part arrays (`text` and
+compact `image_url` provenance references whose images remain stored under the
+Trial's verifier directory). Reads apply retained-content credential redaction.
+Bounded previews declare truncation on text parts while preserving image
+references; complete exports remain subject to bounded safe reads. Diagnostic
+files are not another score authority.
 
 ## Profiles and storage
 
 `peval.toml` owns `[judge]` with an optional `default_profile` and a `profiles`
 mapping. Each named profile supplies a title, Chat Completions base URL, model,
-optional reasoning effort and prompt overrides, execution limits, and an optional
-API key environment reference such as `${DEEPSEEK_API_KEY}`. Literal credentials
-are rejected. Credentials resolve only when execution starts, on the server.
-An explicitly selected profile wins over the configured default; missing profiles
-are errors. Existing normal-verification `PEVAL_JUDGE_*` settings are independent.
+optional reasoning effort and prompt overrides, execution limits (including
+`max_evidence_bytes` for text and `max_image_bytes` for visual evidence), and
+an optional API key environment reference such as `${DEEPSEEK_API_KEY}`. Literal
+credentials are rejected. Credentials resolve only when execution starts, on
+the server. An explicitly selected profile wins over the configured default;
+missing profiles are errors. Existing normal-verification `PEVAL_JUDGE_*`
+settings are independent.
 
 Trial runs write no files and never change Trial rewards, source Tasks,
 configuration, catalog scores or Jobs aggregates. Known credentials are removed

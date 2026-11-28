@@ -524,3 +524,189 @@ Path(sys.argv[4]).write_text('{"checks":[{"id":"valid","passed":true}]}')
     logs = Path(context.paths.verifier_logs)
     assert not (logs / "artifact_manifest.json").exists()
     assert json.loads((logs / "score.json").read_text(encoding="utf-8")) == second
+
+
+_TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def test_multimodal_image_evidence_wire_payload_and_compact_diagnostics(tmp_path):
+    from psycheval.harbor.evidence import EvidenceWriter
+
+    context = runtime(tmp_path)
+    logs = Path(context.paths.verifier_logs)
+    with EvidenceWriter(logs) as writer:
+        writer.add_image("frame_0", _TINY_PNG, format="png")
+        writer.add_text("notes", "Two frames rendered cleanly.")
+    config = parse_judge_config(
+        """
+version: 1
+artifacts:
+  - id: frame_0
+    path: artifact_images/frame_0.png
+    required: true
+    type: png
+  - id: notes
+    path: artifact_text/notes.md
+    required: true
+    type: md
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: visual_check
+      question: Does the frame look valid?
+      artifact_refs: [frame_0, notes]
+      pass_criteria: [Visible scene]
+      fail_criteria: [Blank]
+      scope_limits: []
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.5
+  llm_weight: 0.5
+"""
+    )
+    result, requests = assess(context, config)
+    assert result["status"] == "complete"
+    assert result["checks"] == [
+        {"id": "visual_check", "passed": True, "reason": "本地证据判定"}
+    ]
+    assert len(requests) == 1
+    wire_content = requests[0]["messages"][-1]["content"]
+    assert isinstance(wire_content, list)
+    image_parts = [part for part in wire_content if part.get("type") == "image_url"]
+    assert len(image_parts) == 1
+    assert set(image_parts[0]) == {"type", "image_url"}
+    assert image_parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    retained = json.loads((logs / "judge/rubric-0001.json").read_text(encoding="utf-8"))
+    retained_parts = retained["messages"][-1]["content"]
+    retained_img = next(
+        part for part in retained_parts if part.get("type") == "image_url"
+    )
+    assert retained_img["artifact_id"] == "frame_0"
+    assert retained_img["image_path"] == "artifact_images/frame_0.png"
+    assert retained_img["media_type"] == "image/png"
+    assert retained_img["byte_count"] == len(_TINY_PNG)
+    assert retained_img["sha256"] == hashlib.sha256(_TINY_PNG).hexdigest()
+    assert "<omitted:" in retained_img["image_url"]["url"]
+    assert "iVBOR" not in json.dumps(retained)
+
+    evidence_index = json.loads(
+        (logs / "judge/evidence.json").read_text(encoding="utf-8")
+    )
+    assert evidence_index["frame_0"]["modality"] == "image"
+    assert evidence_index["frame_0"]["image_path"] == "artifact_images/frame_0.png"
+    assert evidence_index["frame_0"]["media_type"] == "image/png"
+
+
+def test_multimodal_image_limit_and_magic_validation(tmp_path):
+    from psycheval.harbor.verifier._judge_evidence import EvidenceUnavailable
+
+    context = runtime(tmp_path)
+    logs = Path(context.paths.verifier_logs)
+    (logs / "direct.png").write_bytes(_TINY_PNG)
+    config = parse_judge_config(
+        """
+version: 1
+artifacts:
+  - id: direct
+    path: direct.png
+    required: true
+    type: png
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: img
+      question: Check direct image?
+      artifact_refs: [direct]
+      pass_criteria: [ok]
+      fail_criteria: [bad]
+      scope_limits: []
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.5
+  llm_weight: 0.5
+"""
+    )
+    # Direct PNG resolves without manifest
+    evidence, diag = read_evidence(config, logs, 1024, max_image_bytes=1024)
+    assert evidence["direct"]["extract_status"] == "ok"
+    assert diag["direct"]["media_type"] == "image/png"
+
+    # Budget limit raises EvidenceUnavailable
+    with pytest.raises(EvidenceUnavailable, match="PEVAL_JUDGE_MAX_IMAGE_BYTES"):
+        read_evidence(config, logs, 1024, max_image_bytes=10)
+
+    # Corrupted/non-PNG magic bytes mark artifact error
+    (logs / "direct.png").write_bytes(b"not-a-png-file")
+    evidence_bad, _ = read_evidence(config, logs, 1024, max_image_bytes=1024)
+    assert evidence_bad["direct"]["extract_status"] == "error"
+    assert "unsupported or invalid image format" in evidence_bad["direct"]["error"]
+
+
+def test_prepared_judge_avoids_base64_duplication_and_encodes_only_on_wire(tmp_path):
+    from psycheval.harbor.runtime_config import VerifierInvocation
+    from psycheval.harbor.verifier import prepare_judge, run_judge
+
+    logs = tmp_path / "verifier_logs"
+    logs.mkdir()
+    (logs / "frame.png").write_bytes(_TINY_PNG)
+    config = parse_judge_config(
+        """
+version: 1
+artifacts:
+  - id: frame
+    path: frame.png
+    required: true
+    type: png
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: r1
+      question: Check r1?
+      artifact_refs: [frame]
+      pass_criteria: [ok]
+      fail_criteria: [bad]
+      scope_limits: []
+    - id: r2
+      question: Check r2?
+      artifact_refs: [frame]
+      pass_criteria: [ok]
+      fail_criteria: [bad]
+      scope_limits: []
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.5
+  llm_weight: 0.5
+"""
+    )
+    with judge_server() as server:
+        prepared = prepare_judge(
+            config,
+            evidence_root=logs,
+            settings=JudgeSettings(enabled=True, base_url=server["url"], model="vlm"),
+            context=VerifierInvocation("Inspect the frame."),
+        )
+        assert "iVBOR" not in prepared._json
+        payload = prepared.to_dict()
+        assert "image_base64" not in payload["evidence"]["frame"]
+        for rid in ("r1", "r2"):
+            img_part = next(
+                p
+                for p in payload["messages"][rid][-1]["content"]
+                if p.get("type") == "image_url"
+            )
+            assert "<omitted:" in img_part["image_url"]["url"]
+
+        result = asyncio.run(run_judge(prepared))
+        assert result["status"] == "complete"
+        assert len(server["requests"]) == 2
+        for req in server["requests"]:
+            parts = req["messages"][-1]["content"]
+            img_part = next(p for p in parts if p.get("type") == "image_url")
+            assert img_part["image_url"]["url"].startswith(
+                "data:image/png;base64,iVBOR"
+            )

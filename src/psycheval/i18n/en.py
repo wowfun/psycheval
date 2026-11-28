@@ -643,6 +643,7 @@ EN_MESSAGES: dict[str, str] = {
     "judge_request_timeout": "Request timeout (seconds)",
     "judge_total_timeout": "Total timeout (seconds)",
     "judge_max_evidence": "Maximum evidence bytes",
+    "judge_max_image": "Maximum image bytes",
     "judge_edit_profile": "Edit Judge profile",
     "judge_add_profile": "Add Judge profile",
     "judge_duplicate_profile": "This profile ID already exists.",

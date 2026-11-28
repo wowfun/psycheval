@@ -2,7 +2,7 @@
 
 from ._calls import ObservationIndex, matching_observations
 from ._evaluation import evaluate, final_answer_text
-from ._judge import PreparedJudge, prepare_judge, run_judge
+from ._judge import PreparedJudge, diagnostic_messages, prepare_judge, run_judge
 from ._judge_config import JudgeConfig, load_judge_config, parse_judge_config
 from ._judge_settings import JudgeSettings
 from ._runner import run_verifier
@@ -12,6 +12,7 @@ __all__ = [
     "JudgeSettings",
     "JudgeConfig",
     "PreparedJudge",
+    "diagnostic_messages",
     "prepare_judge",
     "run_judge",
     "load_judge_config",

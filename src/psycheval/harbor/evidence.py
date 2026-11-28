@@ -16,6 +16,27 @@ from pathlib import Path
 _INPUT_EVIDENCE_ENTRY_LIMIT = 100_000
 _INPUT_EVIDENCE_TOTAL_LIMIT = 256 * 1024 * 1024
 
+IMAGE_MEDIA_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+}
+
+
+def detect_image_format(raw: bytes) -> str | None:
+    """Detect supported raster/animated image formats from magic bytes (stdlib only)."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if raw[:6] in {b"GIF87a", b"GIF89a"}:
+        return "gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "webp"
+    return None
+
 
 class EvidenceLimitError(ValueError):
     """Evidence exceeds an explicit input or publication budget."""
@@ -222,7 +243,7 @@ def _capture_input_evidence(workdir, selected, state_dir, destination, *, check_
 
 
 class EvidenceWriter:
-    """Own only the manifest, artifact_text and raw_artifacts in one attempt."""
+    """Own only the manifest, artifact_text, artifact_images and raw_artifacts in one attempt."""
 
     def __init__(
         self,
@@ -231,17 +252,20 @@ class EvidenceWriter:
         max_total_bytes: int = 256 * 1024 * 1024,
         max_artifacts: int = 64,
         max_text_bytes: int = 4 * 1024 * 1024,
+        max_image_bytes: int = 16 * 1024 * 1024,
     ):
         for name, limit in (
             ("max_total_bytes", max_total_bytes),
             ("max_artifacts", max_artifacts),
             ("max_text_bytes", max_text_bytes),
+            ("max_image_bytes", max_image_bytes),
         ):
             _positive_limit(limit, name)
         self.directory = Path(directory).absolute()
         self.max_total_bytes = max_total_bytes
         self.max_artifacts = max_artifacts
         self.max_text_bytes = max_text_bytes
+        self.max_image_bytes = max_image_bytes
         self._written_bytes = 0
         self._records: dict[str, dict] = {}
         self._paths: set[str] = set()
@@ -252,7 +276,12 @@ class EvidenceWriter:
             raise RuntimeError("EvidenceWriter is already active")
         _check_path(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        for name in ("artifact_manifest.json", "artifact_text", "raw_artifacts"):
+        for name in (
+            "artifact_manifest.json",
+            "artifact_text",
+            "artifact_images",
+            "raw_artifacts",
+        ):
             _clear_output(self.directory / name)
         self._records.clear()
         self._paths.clear()
@@ -326,6 +355,21 @@ class EvidenceWriter:
         }
         return snapshot
 
+    def _validate_relative_path(
+        self, relative: str, *, root_dir: str, error_message: str
+    ) -> list[str]:
+        parts = relative.replace("\\", "/").split("/")
+        if (
+            len(parts) < 2
+            or parts[0] != root_dir
+            or any(
+                not re.fullmatch(r"[A-Za-z0-9_.-]+", p) or p in {".", ".."}
+                for p in parts
+            )
+        ):
+            raise ValueError(error_message)
+        return parts
+
     def add_text(
         self,
         artifact_id: str,
@@ -338,16 +382,12 @@ class EvidenceWriter:
         if source_id is not None and source_id not in self._records:
             raise ValueError(f"Unknown source artifact: {source_id}")
         relative = path or f"artifact_text/{artifact_id}.md"
-        parts = relative.replace("\\", "/").split("/")
-        if (
-            len(parts) < 2
-            or parts[0] != "artifact_text"
-            or any(
-                not re.fullmatch(r"[A-Za-z0-9_.-]+", p) or p in {".", ".."}
-                for p in parts
-            )
-            or not relative.endswith(".md")
-        ):
+        parts = self._validate_relative_path(
+            relative,
+            root_dir="artifact_text",
+            error_message="Text path must be a Markdown path under artifact_text",
+        )
+        if not parts[-1].endswith(".md"):
             raise ValueError("Text path must be a Markdown path under artifact_text")
         relative = "/".join(parts)
         if relative.casefold() in self._paths:
@@ -370,13 +410,103 @@ class EvidenceWriter:
             **({"source_artifact_id": source_id} if source_id else {}),
         }
 
-    def unavailable(self, artifact_id: str, reason: str, *, status: str = "missing"):
+    def add_image(
+        self,
+        artifact_id: str,
+        source: str | Path | SourceSnapshot | bytes | bytearray,
+        *,
+        format: str | None = None,
+        source_id: str | None = None,
+        path: str | None = None,
+        max_bytes: int | None = None,
+    ):
+        self._id(artifact_id)
+        if source_id is not None and source_id not in self._records:
+            raise ValueError(f"Unknown source artifact: {source_id}")
+        limit = self.max_image_bytes if max_bytes is None else max_bytes
+        _positive_limit(limit, "max_bytes")
+        if isinstance(source, (bytes, bytearray)):
+            content = bytes(source)
+            if len(content) > limit:
+                raise EvidenceLimitError(f"Image exceeds {limit} bytes")
+            inferred_ext = None
+        elif isinstance(source, SourceSnapshot):
+            content = source.content
+            if len(content) > limit:
+                raise EvidenceLimitError(f"Image exceeds {limit} bytes")
+            inferred_ext = source.path.suffix.lower().lstrip(".") or None
+        else:
+            snapshot = SourceSnapshot.read(source, max_bytes=limit)
+            content = snapshot.content
+            inferred_ext = snapshot.path.suffix.lower().lstrip(".") or None
+        if not content:
+            raise ValueError("Image evidence must not be empty")
+        detected = detect_image_format(content)
+        if detected is None:
+            raise ValueError("Unsupported or invalid image bytes")
+        if format is not None:
+            requested = format.lower().lstrip(".")
+            if requested not in IMAGE_MEDIA_TYPES:
+                raise ValueError(f"Unsupported image format: {format!r}")
+            canonical_requested = "jpeg" if requested == "jpg" else requested
+            if canonical_requested != detected:
+                raise ValueError(
+                    f"Image bytes are {detected}, not declared format {format!r}"
+                )
+            ext = requested
+        elif inferred_ext in IMAGE_MEDIA_TYPES:
+            canonical_inferred = "jpeg" if inferred_ext == "jpg" else inferred_ext
+            if canonical_inferred != detected:
+                raise ValueError(
+                    f"Image bytes are {detected}, not filename format {inferred_ext!r}"
+                )
+            ext = inferred_ext
+        else:
+            ext = "jpg" if detected == "jpeg" else detected
+        relative = path or f"artifact_images/{artifact_id}.{ext}"
+        error_message = (
+            f"Image path must be a matching {detected} path under artifact_images"
+        )
+        parts = self._validate_relative_path(
+            relative, root_dir="artifact_images", error_message=error_message
+        )
+        suffix = Path(parts[-1]).suffix.lower().lstrip(".")
+        canonical_suffix = "jpeg" if suffix == "jpg" else suffix
+        if canonical_suffix != detected:
+            raise ValueError(error_message)
+        relative = "/".join(parts)
+        if relative.casefold() in self._paths:
+            raise ValueError(f"Duplicate evidence path: {relative}")
+        self._write(relative, content)
+        self._paths.add(relative.casefold())
+        self._records[artifact_id] = {
+            "id": artifact_id,
+            "type": detected,
+            "media_type": IMAGE_MEDIA_TYPES[detected],
+            "source_path": relative,
+            "image_path": relative,
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "bytes": len(content),
+            "extract_status": "ok",
+            **({"source_artifact_id": source_id} if source_id else {}),
+        }
+
+    def unavailable(
+        self,
+        artifact_id: str,
+        reason: str,
+        *,
+        status: str = "missing",
+        artifact_type: str = "md",
+    ):
         self._id(artifact_id)
         if status not in {"missing", "error"}:
             raise ValueError("Unavailable status must be missing or error")
+        if not isinstance(artifact_type, str) or not artifact_type.strip():
+            raise ValueError("Unavailable artifact_type must be a nonempty string")
         self._records[artifact_id] = {
             "id": artifact_id,
-            "type": "md",
+            "type": artifact_type.strip(),
             "extract_status": status,
             "reason": reason,
         }

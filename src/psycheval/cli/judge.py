@@ -166,6 +166,26 @@ def make_judge_app():
     return app
 
 
+def _render_message_content(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        blocks = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text" and isinstance(part.get("text"), str):
+                blocks.append(part["text"])
+            elif part.get("type") == "image_url":
+                label = part.get("artifact_id") or "image"
+                location = part.get("image_path") or part.get("media_type") or "image"
+                size = part.get("byte_count")
+                suffix = f" ({size} bytes)" if size is not None else ""
+                blocks.append(f"[image: {label} · {location}{suffix}]")
+        return "\n".join(blocks)
+    return json.dumps(content, ensure_ascii=False, indent=2)
+
+
 def render(action, value):
     if action == "inspect":
         lines = [
@@ -186,14 +206,24 @@ def render(action, value):
                 f"{item['id']} · {item['status']} · {item['source']} (redacted snapshot)"
             )
             for message in item.get("messages") or []:
-                lines.extend([f"[{message['role']}]", message["content"]])
+                lines.extend(
+                    [
+                        f"[{message['role']}]",
+                        _render_message_content(message["content"]),
+                    ]
+                )
         return "\n\n".join(lines) + "\n"
     if action == "preview":
         lines = ["Unsent preview", f"Profile: {value['profile']}"]
         for rubric_id, messages in value["messages"].items():
             lines.append(rubric_id)
             for message in messages:
-                lines.extend([f"[{message['role']}]", message["content"]])
+                lines.extend(
+                    [
+                        f"[{message['role']}]",
+                        _render_message_content(message["content"]),
+                    ]
+                )
         return "\n\n".join(lines) + "\n"
     if action == "run":
         lines = [f"{value['state']} · {value['profile']}"]

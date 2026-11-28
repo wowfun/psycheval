@@ -1,6 +1,8 @@
 import { adminMode, t } from "./shared.js";
 import { bindCopyButton } from "./clipboard.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
+import { formatBytes } from "./file-browser.js";
+import { createExpandButton, encodePathSegments, openExpandedMediaModal } from "./media-preview.js";
 
 const label = (key, fallback) => t(`judge_${key}`, fallback);
 const json = value => JSON.stringify(value, null, 2);
@@ -60,12 +62,71 @@ function createJudgeWorkbench({ request }) {
     const version = generation;
     return { root, body, status, current: () => version === generation && !root.hidden };
   }
+  function safeRelativePath(path) {
+    return typeof path === "string" && path.length > 0 && !/[\\:]/.test(path)
+      && path.split("/").every(part => part && part !== "." && part !== "..");
+  }
+  function renderMessageParts(content) {
+    if (!Array.isArray(content)) return pre(content);
+    const wrap = document.createElement("div");
+    wrap.className = "judge-message-parts";
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      if (part.type === "text") {
+        wrap.append(pre(part.text ?? ""));
+      } else if (part.type === "image_url") {
+        const figure = document.createElement("figure");
+        figure.className = "judge-image-part";
+        const title = part.artifact_id || part.image_path || "image";
+        const meta = [
+          part.artifact_id,
+          part.image_path,
+          part.media_type,
+          part.byte_count != null ? formatBytes(part.byte_count) : "",
+          part.sha256 ? `sha256:${String(part.sha256).slice(0, 12)}` : "",
+        ].filter(Boolean).join(" · ");
+        const imageSrc = sourceKey && safeRelativePath(part.image_path)
+          ? `/api/verification-files/${encodeURIComponent(sourceKey)}/raw/verifier/${encodePathSegments(part.image_path)}`
+          : "";
+        if (imageSrc) {
+          const openModal = opener => openExpandedMediaModal({
+            kind: "image", src: imageSrc, title, subtitle: meta, opener,
+          });
+          const trigger = document.createElement("button");
+          trigger.type = "button";
+          trigger.className = "judge-image-trigger";
+          trigger.setAttribute("aria-label", `${t("media_expand", "Expand")}: ${title}`);
+          const img = document.createElement("img");
+          img.src = imageSrc;
+          img.alt = title;
+          img.loading = "lazy";
+          trigger.append(img);
+          trigger.addEventListener("click", () => openModal(trigger));
+          const caption = document.createElement("figcaption");
+          const captionText = document.createElement("span");
+          captionText.textContent = meta || title;
+          caption.append(captionText, createExpandButton(openModal));
+          figure.append(trigger, caption);
+        } else {
+          const caption = document.createElement("figcaption");
+          caption.textContent = meta || part.image_url?.url || title;
+          figure.append(caption);
+        }
+        wrap.append(figure);
+      } else {
+        wrap.append(pre(part));
+      }
+    }
+    return wrap;
+  }
   function messages(root, values, truncated = false) {
     for (const message of values || []) {
       const section = document.createElement("section"); section.className = "judge-message";
       const heading = document.createElement("header"); const role = document.createElement("strong"); role.textContent = message.role;
-      const copy = button(t("copy", "Copy")); bindCopyButton(copy, () => message.content, message.role); copy.disabled = truncated;
-      heading.append(role, copy); section.append(heading, pre(message.content)); root.append(section);
+      const copy = button(t("copy", "Copy"));
+      bindCopyButton(copy, () => typeof message.content === "string" ? message.content : json(message.content), message.role);
+      copy.disabled = truncated;
+      heading.append(role, copy); section.append(heading, renderMessageParts(message.content)); root.append(section);
     }
   }
   function renderResult(result, run) {

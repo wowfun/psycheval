@@ -28,7 +28,8 @@ function renderJudgeProfiles({ configuration, save }) {
       ...[["concurrency", label("concurrency", "Concurrency"), 4],
         ["request_timeout", label("request_timeout", "Request timeout (seconds)"), 30],
         ["total_timeout", label("total_timeout", "Total timeout (seconds)"), 120],
-        ["max_evidence_bytes", label("max_evidence", "Maximum evidence bytes"), 1048576]]
+        ["max_evidence_bytes", label("max_evidence", "Maximum evidence bytes"), 1048576],
+        ["max_image_bytes", label("max_image", "Maximum image bytes"), 16777216]]
         .map(([name, title, fallback]) => ({ ...textField(name, title, fallback, "number", true), min: 1 })),
     ];
     openActionForm({ title: label(id ? "edit_profile" : "add_profile", id ? "Edit Judge profile" : "Add Judge profile"), fields,
@@ -37,7 +38,7 @@ function renderJudgeProfiles({ configuration, save }) {
         if (key !== id && Object.hasOwn(next.profiles, key)) throw new Error(label("duplicate_profile", "This profile ID already exists."));
         if (id) delete next.profiles[id];
         const item = { ...values }; delete item.id;
-        for (const key of ["concurrency", "request_timeout", "total_timeout", "max_evidence_bytes"]) item[key] = Number(item[key]);
+        for (const key of ["concurrency", "request_timeout", "total_timeout", "max_evidence_bytes", "max_image_bytes"]) item[key] = Number(item[key]);
         for (const key of ["system_prompt", "user_prompt_template", "reasoning_effort"]) item[key] = item[key] || null;
         next.profiles[key] = item;
         if (!next.default_profile || next.default_profile === id) next.default_profile = key;

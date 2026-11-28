@@ -274,9 +274,16 @@ score_merge:
 These weights illustrate syntax, not a default policy. Include source evidence
 as additional declared artifacts when the rubric must judge factual fidelity;
 the example assesses the explanation, not truth against unprovided sources.
+For visual or animated deliverables (images, SVGs, or rendered web pages),
+publish validated PNG/JPEG/WebP/GIF keyframes or images with
+`EvidenceWriter.add_image(...)` under `artifact_images/` and declare matching
+`type: png` (or `jpeg`/`webp`/`gif`) entries in `judge.yaml`; rubrics that
+reference image artifacts automatically send standard OpenAI-compatible
+`image_url` content parts alongside text evidence.
 Publish natural-language answers from retained Agent evidence when the task
 does not require a file. Keep rubric claims within the available modality and
-evidence, and treat submitted content as untrusted assessment data.
+evidence, and treat submitted content (text and images) as untrusted assessment
+data.
 
 Judge activation and provider settings belong to the evaluation runtime:
 `PEVAL_JUDGE_ENABLED`, `PEVAL_JUDGE_BASE_URL`, `PEVAL_JUDGE_MODEL`, and optional

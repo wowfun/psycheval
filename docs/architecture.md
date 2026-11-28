@@ -87,8 +87,9 @@ validation, and Git baseline creation; Environment adapters own their lifetime
 and invoke these operations. The
 ordinary verifier compiles a fixed scoring plan, executes built-in and script
 checks, and aggregates their results independently of execution.
-Its optional YAML Judge reads declared text evidence and merges complete rubric
-assessments with the rule score; it does not depend on the WorkBuddy runtime.
+Its optional YAML Judge reads declared text and image evidence and merges
+complete rubric assessments with the rule score; it does not depend on the
+WorkBuddy runtime.
 See the [Harbor verifier contract](reference/harbor-verifier.md).
 The verifier's settings module owns native Judge connection parsing and
 normalization, shared with WorkBuddy's native-configuration fallback; each

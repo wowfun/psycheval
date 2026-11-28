@@ -643,6 +643,7 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "judge_request_timeout": "单次请求超时（秒）",
     "judge_total_timeout": "总超时（秒）",
     "judge_max_evidence": "证据字节数上限",
+    "judge_max_image": "图片字节数上限",
     "judge_edit_profile": "编辑 Judge 配置",
     "judge_add_profile": "添加 Judge 配置",
     "judge_duplicate_profile": "此配置 ID 已存在。",

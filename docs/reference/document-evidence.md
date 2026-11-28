@@ -186,31 +186,39 @@ two workbook models still contribute to parser peak memory.
 Use one `EvidenceWriter(verifier_logs)` context per verification attempt.
 `capture(id, path_or_snapshot, max_bytes=64 * 1024 * 1024)` retains the source as `raw_<format>` and returns
 the snapshot. `add_text(id, text, source_id=..., path=...)` writes Markdown
-evidence; empty text is marked missing. `unavailable(id, reason, status=...)`
+evidence; empty text is marked missing. `add_image(id, source_or_bytes, format=..., source_id=..., path=..., max_bytes=...)`
+validates PNG/JPEG/WebP/GIF header signatures and publishes visual evidence
+under `artifact_images/`. `unavailable(id, reason, status=..., artifact_type=...)`
 records missing or failed extraction explicitly. IDs and output paths are
 validated before writing; generated output never traverses links.
 The same capture byte limit applies to paths and existing snapshots. Set it to
 `limits.source_bytes` when using a raised inspection source limit.
-Writer options `max_total_bytes`, `max_artifacts`, and `max_text_bytes` default
-to 256 MiB, 64 records, and 4 MiB per text artifact. Total bytes include the
+Writer options `max_total_bytes`, `max_artifacts`, `max_text_bytes`, and
+`max_image_bytes` default to 256 MiB, 64 records, 4 MiB per text artifact, and
+16 MiB per image artifact. Total bytes include the
 manifest, which is additionally capped at 1 MiB. `EvidenceLimitError` is raised
 before an over-budget write; callers may explicitly publish `unavailable`
 instead. Oversized evidence is never silently truncated.
 
-The writer owns `artifact_manifest.json`, `artifact_text/`, and `raw_artifacts/`.
-It clears those outputs on entry, writes each file atomically, and publishes the
-manifest last on successful exit. Failed attempts do not publish a successful
-manifest. Captured originals remain available for diagnosis, including when
-document parsing fails. Other verifier logs are not removed.
+The writer owns `artifact_manifest.json`, `artifact_text/`, `artifact_images/`,
+and `raw_artifacts/`. It clears those outputs on entry, writes each file
+atomically, and publishes the manifest last on successful exit. Failed attempts
+do not publish a successful manifest. Captured originals remain available for
+diagnosis, including when document parsing fails. Other verifier logs are not
+removed.
 
 Raw records contain the original `source_path`, retained `verifier_raw_path`, type,
 byte count and SHA-256. Text records use `type: md`, their Markdown `source_path`
 and `text_path`, extraction status, byte count and SHA-256, with an optional
-`source_artifact_id`. `judge.yaml` references text IDs; originals are not sent
-to the Judge implicitly. This is the existing artifact-manifest protocol, also
-readable by the Office shared Judge; it does not change either scoring protocol.
-`source_path` describes provenance, not a downloadable verifier path. Consumers
-resolve only `verifier_raw_path` and `text_path` under their allowlisted roots.
+`source_artifact_id`. Image records use their normalized format (`png`, `jpeg`,
+`webp`, `gif`), `media_type`, `source_path`, `image_path`, extraction status,
+byte count and SHA-256, with an optional `source_artifact_id`. `judge.yaml`
+references published text or image IDs; raw captured originals are not sent to
+the Judge implicitly. This extends the existing artifact-manifest protocol,
+keeping text records readable by the Office shared Judge without changing
+scoring semantics. `source_path` describes provenance, not a downloadable
+verifier path. Consumers resolve only `verifier_raw_path`, `text_path`, and
+`image_path` under their allowlisted roots.
 
 Tasks can capture sources from the Native Host's initial-input snapshot (see
 [input preparation](harbor.md#native-task-input-preparation)), then publish selected

@@ -1,4 +1,4 @@
-"""Declared text evidence, bounded model calls, and independent score merging."""
+"""Declared text and image evidence, bounded model calls, and independent score merging."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ def clear_judge_outputs(logs: Path) -> None:
         "judge",
         "artifact_manifest.json",
         "artifact_text",
+        "artifact_images",
         "raw_artifacts",
         "judge_evidence",
         "judge-evidence",
@@ -112,29 +113,113 @@ def _strict_json(text: str):
     return json.loads(text, object_pairs_hook=mapping, parse_constant=invalid)
 
 
+def _artifact_metadata(artifact: dict) -> dict:
+    return {
+        key: value
+        for key, value in artifact.items()
+        if key not in {"text", "image_base64"}
+    }
+
+
+def _omitted_image_url(part_or_artifact: dict) -> str:
+    media_type = part_or_artifact.get("media_type") or "application/octet-stream"
+    byte_count = part_or_artifact.get("byte_count")
+    sha256 = part_or_artifact.get("sha256")
+    details = []
+    if byte_count is not None:
+        details.append(f"{byte_count} bytes")
+    if isinstance(sha256, str) and sha256:
+        details.append(f"sha256={sha256[:12]}")
+    suffix = ": " + ", ".join(details) if details else ""
+    return f"data:{media_type};base64,<omitted{suffix}>"
+
+
+def _image_part(ref: str, artifact: dict) -> dict:
+    return {
+        "type": "image_url",
+        "image_url": {"url": _omitted_image_url(artifact)},
+        "artifact_id": ref,
+        "image_path": artifact.get("image_path"),
+        "media_type": artifact.get("media_type"),
+        "byte_count": artifact.get("byte_count"),
+        "sha256": artifact.get("sha256"),
+    }
+
+
+def _wire_messages(messages: list[dict], evidence: dict | None = None) -> list[dict]:
+    """Build outbound Chat Completions messages, encoding image bytes only on the wire."""
+    wired = []
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if part.get("type") == "image_url":
+                    ref = part.get("artifact_id")
+                    artifact = (
+                        evidence.get(ref)
+                        if isinstance(evidence, dict) and isinstance(ref, str)
+                        else None
+                    )
+                    if isinstance(artifact, dict) and artifact.get("image_base64"):
+                        media_type = (
+                            artifact.get("media_type")
+                            or part.get("media_type")
+                            or "application/octet-stream"
+                        )
+                        url = f"data:{media_type};base64,{artifact['image_base64']}"
+                    else:
+                        url = part["image_url"]["url"]
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+                else:
+                    parts.append({"type": "text", "text": part["text"]})
+            wired.append({"role": message["role"], "content": parts})
+        else:
+            wired.append({"role": message["role"], "content": content})
+    return wired
+
+
+def diagnostic_messages(messages: list[dict]) -> list[dict]:
+    """Retain compact multimodal provenance without writing raw base64 payloads."""
+    sanitized = []
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if part.get("type") == "image_url":
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _omitted_image_url(part)},
+                            "artifact_id": part.get("artifact_id"),
+                            "image_path": part.get("image_path"),
+                            "media_type": part.get("media_type"),
+                            "byte_count": part.get("byte_count"),
+                            "sha256": part.get("sha256"),
+                        }
+                    )
+                else:
+                    parts.append(dict(part))
+            sanitized.append({"role": message["role"], "content": parts})
+        else:
+            sanitized.append({"role": message["role"], "content": content})
+    return sanitized
+
+
 def _default_user_prompt(
     rubric: Rubric,
     runtime: EffectiveRuntimeConfig,
     evidence: dict,
     rule_rewards: dict | None,
-) -> str:
+) -> str | list[dict]:
     def criteria(items):
         return "\n".join(f"- {item}" for item in items) or "- (not specified)"
 
-    artifacts = []
-    for ref in rubric.artifact_refs:
-        artifact = evidence[ref]
-        metadata = {key: value for key, value in artifact.items() if key != "text"}
-        metadata_text = escape(
-            json.dumps(metadata, ensure_ascii=False, indent=2), quote=False
-        )
-        artifacts.append(
-            f"### Artifact {ref}\n"
-            f"Metadata:\n{metadata_text}\n\n"
-            "Faithful text:\n<artifact_faithful_text>\n"
-            f"{escape(artifact.get('text') or '', quote=False)}\n"
-            "</artifact_faithful_text>\n"
-        )
+    has_images = any(
+        evidence[ref].get("modality") == "image" and evidence[ref].get("image_base64")
+        for ref in rubric.artifact_refs
+    )
     instruction = runtime.verifier.instruction if runtime.verifier else ""
     step = runtime.verifier.step_name if runtime.verifier else None
     step_section = f"\n\n## Step name\n{step}" if step is not None else ""
@@ -153,13 +238,16 @@ def _default_user_prompt(
         if rule_rewards is not None and "reward" in rule_rewards
         else {}
     )
-    return (
-        "You are a LLM-as-Judge evaluator. Judge the single rubric only from the "
-        "evidence provided below. Do not guess content that does not appear in the artifacts.\n\n"
+    image_clause = " (including attached images)" if has_images else ""
+    header = (
+        f"You are a LLM-as-Judge evaluator. Judge the single rubric only from the "
+        f"evidence provided below{image_clause}. Do not guess content that does not appear in the artifacts.\n\n"
         "## Task instruction\n<task_instruction>\n"
         f"{escape(instruction, quote=False)}\n</task_instruction>{step_section}\n\n"
         f"## Rule reward\n{json.dumps(rule_context, ensure_ascii=False, indent=2)}\n\n"
-        "## Artifact evidence\n" + "\n".join(artifacts) + "\n\n"
+        "## Artifact evidence\n"
+    )
+    footer = (
         f"## Rubric\nID: {rubric.id}\nQuestion: {rubric.question}\n"
         f"Pass criteria:\n{criteria(rubric.pass_criteria)}\n"
         f"Fail criteria:\n{criteria(rubric.fail_criteria)}{scope}\n\n"
@@ -177,6 +265,49 @@ def _default_user_prompt(
         "- Do not browse, execute commands, or infer missing evidence.\n"
     )
 
+    parts: list[dict] = []
+    chunks: list[str] = [header]
+
+    def flush():
+        if chunks:
+            parts.append({"type": "text", "text": "".join(chunks)})
+            chunks.clear()
+
+    for index, ref in enumerate(rubric.artifact_refs):
+        artifact = evidence[ref]
+        metadata_text = escape(
+            json.dumps(_artifact_metadata(artifact), ensure_ascii=False, indent=2),
+            quote=False,
+        )
+        prefix = "\n" if (has_images or index > 0) else ""
+        if artifact.get("modality") == "image" and artifact.get("image_base64"):
+            chunks.append(
+                f"{prefix}### Artifact {ref} (image)\n"
+                f"Metadata:\n{metadata_text}\n"
+                f"Attached image for artifact {ref}:\n"
+            )
+            flush()
+            parts.append(_image_part(ref, artifact))
+        elif artifact.get("modality") == "image":
+            chunks.append(
+                f"{prefix}### Artifact {ref} (image)\n"
+                f"Metadata:\n{metadata_text}\n"
+                "(Image unavailable.)\n"
+            )
+        else:
+            chunks.append(
+                f"{prefix}### Artifact {ref}\n"
+                f"Metadata:\n{metadata_text}\n\n"
+                "Faithful text:\n<artifact_faithful_text>\n"
+                f"{escape(artifact.get('text') or '', quote=False)}\n"
+                "</artifact_faithful_text>\n"
+            )
+    chunks.append("\n\n" + footer)
+    if not has_images:
+        return "".join(chunks)
+    flush()
+    return parts
+
 
 def _messages(
     rubric: Rubric,
@@ -186,7 +317,7 @@ def _messages(
     rule_rewards: dict | None,
 ) -> list[dict]:
     if settings.user_prompt_template is None:
-        user_prompt = _default_user_prompt(rubric, runtime, evidence, rule_rewards)
+        user_content = _default_user_prompt(rubric, runtime, evidence, rule_rewards)
     else:
         context = json.dumps(
             {
@@ -195,16 +326,54 @@ def _messages(
                 else None,
                 "step_name": runtime.verifier.step_name if runtime.verifier else None,
                 "rubric": asdict(rubric),
-                "evidence": {ref: evidence[ref] for ref in rubric.artifact_refs},
+                "evidence": {
+                    ref: {
+                        key: value
+                        for key, value in evidence[ref].items()
+                        if key != "image_base64"
+                    }
+                    for ref in rubric.artifact_refs
+                },
             },
             ensure_ascii=False,
         )
-        user_prompt = settings.user_prompt_template.replace("{context}", context, 1)
+        user_text = settings.user_prompt_template.replace("{context}", context, 1)
+        image_refs = [
+            ref
+            for ref in rubric.artifact_refs
+            if evidence[ref].get("modality") == "image"
+            and evidence[ref].get("image_base64")
+        ]
+        if image_refs:
+            user_content: str | list[dict] = [{"type": "text", "text": user_text}]
+            for ref in image_refs:
+                user_content.append(
+                    {"type": "text", "text": f"Attached image for artifact {ref}:"}
+                )
+                user_content.append(_image_part(ref, evidence[ref]))
+        else:
+            user_content = user_text
     messages = []
     if settings.system_prompt is not None:
         messages.append({"role": "system", "content": settings.system_prompt})
-    messages.append({"role": "user", "content": user_prompt})
+    messages.append({"role": "user", "content": user_content})
     return messages
+
+
+def _extract_response_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        pieces = [
+            part["text"]
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        ]
+        if pieces:
+            return "".join(pieces)
+    raise ValueError("unsupported response content")
 
 
 async def _request(
@@ -212,7 +381,7 @@ async def _request(
 ) -> tuple[int, str]:
     payload = {
         "model": settings.model,
-        "messages": messages,
+        "messages": _wire_messages(messages),
         "response_format": {"type": "json_object"},
         "stream": False,
     }
@@ -242,13 +411,21 @@ async def _assess(
     rule_rewards: dict | None,
     prepared_messages: list[dict] | None = None,
 ) -> dict:
-    # Required evidence needs text; read/extraction errors also fail optional refs.
+    # Required evidence needs text or image bytes; read/extraction errors also fail optional refs.
+    def _missing_payload(item: dict) -> bool:
+        if item.get("modality") == "image":
+            return not item.get("image_base64")
+        return not item.get("text")
+
     missing = [
         ref
         for ref in rubric.artifact_refs
         if (
             evidence[ref]["required"]
-            and (evidence[ref]["extract_status"] != "ok" or not evidence[ref]["text"])
+            and (
+                evidence[ref]["extract_status"] != "ok"
+                or _missing_payload(evidence[ref])
+            )
         )
         or evidence[ref]["extract_status"] not in {"ok", "missing"}
     ]
@@ -274,12 +451,13 @@ async def _assess(
                 _messages, rubric, runtime, evidence, settings, rule_rewards
             )
         )
+        wire_messages = _wire_messages(messages, evidence)
         for attempt in range(2):
             started = time.monotonic()
             record = {"attempt": attempt + 1}
             attempts.append(record)
             try:
-                status, body = await _request(client, settings, messages)
+                status, body = await _request(client, settings, wire_messages)
                 record.update(status_code=status, response=body)
                 if status == 429 or 500 <= status <= 599:
                     if attempt == 0:
@@ -291,7 +469,9 @@ async def _assess(
                 choices = payload["choices"]
                 if len(choices) != 1 or choices[0].get("finish_reason") != "stop":
                     raise ValueError("response did not complete normally")
-                result = _strict_json(choices[0]["message"]["content"])
+                result = _strict_json(
+                    _extract_response_text(choices[0]["message"]["content"])
+                )
                 if (
                     not isinstance(result, dict)
                     or not {"id", "passed", "reason"} <= result.keys()
@@ -320,7 +500,9 @@ async def _assess(
         await diagnostic(
             {
                 "id": rubric.id,
-                "messages": messages if attempts else None,
+                "messages": diagnostic_messages(messages)
+                if attempts and messages is not None
+                else None,
                 "attempts": attempts,
                 "result": outcome,
             }
@@ -379,6 +561,7 @@ async def _execute_judge(
                     config,
                     Path(runtime.paths.verifier_logs),
                     settings.max_evidence_bytes,
+                    max_image_bytes=settings.max_image_bytes,
                 )
             else:
                 evidence = prepared["evidence"]
@@ -476,7 +659,11 @@ async def run_verifier_judge(config, runtime, settings, *, rule_rewards=None):
 
 
 def _prepared_input(config, runtime, settings, rule_rewards, evidence, diagnostics):
-    """Freeze prompt inputs without credentials or environment discovery."""
+    """Freeze prompt inputs without credentials, environment discovery, or raw image base64."""
+    metadata_evidence = {
+        ref: {key: value for key, value in item.items() if key != "image_base64"}
+        for ref, item in evidence.items()
+    }
     return {
         "version": 1,
         "engine": "psycheval.yaml",
@@ -486,7 +673,7 @@ def _prepared_input(config, runtime, settings, rule_rewards, evidence, diagnosti
         "settings": {
             key: value for key, value in asdict(settings).items() if key != "api_key"
         },
-        "evidence": evidence,
+        "evidence": metadata_evidence,
         "diagnostics": diagnostics,
         "messages": {
             rubric.id: _messages(rubric, runtime, evidence, settings, rule_rewards)
@@ -500,6 +687,7 @@ class PreparedJudge:
     """Immutable JSON snapshot; returned mappings cannot mutate the preparation."""
 
     _json: str = field(repr=False)
+    _images: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
     def to_dict(self) -> dict:
         return json.loads(self._json)
@@ -535,7 +723,10 @@ def prepare_judge(
     )
     try:
         evidence, diagnostics = read_evidence(
-            config, evidence_root, settings.max_evidence_bytes
+            config,
+            evidence_root,
+            settings.max_evidence_bytes,
+            max_image_bytes=settings.max_image_bytes,
         )
     except EvidenceUnavailable as exc:
         raise ValueError(str(exc)) from exc
@@ -545,7 +736,15 @@ def prepare_judge(
     payload = _prepared_input(
         config, runtime, settings, rule_rewards, evidence, diagnostics
     )
-    return PreparedJudge(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    images = tuple(
+        (ref, item["image_base64"])
+        for ref, item in evidence.items()
+        if item.get("image_base64")
+    )
+    return PreparedJudge(
+        json.dumps(payload, ensure_ascii=False, allow_nan=False),
+        _images=images,
+    )
 
 
 async def run_judge(
@@ -553,6 +752,9 @@ async def run_judge(
 ) -> dict:
     """Execute prepared inputs in memory; an optional callback owns retention."""
     payload = prepared.to_dict()
+    for ref, encoded in prepared._images:
+        if ref in payload["evidence"]:
+            payload["evidence"][ref]["image_base64"] = encoded
     config = parse_judge_config(json.dumps(payload["config"]))
     settings = JudgeSettings(
         **{**payload["settings"], "enabled": True, "api_key": api_key}

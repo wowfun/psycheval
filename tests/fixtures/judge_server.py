@@ -8,6 +8,18 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def _message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return ""
+
+
 @contextmanager
 def judge_server(*, decode_context=None):
     state = {
@@ -30,7 +42,7 @@ def judge_server(*, decode_context=None):
                 if decode_context is not None
                 else {
                     "rubric": {
-                        "id": request["messages"][-1]["content"]
+                        "id": _message_text(request["messages"][-1]["content"])
                         .rsplit("\n## Rubric\nID: ", 1)[1]
                         .split("\n", 1)[0]
                     }

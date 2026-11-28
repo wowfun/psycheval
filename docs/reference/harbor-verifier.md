@@ -141,20 +141,27 @@ shared file. This contract does not replace WorkBuddy's own judge runtime.
 
 Each artifact declares exactly `id`, `path`, boolean `required`, and nonempty
 `type`, matching WorkBuddy Office declarations. `source` is not accepted.
-The declared type is preserved, including binary types such as `xlsx`.
-Custom scripts own extraction from original files into UTF-8 text; the Judge
-does not convert binary formats or read original files through `source_path`.
+The declared type is preserved, including binary types such as `xlsx` and image
+types (`png`, `jpg`, `jpeg`, `webp`, `gif`). Custom scripts own extraction from
+original files into UTF-8 text or image evidence; the Judge does not convert
+binary document formats or read original files through `source_path`.
 
 Evidence comes from `verifier_logs`. When `artifact_manifest.json` exists, it
 must be a UTF-8 JSON object with an `artifacts` list of records with unique IDs.
 Record IDs match declaration IDs exactly, without trimming whitespace.
-A matching record takes precedence: `extract_status: ok` reads its `text_path`,
+A matching record takes precedence: `extract_status: ok` reads its `image_path`
+(for multimodal image evidence) or `text_path` (for UTF-8 text evidence),
 relative to `verifier_logs`; other statuses do not fall back to the declaration.
 Additional Office metadata is accepted, and undeclared records are not read.
 Only when no matching record exists can a text declaration read its `path`
-directly under `verifier_logs`. Text recognition follows Office's text-like
-types, including `text`, `markdown`, `yml`, and source-code types; matching
-ignores case and a leading dot. Other types without a record are missing evidence.
+directly under `verifier_logs`, or an image declaration (`png`, `jpg`, `jpeg`,
+`webp`, `gif`, matching case-insensitively with an optional leading dot) read
+its `path` directly as image evidence. Text recognition follows Office's
+text-like types, including `text`, `markdown`, `yml`, and source-code types;
+matching ignores case and a leading dot. Other types without a record are
+missing evidence. Image bytes are validated against their declared format's
+header signature (`PNG`, `JPEG`, `WebP`, `GIF`); empty or mismatched image
+files record `extract_status: error`.
 Types are intentionally open-ended for task-owned extractors: an unrecognized
 type, including a misspelling such as `makrdown`, is not a YAML validation error.
 When evidence loading completes, `judge/evidence.json` records extraction
@@ -163,22 +170,26 @@ invalid manifest or exceeded evidence budget, prevents this index from being
 published; inspect the LLM group's metadata reason in `score.json` instead. Check the declared type
 and matching manifest record before investigating the model.
 The index maps artifact IDs to read diagnostics, retaining `required`,
-`extract_status`, and `error`, plus the selected `text_path` relative to
-`verifier_logs`, `byte_count`, and `sha256`. It stores no `text` body.
-When no path is selected or its relative-path syntax is invalid, `text_path` is
+`extract_status`, and `error`, plus the selected `text_path` (and for image
+artifacts, `modality: "image"`, `image_path`, and `media_type`) relative to
+`verifier_logs`, `byte_count`, and `sha256`. It stores no `text` or base64 body.
+When no path is selected or its relative-path syntax is invalid, the path is
 null. A syntactically valid path is retained even if its file is missing,
-unreadable, linked, or invalid UTF-8. Size and hash describe the same raw
-bytes that were successfully read and decoded as UTF-8; they are null when no
-valid text was obtained. Empty text has zero bytes and the empty-content hash.
-The source text file remains authoritative; the fingerprint permits checking
-whether retained source content has changed since the Judge read it.
+unreadable, linked, invalid UTF-8, or an invalid image. Size and hash describe
+the same raw bytes that were successfully read and validated; they are null
+when no valid evidence was obtained. Empty text has zero bytes and the
+empty-content hash. The source file remains authoritative; the fingerprint
+permits checking whether retained source content has changed since the Judge
+read it.
 
-Manifest reads are bounded to 1 MiB; text reads share the configured evidence
-budget. Both use contained regular files, rejecting links, absolute paths,
-traversal and invalid UTF-8. There is no workspace scan, URL retrieval, rendering,
-or silent truncation. Custom scripts can read the current-step ATIF from their
-`agent_logs` runtime path and publish final answers and source material in
-`verifier_logs/artifact_text/`, directly or through a manifest. Scripts own
+Manifest reads are bounded to 1 MiB; text reads share `PEVAL_JUDGE_MAX_EVIDENCE_BYTES`
+and image reads share `PEVAL_JUDGE_MAX_IMAGE_BYTES`. All use contained regular
+files, rejecting links, absolute paths, traversal, invalid UTF-8 (for text),
+and invalid or empty image bytes (for images). There is no workspace scan, URL
+retrieval, rendering, or silent truncation. Custom scripts can read the
+current-step ATIF from their `agent_logs` runtime path and publish final answers,
+source excerpts, and visual keyframes in `verifier_logs/artifact_text/` and
+`verifier_logs/artifact_images/`, directly or through a manifest. Scripts own
 refreshing evidence outside the framework-managed directories below.
 `final_answer_text(trajectory)` returns the last nonempty Agent message in the
 supplied trajectory, including messages with tool calls. Text blocks are joined
@@ -245,8 +256,13 @@ message; an explicit string adds it unchanged before the user message.
 `user_prompt_template=None` uses an English Office-style rubric prompt beginning
 with `You are a LLM-as-Judge evaluator.` Its sections contain the task instruction,
 the step name when present, the current weighted rule total before LLM merging,
-referenced artifacts with read metadata and faithful text, and the rubric's
-question, pass/fail criteria, and scope limits when present. Its `Rule reward`
+referenced artifacts with read metadata and faithful text (or attached visual
+images when image artifacts are referenced), and the rubric's
+question, pass/fail criteria, and scope limits when present. Rubrics referencing
+only text artifacts send a plain string user `content`; rubrics referencing one
+or more resolved image artifacts send an OpenAI-compatible multimodal `content`
+array interleaving text blocks and `image_url` base64 data URIs immediately after
+each image artifact's metadata header. Its `Rule reward`
 context includes only `reward`, or an empty object when no
 rule total was supplied. It omits continuation, dimension scores (including
 neutral zero-weight dimensions), and LLM scores. The total summarizes the
@@ -317,7 +333,8 @@ when no explicit `JudgeSettings` is passed:
 | `PEVAL_JUDGE_CONCURRENCY` | Concurrent rubric requests, default 4. |
 | `PEVAL_JUDGE_REQUEST_TIMEOUT_SEC` | Per-request deadline, default 30 seconds. |
 | `PEVAL_JUDGE_TOTAL_TIMEOUT_SEC` | Complete Judge deadline, default 120 seconds. |
-| `PEVAL_JUDGE_MAX_EVIDENCE_BYTES` | Combined declared evidence limit, default 1 MiB. |
+| `PEVAL_JUDGE_MAX_EVIDENCE_BYTES` | Combined declared text evidence limit, default 1 MiB. |
+| `PEVAL_JUDGE_MAX_IMAGE_BYTES` | Combined declared image evidence limit, default 16 MiB. |
 
 The verifier validates configuration, runs built-in and custom checks, collects
 fresh evidence, calls Chat Completions, and then merges scores. Temporary network
@@ -369,7 +386,10 @@ JSON string escaping, including nested model-response text, is preserved.
 request timing, and available token usage, without connection credentials.
 Each `rubric-xxxx.json` stores the `messages` supplied to the provider at the
 top level, shared by its retry attempts. This prompt-debugging snapshot includes
-the rendered system/user prompts and referenced evidence text. Evidence referenced
+the rendered system/user prompts and referenced evidence text; for multimodal
+image parts, raw base64 data URIs are replaced with a compact omitted-bytes
+placeholder carrying `artifact_id`, `image_path`, `media_type`, `byte_count`,
+and `sha256` pointing to the retained image file under `verifier_logs`. Evidence referenced
 by multiple rubrics is repeated in their request snapshots, so the total
 diagnostic size grows with the number of rubrics sharing that evidence; the
 evidence-read budget is not a total diagnostic-size cap. When no request
@@ -381,7 +401,7 @@ Credentials shorter than eight characters match only whole word-delimited
 values in retained text, preserving ordinary words that contain the same fragment.
 These files are diagnostic, not another score authority. Every invocation removes
 previous framework scores, `judge/`,
-`artifact_manifest.json`, `artifact_text/`, `raw_artifacts/`, `judge_evidence/`, and the legacy
+`artifact_manifest.json`, `artifact_text/`, `artifact_images/`, `raw_artifacts/`, `judge_evidence/`, and the legacy
 `judge-evidence/` directory before scripts run, without following links.
 Successful results are atomically published with reward last; verifier errors
 retain diagnostics without a current reward.

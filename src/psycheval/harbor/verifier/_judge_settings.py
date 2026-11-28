@@ -53,6 +53,7 @@ class JudgeSettings(_JudgeConnection):
     request_timeout: float = 30
     total_timeout: float = 120
     max_evidence_bytes: int = 1024 * 1024
+    max_image_bytes: int = 16 * 1024 * 1024
     system_prompt: str | None = field(default=None, kw_only=True)
     user_prompt_template: str | None = field(default=None, kw_only=True)
     reasoning_effort: str | None = field(default=None, kw_only=True)
@@ -72,7 +73,7 @@ class JudgeSettings(_JudgeConnection):
             )
         if self.reasoning_effort is not None:
             object.__setattr__(self, "reasoning_effort", self.reasoning_effort.strip())
-        for name in ("concurrency", "max_evidence_bytes"):
+        for name in ("concurrency", "max_evidence_bytes", "max_image_bytes"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise _InvalidSetting(name, "must be a positive integer")
@@ -130,6 +131,7 @@ class JudgeSettings(_JudgeConnection):
                 request_timeout=number("REQUEST_TIMEOUT_SEC", 30, float),
                 total_timeout=number("TOTAL_TIMEOUT_SEC", 120, float),
                 max_evidence_bytes=number("MAX_EVIDENCE_BYTES", 1024 * 1024, int),
+                max_image_bytes=number("MAX_IMAGE_BYTES", 16 * 1024 * 1024, int),
             )
         except _InvalidSetting as exc:
             suffix = {

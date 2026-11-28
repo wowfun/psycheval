@@ -11,6 +11,7 @@ const {
 } = await import("../../src/psycheval/assets/web/modules/media-preview.js");
 const { createVerificationBrowser } = await import("../../src/psycheval/assets/web/modules/verification-browser.js");
 const { createTaskBrowser } = await import("../../src/psycheval/assets/web/modules/harbor-task-browser.js");
+const { createJudgeWorkbench } = await import("../../src/psycheval/assets/web/modules/judge-workbench.js");
 
 test.after(() => {
   closeExpandedMediaModal({ restoreFocus: false });
@@ -218,4 +219,40 @@ test("Task browser previews media without remounting, uses Blob URL for dirty SV
     URL.createObjectURL = origCreate;
     URL.revokeObjectURL = origRevoke;
   }
+});
+
+test("Judge workbench renders multimodal image parts with click-to-expand modal", async () => {
+  const workbench = createJudgeWorkbench({
+    request: async () => ({
+      status: "recorded",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Evaluate frame 0:" },
+            {
+              type: "image_url",
+              image_url: { url: "data:image/png;base64,<omitted: 2048 bytes, sha256=abcdef123456>" },
+              artifact_id: "frame_0",
+              image_path: "artifact_images/frame_0.png",
+              media_type: "image/png",
+              byte_count: 2048,
+              sha256: "abcdef1234567890",
+            },
+          ],
+        },
+      ],
+      attempts: [],
+      settings: null,
+    }),
+  });
+  workbench.setSource("trial-mm");
+  await workbench.prompt("visual");
+  const img = document.querySelector(".judge-overlay:not([hidden]) .judge-image-part img");
+  assert.ok(img);
+  assert.match(img.src, /\/api\/verification-files\/trial-mm\/raw\/verifier\/artifact_images\/frame_0\.png$/);
+  document.querySelector(".judge-overlay:not([hidden]) .judge-image-trigger").click();
+  assert.ok(document.querySelector("[data-media-modal] .media-modal-img"));
+  closeExpandedMediaModal({ restoreFocus: false });
+  document.querySelector(".judge-overlay:not([hidden]) header button")?.click();
 });

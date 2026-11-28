@@ -25,6 +25,7 @@ class JudgeProfile(BaseModel):
     request_timeout: float = 30
     total_timeout: float = 120
     max_evidence_bytes: int = 1024 * 1024
+    max_image_bytes: int = 16 * 1024 * 1024
 
     @field_validator("api_key")
     @classmethod

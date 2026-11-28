@@ -735,3 +735,94 @@ def test_catalog_step_rows_support_judge_without_step_result_files(
         thread.join(5)
         server.server_close()
         runtime.close()
+
+
+def test_multimodal_judge_service_preview_prompt_run_and_cli_render(experiment, capsys):
+    from psycheval.harbor.evidence import EvidenceWriter
+
+    service, provider, trial, _, _ = experiment
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    verifier_dir = trial / "verifier"
+    with EvidenceWriter(verifier_dir) as writer:
+        writer.add_image("frame_0", tiny_png, format="png")
+        writer.add_text("notes", "Observed motion")
+
+    mm_yaml = """
+version: 1
+artifacts:
+  - id: frame_0
+    path: artifact_images/frame_0.png
+    required: true
+    type: png
+  - id: notes
+    path: artifact_text/notes.md
+    required: true
+    type: md
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: visual_ok
+      question: Does the rendered frame look valid?
+      artifact_refs: [frame_0, notes]
+      pass_criteria: [Frame rendered]
+      fail_criteria: [Blank]
+      scope_limits: []
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.5
+  llm_weight: 0.5
+"""
+    preview = service.preview(
+        path=str(trial),
+        all_rubrics=True,
+        judge_config=mm_yaml,
+    )
+    parts = preview["messages"]["visual_ok"][-1]["content"]
+    assert isinstance(parts, list)
+    img_part = next(p for p in parts if p.get("type") == "image_url")
+    assert img_part["artifact_id"] == "frame_0"
+    assert img_part["image_path"] == "artifact_images/frame_0.png"
+    assert "<omitted:" in img_part["image_url"]["url"]
+    assert "iVBOR" not in json.dumps(preview)
+
+    before = len(provider["requests"])
+    run_result = asyncio.run(
+        service.run(
+            path=str(trial),
+            all_rubrics=True,
+            judge_config=mm_yaml,
+            expected_fingerprint=preview["fingerprint"],
+        )
+    )
+    assert run_result["state"] == "complete"
+    assert len(provider["requests"]) == before + 1
+    sent_parts = provider["requests"][-1]["messages"][-1]["content"]
+    sent_img = next(p for p in sent_parts if p.get("type") == "image_url")
+    assert sent_img["image_url"]["url"].startswith("data:image/png;base64,")
+    assert set(sent_img) == {"type", "image_url"}
+
+    # CLI rendering handles multimodal message content cleanly
+    cfg_file = trial / "mm_judge.yaml"
+    cfg_file.write_text(mm_yaml, encoding="utf-8")
+    assert (
+        main(
+            [
+                "judge",
+                "preview",
+                "-r",
+                str(service.root),
+                "-p",
+                str(trial),
+                "--all",
+                "--judge-config",
+                str(cfg_file),
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "[image: frame_0 · artifact_images/frame_0.png" in out

@@ -56,6 +56,29 @@ def protected(value):
     )
 
 
+def _valid_message_content(content: object) -> bool:
+    if isinstance(content, str):
+        return True
+    if not isinstance(content, list):
+        return False
+    for part in content:
+        if not isinstance(part, dict):
+            return False
+        kind = part.get("type")
+        if kind == "text":
+            if not isinstance(part.get("text"), str):
+                return False
+        elif kind == "image_url":
+            image_url = part.get("image_url")
+            if not isinstance(image_url, dict) or not isinstance(
+                image_url.get("url"), str
+            ):
+                return False
+        else:
+            return False
+    return True
+
+
 def retained_prompt(root: Path, directory: Path, rubric_id: str) -> dict:
     contained(root, directory)
     matches = []
@@ -82,7 +105,7 @@ def retained_prompt(root: Path, directory: Path, rubric_id: str) -> dict:
         or any(
             not isinstance(item, dict)
             or not isinstance(item.get("role"), str)
-            or not isinstance(item.get("content"), str)
+            or not _valid_message_content(item.get("content"))
             for item in messages
         )
     ):
