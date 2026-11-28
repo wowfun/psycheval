@@ -66,9 +66,10 @@ for (const role of ["guest", "admin"]) {
         expect(overflow).toBe(false);
       }
       await page.screenshot({ path: `.local/verification-${role}.png` });
+      await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(`${fixture.origin}/datasets`);
       const datasets = page.locator("[data-harbor-workbench]");
-      await datasets.locator('[data-harbor-row-key="dataset:office|task:office-one"]').click();
+      await datasets.locator('[data-task-row-key="dataset:office|task:office-one"] td[data-table-column-key="task"]').click();
       await expect(datasets.locator(".file-markdown h4")).toHaveText("Task instructions");
       await expect(datasets.locator(".file-markdown table")).toBeVisible();
       await expect(datasets.locator('[href*="download=true"], [data-harbor-download]')).toHaveCount(0);
