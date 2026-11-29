@@ -178,8 +178,10 @@ test("Jobs shows arbitrary NDJSON from stdout and stderr before the worker finis
     await page.locator("[data-jobs-refresh]").click();
     const listed = await (await page.request.get(`${fixture.origin}/api/collections/jobs`)).json();
     const collection = listed.items.find(item => item.run_id === run.id);
-    await page.locator(`[data-select-job="${collection.id}"]`).click();
-    const log = page.locator(".job-log");
+    const row = page.locator(`[data-select-job="${collection.id}"]`);
+    await row.locator('[data-table-column-key="name"]').click();
+    await expect(row).toHaveClass(/selected-row/);
+    const log = page.locator('[data-sidebar-id="jobs-detail"] .job-log');
     await expect(log).toContainText("first event");
     await expect(log).toContainText("中文");
     await expect(log).toContainText("warning from downstream", { timeout: 10_000 });
