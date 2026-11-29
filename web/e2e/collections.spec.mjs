@@ -108,7 +108,9 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       expect(Math.abs(scoreBox.y - linkBox.y)).toBeLessThan(2);
       await page.screenshot({ path: testInfo.outputPath(`jobs-${locale}-${role}-mobile.png`) });
       await page.setViewportSize({ width: 1440, height: 1000 });
-      expect((await jobDetail.locator(".job-result > strong").boundingBox()).width).toBeGreaterThan(200);
+      await expect.poll(async () => (
+        await jobDetail.locator(".job-result > strong").boundingBox()
+      )?.width ?? 0).toBeGreaterThan(200);
       await jobDetail.locator("[data-sidebar-close]").click();
       // A checkbox edits the Run draft; opening Task details does not select it.
       const runTasks = page.locator("[data-job-tasks]");
