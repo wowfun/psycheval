@@ -60,16 +60,27 @@ test("dynamic metrics retain selection, numeric exports and safe links across la
     await expect(page.locator("[data-column-row]:visible")).toHaveCount(1);
     await page.locator(`[data-column-visible="${id}"]`).check();
     await page.locator("[data-column-apply]").click();
-    const sorted = page.waitForRequest(request => request.url().includes("/api/catalog?") && new URL(request.url()).searchParams.get("sort") === `metric:${id}`);
+    const sorted = page.waitForResponse(response => response.url().includes("/api/catalog?") && new URL(response.url()).searchParams.get("sort") === `metric:${id}`);
     await page.locator(`[data-table-sort="${id}"]`).click();
-    expect(new URL((await sorted).url()).searchParams.get("direction")).toBe("asc");
+    const sortedPage = await sorted;
+    expect(sortedPage.ok()).toBe(true);
+    expect(new URL(sortedPage.url()).searchParams.get("direction")).toBe("asc");
+    await expect.poll(() => page.evaluate(async () => {
+      const { state } = await import("/assets/peval/modules/runtime.js");
+      return state.catalogLoading || state.leaderboardSummaryLoading;
+    })).toBe(false);
     await expect(page.locator(`tbody [data-table-column-key="${id}"]`).first()).toContainText("-3 Wh");
     const href = page.url(), count = summaryRequests;
+    const exportMenu = page.locator("#leaderboard-summary .leaderboard-summary-export");
     for (const kind of ["xlsx", "bar", "radar"]) {
-      await page.locator(".leaderboard-summary-export > summary").click();
-      const pending = page.waitForEvent("download");
-      await page.locator(`[data-summary-export="${kind}"]`).click();
-      const download = await pending;
+      const download = await test.step(`Download summary ${kind}`, async () => {
+        await exportMenu.locator("summary").click();
+        const [result] = await Promise.all([
+          page.waitForEvent("download", { timeout: 10_000 }),
+          exportMenu.locator(`[data-summary-export="${kind}"]`).click(),
+        ]);
+        return result;
+      });
       const path = testInfo.outputPath(download.suggestedFilename());
       await download.saveAs(path);
       if (kind === "xlsx") {
