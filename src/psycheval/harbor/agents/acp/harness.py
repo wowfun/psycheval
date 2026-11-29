@@ -11,6 +11,14 @@ import signal
 import sys
 from pathlib import Path
 
+from ...ask_user import (
+    ASK_USER_EVENTS_FILENAME,
+    AskUserOption,
+    AskUserQuestion,
+    AskUserSession,
+    normalize_questions,
+    parse_ask_user_config,
+)
 from .protocol import (
     FORCED_CLEANUP_RESERVE_SEC,
     KILL_REAP_RESERVE_SEC,
@@ -22,6 +30,143 @@ from .protocol import (
     config_option_choices,
     evidence_manifest,
 )
+
+
+def _format_workbuddy_answers(questions, decisions):
+    answers = {}
+    for question, decision in zip(questions, decisions, strict=True):
+        if decision.outcome != "answered":
+            continue
+        if decision.custom_answer is not None:
+            answers[question.id] = decision.custom_answer
+        elif question.multi_select:
+            answers[question.id] = list(decision.selected_options)
+        elif decision.selected_options:
+            answers[question.id] = decision.selected_options[0]
+    return answers
+
+
+def _extract_schema_options(
+    schema: dict,
+) -> tuple[tuple[AskUserOption, ...], dict[tuple[str, str], object]]:
+    options: list[AskUserOption] = []
+    raw_by_pair: dict[tuple[str, str], object] = {}
+
+    def _add(label: str, raw_val: object, description: str = "") -> None:
+        val_str = str(raw_val)
+        option = AskUserOption(label=label, description=description, value=val_str)
+        options.append(option)
+        raw_by_pair[(option.label, option.effective_value)] = raw_val
+
+    choices = None
+    if schema.get("type") == "array" and isinstance(schema.get("items"), dict):
+        items = schema["items"]
+        choices = items.get("anyOf") or items.get("oneOf")
+        if choices is None and isinstance(items.get("enum"), list):
+            enum_names = items.get("enumNames") or []
+            for idx, val in enumerate(items["enum"]):
+                label = (
+                    str(enum_names[idx])
+                    if idx < len(enum_names) and enum_names[idx]
+                    else str(val)
+                )
+                _add(label, val)
+            return tuple(options), raw_by_pair
+    else:
+        choices = schema.get("oneOf") or schema.get("anyOf")
+        if choices is None and isinstance(schema.get("enum"), list):
+            enum_names = schema.get("enumNames") or []
+            for idx, val in enumerate(schema["enum"]):
+                label = (
+                    str(enum_names[idx])
+                    if idx < len(enum_names) and enum_names[idx]
+                    else str(val)
+                )
+                _add(label, val)
+            return tuple(options), raw_by_pair
+    if isinstance(choices, list):
+        for entry in choices:
+            if not isinstance(entry, dict) or "const" not in entry:
+                continue
+            raw_val = entry["const"]
+            label = str(entry.get("title") or raw_val)
+            description = str(entry.get("description") or "")
+            _add(label, raw_val, description)
+    return tuple(options), raw_by_pair
+
+
+def _parse_elicitation_form(message: str, requested_schema: dict):
+    properties = requested_schema.get("properties")
+    if not isinstance(properties, dict):
+        return (), {}, False
+    raw_required = requested_schema.get("required")
+    required_keys = (
+        {key for key in raw_required if isinstance(key, str)}
+        if isinstance(raw_required, list)
+        else set()
+    )
+    questions: list[AskUserQuestion] = []
+    field_specs: dict[str, dict] = {}
+    for key, raw_prop in properties.items():
+        if not isinstance(raw_prop, dict):
+            continue
+        prop_type = raw_prop.get("type")
+        header = str(raw_prop.get("title") or "")
+        question_text = str(raw_prop.get("description") or header or message or key)
+        multi_select = prop_type == "array"
+        options, raw_by_pair = _extract_schema_options(raw_prop)
+        accepts_free_text = (not options) and (prop_type in (None, "string"))
+        if not options and not accepts_free_text:
+            # Typed optionless properties (boolean, number, integer, object, array)
+            # cannot be satisfied with a free-text string answer.
+            if key in required_keys:
+                return (), {}, True
+            continue
+        questions.append(
+            AskUserQuestion(
+                id=key,
+                question=question_text,
+                header=header,
+                options=options,
+                multi_select=multi_select,
+            )
+        )
+        field_specs[key] = {
+            "type": prop_type,
+            "has_options": bool(options),
+            "raw_by_pair": raw_by_pair,
+            "accepts_free_text": accepts_free_text,
+        }
+    return tuple(questions), field_specs, False
+
+
+def _build_elicitation_content(questions, decisions, field_specs):
+    content = {}
+    for question, decision in zip(questions, decisions, strict=True):
+        if decision.outcome != "answered":
+            return None
+        spec = field_specs.get(question.id, {})
+        raw_by_pair = spec.get("raw_by_pair") or {}
+        if decision.custom_answer is not None:
+            if not spec.get("accepts_free_text"):
+                return None
+            content[question.id] = decision.custom_answer
+        elif decision.selected_values:
+            resolved = [
+                raw_by_pair.get((label, value), value)
+                for label, value in zip(
+                    decision.selected_options,
+                    decision.selected_values,
+                    strict=True,
+                )
+            ]
+            if question.multi_select:
+                content[question.id] = resolved
+            else:
+                content[question.id] = resolved[0]
+        else:
+            return None
+    return content
 
 
 def _subreaper():
@@ -40,7 +185,17 @@ def _save(path, value):
 
 
 class Client:
-    def __init__(self, summary, directory, policy, stopping, evidence):
+    def __init__(
+        self,
+        summary,
+        directory,
+        policy,
+        stopping,
+        evidence,
+        *,
+        ask_user_session: AskUserSession | None = None,
+        tool_result_format: str = "acp",
+    ):
         self.evidence = evidence
         self.summary, self.directory, self.policy, self.stopping = (
             summary,
@@ -48,12 +203,181 @@ class Client:
             policy,
             stopping,
         )
+        self.ask_user_session = ask_user_session
+        self.tool_result_format = tool_result_format
+        self.connection = None
 
     async def session_update(self, **kwargs):
         pass  # Authoritative evidence was already recorded at the byte boundary.
 
+    def _retain_ask_summary(self, source: str, tool_call_id, batch) -> None:
+        record = {
+            "source": source,
+            "tool_call_id": tool_call_id,
+            "sequence": batch.sequence,
+            "all_answered": batch.all_answered,
+            "question_count": len(batch.decisions),
+        }
+        try:
+            self.evidence.retain(record)
+        except ProtocolError:
+            self.stopping.set()
+            raise
+        self.summary.setdefault("ask_user_calls", []).append(record)
+
+    async def ext_method(self, method: str, params: dict):
+        from acp.exceptions import RequestError
+
+        normalized = method.lstrip("_")
+        if (
+            normalized == "codebuddy.ai/question"
+            and self.tool_result_format == "codebuddy"
+            and self.ask_user_session is not None
+        ):
+            if self.stopping.is_set():
+                return {"outcome": "cancelled", "reason": "stopping"}
+            schema = params.get("schema") if isinstance(params, dict) else None
+            raw_questions = (
+                schema.get("questions") if isinstance(schema, dict) else None
+            )
+            if not isinstance(raw_questions, list) or not raw_questions:
+                return {"outcome": "cancelled", "reason": "empty questions"}
+            questions = normalize_questions(raw_questions)
+            tool_call_id = (
+                str(params["toolCallId"])
+                if isinstance(params, dict) and params.get("toolCallId") is not None
+                else None
+            )
+            session_id = (
+                str(params["sessionId"])
+                if isinstance(params, dict) and params.get("sessionId") is not None
+                else None
+            )
+            batch = self.ask_user_session.answer_batch(
+                questions,
+                source="workbuddy_acp_ext",
+                tool_call_id=tool_call_id,
+                session_id=session_id,
+            )
+            self._retain_ask_summary("workbuddy_acp_ext", tool_call_id, batch)
+            if not batch.all_answered:
+                return {"outcome": "cancelled", "reason": "policy declined question"}
+            return {
+                "outcome": "submitted",
+                "answers": _format_workbuddy_answers(questions, batch.decisions),
+            }
+        raise RequestError.method_not_found(f"_{normalized}")
+
+    async def create_elicitation(self, message: str, mode, **kwargs):
+        from acp.schema import (
+            AcceptElicitationResponse,
+            CancelElicitationResponse,
+            DeclineElicitationResponse,
+            ElicitationFormRequestMode,
+            ElicitationFormSessionMode,
+        )
+
+        if self.stopping.is_set():
+            return CancelElicitationResponse(action="cancel")
+        if self.ask_user_session is None or not isinstance(
+            mode, (ElicitationFormSessionMode, ElicitationFormRequestMode)
+        ):
+            return DeclineElicitationResponse(action="decline")
+        schema_dict = mode.requested_schema.model_dump(
+            mode="json", by_alias=True, exclude_none=True
+        )
+        questions, field_specs, has_unsatisfiable_required = _parse_elicitation_form(
+            message, schema_dict
+        )
+        if has_unsatisfiable_required or not questions:
+            return DeclineElicitationResponse(action="decline")
+        tool_call_id = getattr(mode, "tool_call_id", None)
+        session_id = getattr(mode, "session_id", None)
+        batch = self.ask_user_session.answer_batch(
+            questions,
+            source="acp_elicitation",
+            tool_call_id=tool_call_id,
+            session_id=session_id,
+        )
+        self._retain_ask_summary("acp_elicitation", tool_call_id, batch)
+        if not batch.all_answered:
+            return DeclineElicitationResponse(action="decline")
+        content = _build_elicitation_content(questions, batch.decisions, field_specs)
+        if content is None:
+            return DeclineElicitationResponse(action="decline")
+        return AcceptElicitationResponse(action="accept", content=content)
+
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         from acp.schema import RequestPermissionResponse
+
+        tool_meta = getattr(tool_call, "field_meta", None) or {}
+        raw_input = getattr(tool_call, "raw_input", None)
+        is_workbuddy_ask = (
+            self.tool_result_format == "codebuddy"
+            and self.ask_user_session is not None
+            and (
+                (
+                    isinstance(tool_meta, dict)
+                    and tool_meta.get("codebuddy.ai/toolName") == "AskUserQuestion"
+                )
+                or getattr(tool_call, "title", None) == "AskUserQuestion"
+            )
+            and isinstance(raw_input, dict)
+            and isinstance(raw_input.get("questions"), list)
+            and bool(raw_input["questions"])
+        )
+        if is_workbuddy_ask:
+            if self.stopping.is_set():
+                return RequestPermissionResponse.model_validate(
+                    {"outcome": {"outcome": "cancelled"}}
+                )
+            questions = normalize_questions(raw_input["questions"])
+            batch = self.ask_user_session.answer_batch(
+                questions,
+                source="workbuddy_acp",
+                tool_call_id=tool_call.tool_call_id,
+                session_id=session_id,
+            )
+            self._retain_ask_summary("workbuddy_acp", tool_call.tool_call_id, batch)
+            resolve_params = {
+                "sessionId": session_id,
+                "toolCallId": tool_call.tool_call_id,
+                "decision": "allow" if batch.all_answered else "deny",
+            }
+            if batch.all_answered:
+                resolve_params["answers"] = _format_workbuddy_answers(
+                    questions, batch.decisions
+                )
+            if self.connection is not None:
+                await self.connection.ext_method(
+                    "codebuddy.ai/resolveInterruption", resolve_params
+                )
+            selected = None
+            if batch.all_answered:
+                for kind in ("allow_once", "allow_always"):
+                    selected = next(
+                        (option for option in options if option.kind == kind), None
+                    )
+                    if selected is not None:
+                        break
+            outcome = (
+                {"outcome": "selected", "optionId": selected.option_id}
+                if selected is not None
+                else {"outcome": "cancelled"}
+            )
+            record = {
+                "session_id": session_id,
+                "tool_call_id": tool_call.tool_call_id,
+                "policy": "ask_user",
+                "outcome": outcome,
+            }
+            try:
+                self.evidence.retain(record)
+            except ProtocolError:
+                self.stopping.set()
+                raise
+            self.summary.setdefault("permissions", []).append(record)
+            return RequestPermissionResponse.model_validate({"outcome": outcome})
 
         preferred = (
             ["allow_once", "allow_always"]
@@ -366,6 +690,20 @@ async def run(config_path: Path):
             await asyncio.gather(task, interrupt, return_exceptions=True)
 
     try:
+        raw_ask_user = config.get("ask_user_policy")
+        ask_user_session = (
+            AskUserSession(
+                parse_ask_user_config(raw_ask_user),
+                events_path=directory / ASK_USER_EVENTS_FILENAME,
+            )
+            if raw_ask_user is not None
+            else None
+        )
+        result_format = config.get("tool_result_format", "acp")
+        allow_elicitation = ask_user_session is not None and result_format not in {
+            "codebuddy",
+            "dsh",
+        }
         # Reserve every gzip trailer before launching a child.
         stderr = EvidenceWriter(directory / "acp.stderr.log.gz", evidence)
         transport = StrictTransport(
@@ -374,7 +712,8 @@ async def run(config_path: Path):
             directory,
             summary,
             evidence,
-            result_format=config.get("tool_result_format", "acp"),
+            result_format=result_format,
+            allow_elicitation=allow_elicitation,
         )
         kwargs = dict(
             cwd=config.get("process_cwd", config["cwd"]),
@@ -392,17 +731,32 @@ async def run(config_path: Path):
             )
         stderr_task = asyncio.create_task(drain_stderr(process.stderr))
         transport.reader, transport.writer = process.stdout, process.stdin
-        if config.get("tool_result_format") == "codebuddy":
+        if result_format == "codebuddy":
             transport.expected_model = config["config_options"].get("model")
-        connection = connect_to_agent(
-            Client(summary, directory, config["permission_mode"], stopping, evidence),
-            transport,
+        client = Client(
+            summary,
+            directory,
+            config["permission_mode"],
+            stopping,
+            evidence,
+            ask_user_session=ask_user_session,
+            tool_result_format=result_format,
         )
+        connection = connect_to_agent(
+            client, transport, use_unstable_protocol=allow_elicitation
+        )
+        client.connection = connection
+        client_capabilities: dict = {"session": {"configOptions": {"boolean": {}}}}
+        if ask_user_session is not None:
+            if result_format == "codebuddy":
+                client_capabilities["_meta"] = {"codebuddy.ai": {"question": True}}
+            elif allow_elicitation:
+                client_capabilities["elicitation"] = {"form": {}}
         initialization = await request(
             "initialize",
             connection.initialize(
                 protocol_version=1,
-                client_capabilities={"session": {"configOptions": {"boolean": {}}}},
+                client_capabilities=client_capabilities,
             ),
         )
         init = initialization.model_dump(mode="json", by_alias=True, exclude_none=True)

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
@@ -10,6 +10,8 @@ import pathspec
 from harbor.models.task.config import TaskConfig
 from harbor.models.task.paths import TaskPaths
 from harbor.models.task.task import Task
+
+from .ask_user import AskUserConfig, extract_task_ask_user_configs
 
 TaskFileReader = Callable[[Path], bytes]
 DEFAULT_TASK_IGNORES = (
@@ -30,6 +32,8 @@ PUBLISHABLE_TASK_DIRECTORIES = ("environment/", "tests/", "solution/", "steps/")
 class LoadedHarborTask:
     config: TaskConfig
     config_bytes: bytes
+    ask_user: AskUserConfig | None = None
+    step_ask_user: Mapping[str, AskUserConfig] = field(default_factory=dict)
 
 
 def load_harbor_task(
@@ -84,15 +88,20 @@ def load_harbor_task_config(
 
     paths = _lexical_task_paths(task_dir)
     config_bytes = read_bytes(paths.config_path)
-    config = TaskConfig.model_validate_toml(
-        _decode_task_text(paths, paths.config_path, config_bytes)
-    )
-    for field in ("difficulty", "category"):
-        if field in config.metadata:
-            label = config.metadata[field]
+    config_text = _decode_task_text(paths, paths.config_path, config_bytes)
+    config = TaskConfig.model_validate_toml(config_text)
+    ask_user, step_ask_user = extract_task_ask_user_configs(config_text)
+    for field_name in ("difficulty", "category"):
+        if field_name in config.metadata:
+            label = config.metadata[field_name]
             if not isinstance(label, str) or not label.strip():
-                raise ValueError(f"metadata.{field} must be a nonempty string")
-    return LoadedHarborTask(config=config, config_bytes=config_bytes)
+                raise ValueError(f"metadata.{field_name} must be a nonempty string")
+    return LoadedHarborTask(
+        config=config,
+        config_bytes=config_bytes,
+        ask_user=ask_user,
+        step_ask_user=step_ask_user,
+    )
 
 
 def select_publishable_task_files(

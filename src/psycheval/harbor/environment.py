@@ -30,6 +30,7 @@ from harbor.models.task.config import TaskOS
 from harbor.utils.scripts import quote_windows_shell_arg
 
 from . import host_files, windows
+from .ask_user import AskUserConfig, load_task_ask_user_configs
 from .diagnostics import cleanup_warning, warning_text
 from .evidence import SourceSnapshot, _capture_input_evidence
 from .paths import HostPathMapper, split_virtual_path, trial_short_uuid
@@ -452,6 +453,9 @@ class HostEnvironment(BaseEnvironment):
         )
         self._task_workdir = _VIRTUAL_WORKDIR
         self._transient_workdirs: dict[str, Path] = {}
+        self._task_ask_user: AskUserConfig | None = None
+        self._task_step_ask_user: dict[str, AskUserConfig] = {}
+        self._task_step_names: tuple[str, ...] = ()
         host_system = platform.system()
         if host_system == "Linux":
             self._process_adapter: _HostProcessAdapter = _LinuxProcessAdapter()
@@ -483,6 +487,28 @@ class HostEnvironment(BaseEnvironment):
         """The immutable permissions configured for this Host instance."""
 
         return self._host_access
+
+    @property
+    def has_ask_user_policy(self) -> bool:
+        """Whether the Task declares a root or step-level [ask_user] policy."""
+
+        return self._task_ask_user is not None or bool(self._task_step_ask_user)
+
+    def resolve_ask_user_config(
+        self, *, step_name: str | None = None
+    ) -> AskUserConfig | None:
+        """Return the active step's [steps.ask_user] override or task [ask_user]."""
+
+        if step_name is not None:
+            return self._task_step_ask_user.get(step_name, self._task_ask_user)
+        if self._task_step_names and self._task_step_ask_user:
+            active_step: str | None = None
+            for candidate in self._task_step_names:
+                if self.trial_paths.step_agent_dir(candidate).is_dir():
+                    active_step = candidate
+            if active_step is not None and active_step in self._task_step_ask_user:
+                return self._task_step_ask_user[active_step]
+        return self._task_ask_user
 
     def _require_filesystem_access(self) -> None:
         if not self._host_access.filesystem:
@@ -584,6 +610,12 @@ class HostEnvironment(BaseEnvironment):
             )
         # Harbor consults this private Task copy when uploading Skills.
         self.task_env_config.os = self.os
+        if not self._is_separate_verifier():
+            (
+                self._task_ask_user,
+                self._task_step_ask_user,
+                self._task_step_names,
+            ) = load_task_ask_user_configs(self.environment_dir.resolve().parent)
 
     def _validate_build_context(self) -> None:
         if any(

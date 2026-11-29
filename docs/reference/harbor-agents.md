@@ -575,6 +575,54 @@ supply usage for a resumed subset.
 The UTF-8 trajectory reader retains Harbor image-reference checks, including the
 pinned version's private image-path hooks.
 
+## Interactive user questions
+
+Supported native Host Agents can deterministically answer Agent-initiated
+interactive questions (`AskUserQuestion`, `ask_user_question`, `question`, and
+ACP form `elicitation/create`) through the shared policy engine in
+[`ask_user`](../../src/psycheval/harbor/ask_user.py).
+
+Activation is opt-in. When neither the Task (`task.toml` `[ask_user]` /
+`[steps.ask_user]`) nor an Agent's optional `ask_user` kwarg supplies a policy,
+interception stays disabled so non-interactive Tasks keep unchanged prompts,
+tool catalogs, and protocol capabilities. Effective precedence is strictly
+`[steps.ask_user]` > `[ask_user]` in `task.toml` > optional Agent `ask_user`
+fallback; there is no runtime override that replaces a Task's declared policy.
+
+- **WorkBuddy (`HostWorkBuddyAgent`)**: Advertises
+  `clientCapabilities._meta["codebuddy.ai"].question = true`, intercepts
+  `AskUserQuestion` permission interruptions via
+  `_codebuddy.ai/resolveInterruption`, and handles incoming
+  `_codebuddy.ai/question` extension requests in-process inside the ACP harness.
+- **DSH (`HostDSHAgent`)**: When a policy is active for the current invocation,
+  appends a per-invocation Cordis patch inserting
+  `@deepseek-ai/dsh-tool-ask-user` and a Cordis answerer plugin on
+  `'user-questions/request'` with inline plugin configuration (no policy or
+  events paths in Agent environment variables). Steps without an active policy
+  keep their unmodified tool catalog. Requests carrying `approval` or
+  `plan-review` intents pass through via `next()` so permission and plan flows
+  remain unaffected.
+- **OpenCode (`HostOpenCodeAgent`)**: When a policy is active, loads an
+  OpenCode v2 plugin (configured via a private plugin-local file, not Agent
+  environment variables) that wraps the built-in `question` tool via
+  `ctx.tool.transform` while preserving its native schema and output format.
+- **Generic ACP (`HostACPAgent`)**: Advertises `elicitation.form` when active
+  and answers standard ACP `elicitation/create` form requests in-process,
+  preserving JSON Schema value types (`const`/`enum`) and declining properties
+  whose schema type cannot be satisfied by the policy.
+- **Unsupported Agents (`HermesAgent`, `ExternalHarnessAgent`)**: Fail fast
+  before execution when a `HostEnvironment` Task declares `[ask_user]`.
+
+Non-Python bridges (DSH and OpenCode) dispatch normalized question payloads and
+the inline policy to the shared Python CLI (`python -B -P -m <harbor_pkg>.ask_user`)
+over stdin/stdout from a harness-owned working directory so rule matching and
+bounds have a single owner without importing from the Agent workspace. Every
+answered or declined interaction is retained in `agent/ask_user_events.jsonl`
+(bounded with a terminal truncation marker) and summarized in `trajectory.json`
+(`extra.ask_user`) and `AgentContext.metadata["ask_user"]`. Publication errors
+degrade cleanly without replacing the Agent execution outcome. Graders can read
+this cross-agent evidence through `load_ask_user_events`.
+
 ## Native measurement evidence
 
 Adapters publish versioned `extra.family` with the root ATIF. Family topology

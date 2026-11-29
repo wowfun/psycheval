@@ -30,6 +30,7 @@ EVIDENCE_FILES = (
     "acp.events.ndjson.gz",
     "acp.stderr.log.gz",
 )
+_ALLOWED_EXTENSION_RESPONSES = frozenset(("_codebuddy.ai/resolveInterruption",))
 
 
 class ProtocolError(ValueError):
@@ -117,8 +118,14 @@ def validate_json_structure(value):
 def _sdk_validator(name, result_format="acp"):
     from acp import schema
     from jsonschema import Draft202012Validator
+    from pydantic import TypeAdapter
 
-    document = getattr(schema, name).model_json_schema(by_alias=True)
+    target = getattr(schema, name)
+    document = (
+        target.model_json_schema(by_alias=True)
+        if hasattr(target, "model_json_schema")
+        else TypeAdapter(target).json_schema(by_alias=True)
+    )
 
     # ACP categories are optional UX hints, not a closed execution enum.
     def categories(node):
@@ -480,6 +487,7 @@ class StrictTransport:
         budget=None,
         *,
         result_format="acp",
+        allow_elicitation=False,
     ):
         self.reader, self.writer, self.summary = reader, writer, summary
         self.clock_origin = datetime.now(UTC)
@@ -491,7 +499,12 @@ class StrictTransport:
         }
         self.budget = budget if budget is not None else EvidenceBudget(summary)
         self.result_format = result_format
-        self.validators = sdk_validators(result_format)
+        validators = dict(sdk_validators(result_format))
+        if allow_elicitation:
+            validators["elicitation/create"] = _sdk_validator(
+                "CreateElicitationRequest", result_format
+            )
+        self.validators = validators
         self.pending = {}
         self.phase = "setup"
         self.expected_model = None
@@ -593,9 +606,17 @@ class StrictTransport:
                 if method is None:
                     raise ProtocolError("unknown response identity")
                 if "result" in message:
-                    validate_payload(
-                        self.validators[method], message["result"], self.result_format
-                    )
+                    if method in self.validators:
+                        validate_payload(
+                            self.validators[method],
+                            message["result"],
+                            self.result_format,
+                        )
+                    elif method in _ALLOWED_EXTENSION_RESPONSES:
+                        if not isinstance(message["result"], dict):
+                            raise ProtocolError("invalid extension response payload")
+                    else:
+                        raise ProtocolError("unknown response method")
                 elif (
                     not isinstance(message["error"], dict)
                     or type(message["error"].get("code")) is not int

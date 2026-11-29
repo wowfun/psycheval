@@ -7,10 +7,12 @@ import json
 import os
 import shutil
 import stat
+import sys
 from pathlib import Path
 
 import yaml
 
+from ..ask_user import ASK_USER_EVENTS_FILENAME
 from ..measurements import publish, unavailable, unavailable_marker
 from ..windows import open_read_descriptor
 from .acp import HostACPAgent
@@ -83,6 +85,55 @@ class HostDSHAgent(HostACPAgent):
     def name():
         return "dsh"
 
+    def _uses_acp_ask_user(self) -> bool:
+        return False
+
+    def _invocation_argv(self, host, invocation, active_ask_user):
+        del host
+        argv = list(self.argv)
+        if active_ask_user is not None:
+            home = self._state / "dsh"
+            ask_user_plugin = home / "ask_user.mjs"
+            ask_user_bridge = home / "ask_user_bridge.mjs"
+            shutil.copyfile(
+                Path(__file__).with_name("dsh_ask_user.mjs"), ask_user_plugin
+            )
+            shutil.copyfile(
+                Path(__file__).with_name("ask_user_bridge.mjs"), ask_user_bridge
+            )
+            harbor_package = __package__.rsplit(".", 1)[0]
+            patch_path = invocation / "ask_user_patch.yaml"
+            patch_entries = [
+                {
+                    "insert": [
+                        {
+                            "id": "tool-ask-user",
+                            "name": "@deepseek-ai/dsh-tool-ask-user",
+                        },
+                        {
+                            "id": "peval-ask-user",
+                            "name": str(ask_user_plugin),
+                            "config": {
+                                "python": sys.executable,
+                                "moduleName": f"{harbor_package}.ask_user",
+                                "eventsPath": str(
+                                    invocation / ASK_USER_EVENTS_FILENAME
+                                ),
+                                "statePath": str(invocation / "ask_user_state.json"),
+                                "cwd": str(home),
+                                "policy": active_ask_user.to_dict(),
+                            },
+                        },
+                    ]
+                }
+            ]
+            patch_path.write_text(
+                yaml.safe_dump(patch_entries, sort_keys=False, allow_unicode=True),
+                encoding="utf-8",
+            )
+            argv.extend(("--patch", str(patch_path)))
+        return argv
+
     async def setup(self, environment):
         if self._dsh_seeded:
             await super().setup(environment)
@@ -119,29 +170,30 @@ class HostDSHAgent(HostACPAgent):
         shutil.copyfile(Path(__file__).with_name("dsh_measurements.mjs"), observer)
         self._measurement_hook = home / "tool-measurements.ndjson"
         self._child_env["PEVAL_DSH_MEASUREMENTS"] = str(self._measurement_hook)
+        runtime_entries = [
+            {
+                "id": "session-persistence-jsonl",
+                "config": {
+                    "root": str(home / "sessions"),
+                    "compression": "none",
+                },
+            },
+            {"insert": [{"id": "peval-measurements", "name": str(observer)}]},
+            {"id": "skill", "disabled": False},
+            {
+                "id": "skill-filesystem",
+                "disabled": False,
+                "config": {
+                    "includeDefaultRoots": False,
+                    "customSkillDirs": skill_dirs,
+                },
+            },
+            {"id": "tool-skill", "disabled": False},
+        ]
         runtime_patch = home / "runtime.yaml"
         runtime_patch.write_text(
             yaml.safe_dump(
-                [
-                    {
-                        "id": "session-persistence-jsonl",
-                        "config": {
-                            "root": str(home / "sessions"),
-                            "compression": "none",
-                        },
-                    },
-                    {"insert": [{"id": "peval-measurements", "name": str(observer)}]},
-                    {"id": "skill", "disabled": False},
-                    {
-                        "id": "skill-filesystem",
-                        "disabled": False,
-                        "config": {
-                            "includeDefaultRoots": False,
-                            "customSkillDirs": skill_dirs,
-                        },
-                    },
-                    {"id": "tool-skill", "disabled": False},
-                ],
+                runtime_entries,
                 sort_keys=False,
             ),
             encoding="utf-8",

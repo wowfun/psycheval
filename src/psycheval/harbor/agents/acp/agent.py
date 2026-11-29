@@ -20,6 +20,12 @@ from harbor.agents.installed.base import NonZeroAgentExitCodeError
 from harbor.models.task.config import TaskOS
 
 from ... import __version__
+from ...ask_user import (
+    ASK_USER_EVENTS_FILENAME,
+    AskUserConfig,
+    coerce_ask_user_config,
+    summarize_ask_user_events,
+)
 from ...diagnostics import PARTIAL_TRAJECTORY, warning_text, write_partial
 from ...environment import HostEnvironment, _await_owned_task
 from ...inference_telemetry import populate_context_from_trajectory
@@ -156,9 +162,11 @@ class HostACPAgent(BaseAgent):
         max_evidence_bytes=DEFAULT_MAX_EVIDENCE_BYTES,
         max_decoded_evidence_bytes=None,
         on_session_update: SessionUpdateCallback | None = None,
+        ask_user=None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        self._ask_user_config = coerce_ask_user_config(ask_user)
         if on_session_update is not None and not callable(on_session_update):
             raise ValueError("ACP on_session_update must be callable or None")
         self._on_session_update = on_session_update
@@ -250,7 +258,36 @@ class HostACPAgent(BaseAgent):
         self._instruction = ""
         self._invocation_id = None
         self._invoking = False
+        self._invocation_ask_user_active = False
         self._agent_metadata = {}
+
+    def _effective_ask_user_config(self, host: HostEnvironment) -> AskUserConfig | None:
+        resolver = getattr(host, "resolve_ask_user_config", None)
+        task_policy = resolver() if callable(resolver) else None
+        if task_policy is not None:
+            return task_policy
+        return self._ask_user_config
+
+    def _uses_acp_ask_user(self) -> bool:
+        return True
+
+    def _invocation_argv(
+        self,
+        host: HostEnvironment,
+        invocation: Path,
+        active_ask_user: AskUserConfig | None,
+    ) -> list[str]:
+        del host, invocation, active_ask_user
+        return list(self.argv)
+
+    def _invocation_child_env(
+        self,
+        host: HostEnvironment,
+        invocation: Path,
+        active_ask_user: AskUserConfig | None,
+    ) -> dict[str, str]:
+        del host, invocation, active_ask_user
+        return dict(self._child_env)
 
     @staticmethod
     def name():
@@ -385,19 +422,33 @@ class HostACPAgent(BaseAgent):
         (self.logs_dir / "trajectory.json").unlink(missing_ok=True)
         (self.logs_dir / "trajectory.tmp").unlink(missing_ok=True)
         (self.logs_dir / PARTIAL_TRAJECTORY).unlink(missing_ok=True)
+        (self.logs_dir / ASK_USER_EVENTS_FILENAME).unlink(missing_ok=True)
         host = self._invocation_host(environment)
         invocation = host.runtime_directory(f"acp-call-{self._runtime_id}")
         for path in invocation.glob("acp.*"):
             if path.is_file():
                 path.unlink()
+        (invocation / ASK_USER_EVENTS_FILENAME).unlink(missing_ok=True)
+        for stale in (
+            "ask_user_policy.json",
+            "ask_user_patch.yaml",
+            "ask_user_state.json",
+        ):
+            (invocation / stale).unlink(missing_ok=True)
         (invocation / "instruction.txt").write_text(instruction, encoding="utf-8")
+        active_ask_user = (
+            None if action == "inspect" else self._effective_ask_user_config(host)
+        )
+        self._invocation_ask_user_active = active_ask_user is not None
+        child_env = self._invocation_child_env(host, invocation, active_ask_user)
+        invocation_argv = self._invocation_argv(host, invocation, active_ask_user)
         config = {
             "invocation_id": self._invocation_id,
-            "argv": self.argv,
+            "argv": invocation_argv,
             "action": action,
             "cwd": str(host.work_dir),
             "state": str(self._state),
-            "child_env": self._child_env,
+            "child_env": child_env,
             "process_cwd": str(getattr(self, "_launch_cwd", host.work_dir)),
             "config_options": self.config_options,
             "mcp_servers": [
@@ -412,6 +463,8 @@ class HostACPAgent(BaseAgent):
             "max_decoded_evidence_bytes": self.max_decoded_evidence_bytes,
             "tool_result_format": self.tool_result_format,
         }
+        if active_ask_user is not None and self._uses_acp_ask_user():
+            config["ask_user_policy"] = active_ask_user.to_dict()
         config_path = invocation / "request.json"
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         relay = (
@@ -510,7 +563,17 @@ class HostACPAgent(BaseAgent):
         ):
             if source.is_file() and not source.is_symlink():
                 shutil.move(source, self.logs_dir / source.name)
-        for name in ("request.json", "instruction.txt"):
+        ask_events = invocation / ASK_USER_EVENTS_FILENAME
+        if ask_events.is_file() and not ask_events.is_symlink():
+            shutil.move(ask_events, self.logs_dir / ASK_USER_EVENTS_FILENAME)
+        for name in (
+            "request.json",
+            "instruction.txt",
+            "ask_user_policy.json",
+            "ask_user_patch.yaml",
+            "ask_user_state.json",
+            "ask_user_state.tmp",
+        ):
             (invocation / name).unlink(missing_ok=True)
 
     def populate_context_post_run(self, context):
@@ -614,6 +677,23 @@ class HostACPAgent(BaseAgent):
             raise RuntimeError("ACP prompt evidence did not yield a trajectory")
         trajectory = self._enrich_trajectory(trajectory, summary)
         data = trajectory.to_json_dict()
+        ask_user_summary = None
+        if (
+            self._invocation_ask_user_active
+            or (self.logs_dir / ASK_USER_EVENTS_FILENAME).is_file()
+        ):
+            try:
+                ask_user_summary = summarize_ask_user_events(
+                    self.logs_dir, enabled=self._invocation_ask_user_active
+                )
+            except Exception as error:
+                self.logger.warning(
+                    "ACP ask_user summary unavailable (%s): %s",
+                    type(error).__name__,
+                    self.logs_dir,
+                )
+            else:
+                data.setdefault("extra", {})["ask_user"] = ask_user_summary
         temporary = trajectory_path.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(data, stream, ensure_ascii=False, separators=(",", ":"))
@@ -624,6 +704,7 @@ class HostACPAgent(BaseAgent):
             **(context.metadata or {}),
             "acp_session_id": summary.get("session_id"),
             "acp_stop_reason": summary.get("stop_reason"),
+            **({"ask_user": ask_user_summary} if ask_user_summary is not None else {}),
         }
         if warnings := summary.get("cleanup_warnings"):
             context.metadata["cleanup_warnings"] = warnings

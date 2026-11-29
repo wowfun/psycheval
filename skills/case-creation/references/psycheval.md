@@ -238,6 +238,40 @@ sidecars that would remove the intended reading capability.
 The [document and evidence contract](https://github.com/wowfun/psycheval/blob/main/docs/reference/document-evidence.md)
 owns selection, report types, limits, errors, and publication semantics.
 
+## Configure interactive ask-user policies
+
+When a Task or its bound Skill expects the Agent to ask the user questions
+before continuing, declare `[ask_user]` (and optional `[[ask_user.rules]]`)
+directly in `task.toml` (or `[steps.ask_user]` on a multi-step entry). Keep
+these rules in `task.toml`, outside `environment/data/` so they are not staged
+into the Task workspace (under native `HostEnvironment` execution the Agent
+runs as the same host OS user, so keeping rules out of `environment/data/`
+provides workspace hygiene rather than OS-level secrecy).
+
+```toml
+[ask_user]
+default = "recommended"
+
+[[ask_user.rules]]
+id = "theme-choice"
+question_keywords = ["theme", "主题"]
+option_keywords = ["Midnight Blueprint"]
+action = "select_option"
+
+[[ask_user.rules]]
+id = "custom-note"
+question_keywords = ["audience", "受众"]
+option_keywords = ["Other", "自定义"]
+action = "custom_answer"
+answer = "Internal engineering architecture review"
+```
+
+Supported native Host Agents retain every intercepted question and decision in
+`agent/ask_user_events.jsonl`. In `tests/test_outputs.py`, read this
+agent-neutral evidence with
+`psycheval.harbor.ask_user.load_ask_user_events(Path(paths["agent_logs"]))`
+instead of matching vendor-specific tool names.
+
 ## Add a Judge only for the needed quality dimensions
 
 The native verifier reads `tests/judge.yaml`. Declare evidence produced under

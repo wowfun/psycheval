@@ -12,6 +12,7 @@ from harbor.models.trial.paths import EnvironmentPaths
 from harbor.utils.scripts import quote_shell_arg
 
 from .. import __version__, windows
+from ..ask_user import reject_unsupported_ask_user
 from ..environment import HostEnvironment
 from ..inference_telemetry import populate_context_from_trajectory
 from ..runtime_config import (
@@ -69,6 +70,7 @@ class ExternalHarnessAgent(BaseAgent):
         return __version__
 
     async def setup(self, environment: BaseEnvironment) -> None:
+        reject_unsupported_ask_user(environment, "ExternalHarnessAgent")
         return None
 
     async def run(
@@ -94,6 +96,7 @@ class ExternalHarnessAgent(BaseAgent):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
+        reject_unsupported_ask_user(environment, "ExternalHarnessAgent")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         instruction_path = self.logs_dir / "instruction.txt"
         trajectory_path = self.logs_dir / "trajectory.json"

@@ -134,6 +134,9 @@ Judge and file access. `harbor.timing` owns the shared time-source metadata and
 fallback rules; report and browser presentation consume that single resource.
 `harbor.measurements` owns bounded native measurement evidence and pure
 value/provenance construction; Agent collectors normalize native events for it.
+`harbor.ask_user` owns deterministic `task.toml` `[ask_user]` policy validation,
+option/scenario resolution, CLI dispatch for non-Python Agent bridges, and
+retained `agent/ask_user_events.jsonl` evidence.
 `harbor.family` owns retained session membership, activations, bounded family
 traversal and scoped evidence selection. Its authority is versioned root ATIF
 `extra.family`; report sidecars and catalog rows remain derived projections.

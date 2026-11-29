@@ -83,6 +83,37 @@ malformed entries emit Task diagnostics without aborting inventory reads.
 Non-scalar or mixed TOML values remain readable projections without inline
 workbench editing.
 
+## Ask-user policy
+
+Tasks that expect or permit interactive Agent questions may declare a top-level
+`[ask_user]` table (and optional `[[ask_user.rules]]` entries) in `task.toml`,
+plus optional per-step `[steps.ask_user]` overrides inside `[[steps]]`. Because
+these tables live outside `[metadata]`, Harbor's `TaskConfig` validation accepts
+them without treating them as non-executing annotations, and metadata edits in
+the workbench preserve them unchanged.
+
+`load_harbor_task_config` validates `[ask_user]` and every `[steps.ask_user]`
+eagerly through [`ask_user`](../../src/psycheval/harbor/ask_user.py). Policies
+support four deterministic behaviors: selecting the first option
+(`default = "first"`), selecting the recommended option (`default = "recommended"`,
+with negative-marker rejection on both selection and `recommended_fallback = "first"`),
+selecting the first option matching predefined keywords (`action = "select_option"`),
+and matching question/option scenarios via keywords to supply a custom answer
+(`action = "custom_answer"`). Setting `recommended_patterns` replaces the built-in
+EN/ZH recommended patterns rather than appending to them. `default_custom_answer`
+is a single fallback string applied to optionless free-text questions when no
+`custom_answer` rule matches. For `action = "select_option"`, `option_keywords`
+and `option_match` evaluate against each individual option (selecting the first
+matching option, or all matching options when `multi_select = "all_matching"`);
+for `action = "custom_answer"`, `option_keywords` and `option_match` evaluate
+across the question's offered option set as a whole.
+
+`HostEnvironment` reads and validates `task.toml` `[ask_user]` policies during
+environment validation and resolves the active single-step or multi-step policy
+through `resolve_ask_user_config()`. `task.toml` is never copied into the Agent
+workspace. Agent-side interception, precedence, and retained evidence belong to
+[Harbor Agent adapters](harbor-agents.md#interactive-user-questions).
+
 ## WorkBuddy Tasks
 
 `prepare_workbuddy_job(config: JobConfig, *, host_settings=None) -> JobConfig`

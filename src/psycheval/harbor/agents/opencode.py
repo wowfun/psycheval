@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 from time import monotonic
-from typing import override
+from typing import Any, override
 from uuid import uuid4
 
 from harbor.agents.capabilities import AgentCapabilities
@@ -22,6 +22,11 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from pydantic import field_validator
 
+from ..ask_user import (
+    ASK_USER_EVENTS_FILENAME,
+    coerce_ask_user_config,
+    summarize_ask_user_events,
+)
 from ..diagnostics import PARTIAL_TRAJECTORY, write_partial
 from ..environment import HostEnvironment, _await_owned_task
 from ..family import MAX_DEPTH, MAX_MEMBERS
@@ -58,6 +63,13 @@ def _json_size(value):
 class HostOpenCodeOptions(OpenCodeOptions):
     executable: str = "opencode"
     websearch_provider: str | None = "random"
+    ask_user: Any = None
+
+    @field_validator("ask_user", mode="before")
+    @classmethod
+    def validate_ask_user(cls, value: Any) -> Any:
+        config = coerce_ask_user_config(value)
+        return config.to_dict() if config is not None else None
 
     @field_validator("websearch_provider", mode="before")
     @classmethod
@@ -116,17 +128,27 @@ class HostOpenCodeAgent(OpenCode):
         *args,
         executable: str = "opencode",
         opencode_config: dict | None = None,
+        ask_user: Any = None,
         **kwargs,
     ):
         self._trajectory = None
         super().__init__(
-            *args, executable=executable, opencode_config=opencode_config, **kwargs
+            *args,
+            executable=executable,
+            opencode_config=opencode_config,
+            ask_user=ask_user,
+            **kwargs,
         )
         if not self.model_name or "/" not in self.model_name:
             raise ValueError("Model name must be in the format provider/model_name")
         self.executable = executable
         self._runtime_id = uuid4().hex
         self._websearch_provider_disabled = False
+        self._ask_user_active = False
+        self._ask_user_events_path: Path | None = None
+        self._ask_user_state_path: Path | None = None
+        self._ask_user_config_path: Path | None = None
+        self._ask_user_summary: dict[str, Any] | None = None
 
     @staticmethod
     def _host(environment: BaseEnvironment) -> HostEnvironment:
@@ -142,7 +164,7 @@ class HostOpenCodeAgent(OpenCode):
             raise FileNotFoundError(f"Install OpenCode first: {self.executable}")
         self.executable = executable
         self.logs_dir.mkdir(parents=True, exist_ok=True)
-        env = self._runtime_env(host)
+        env = self._runtime_env(host, include_ask_user=False)
         with (self.logs_dir / "opencode-setup.log").open("w", encoding="utf-8") as log:
 
             async def capture(text: str, stream: str) -> None:
@@ -180,7 +202,9 @@ class HostOpenCodeAgent(OpenCode):
             )
         self._version = installed
 
-    def _runtime_env(self, host: HostEnvironment) -> dict[str, str]:
+    def _runtime_env(
+        self, host: HostEnvironment, *, include_ask_user: bool = True
+    ) -> dict[str, str]:
         root = host.runtime_directory(f"opencode-{self._runtime_id}")
         connection = self.model_connection
         env = {**connection.env, **self.extra_env}
@@ -240,6 +264,62 @@ class HostOpenCodeAgent(OpenCode):
         config.setdefault("plugins", []).append(plugin.as_uri())
         self._measurement_path = root / "measurement-observer.ndjson"
         env["PEVAL_OPENCODE_MEASUREMENTS"] = str(self._measurement_path)
+        self._ask_user_active = False
+        self._ask_user_events_path = None
+        self._ask_user_state_path = None
+        self._ask_user_config_path = None
+        if include_ask_user:
+            resolver = getattr(host, "resolve_ask_user_config", None)
+            task_ask_user = resolver() if callable(resolver) else None
+            active_policy_dict = (
+                task_ask_user.to_dict()
+                if task_ask_user is not None
+                else self.options.ask_user
+            )
+            self._ask_user_active = active_policy_dict is not None
+            if active_policy_dict is not None:
+                ask_plugin = root / "ask-user-plugin"
+                ask_plugin.mkdir(exist_ok=True)
+                shutil.copyfile(
+                    Path(__file__).with_name("opencode_ask_user.mjs"),
+                    ask_plugin / "index.mjs",
+                )
+                shutil.copyfile(
+                    Path(__file__).with_name("ask_user_bridge.mjs"),
+                    ask_plugin / "ask_user_bridge.mjs",
+                )
+                (ask_plugin / "package.json").write_text(
+                    json.dumps(
+                        {
+                            "name": "peval-ask-user",
+                            "type": "module",
+                            "exports": {".": "./index.mjs"},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self._ask_user_events_path = root / ASK_USER_EVENTS_FILENAME
+                self._ask_user_events_path.unlink(missing_ok=True)
+                self._ask_user_state_path = root / "ask-user-state.json"
+                self._ask_user_state_path.unlink(missing_ok=True)
+                harbor_package = __package__.rsplit(".", 1)[0]
+                self._ask_user_config_path = ask_plugin / "config.json"
+                self._ask_user_config_path.write_text(
+                    json.dumps(
+                        {
+                            "python": sys.executable,
+                            "moduleName": f"{harbor_package}.ask_user",
+                            "eventsPath": str(self._ask_user_events_path),
+                            "statePath": str(self._ask_user_state_path),
+                            "cwd": str(root),
+                            "policy": active_policy_dict,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                config.setdefault("plugins", []).append(ask_plugin.as_uri())
         if self.skills_dir:
             config.setdefault("skills", {}).setdefault("paths", []).append(
                 str(host.native_path(self.skills_dir))
@@ -327,6 +407,11 @@ class HostOpenCodeAgent(OpenCode):
             **(context.metadata or {}),
             "measurements": getattr(self, "_measurement_marker", None)
             or unavailable_marker(),
+            **(
+                {"ask_user": self._ask_user_summary}
+                if self._ask_user_summary is not None
+                else {}
+            ),
         }
         context.n_input_tokens = context.n_output_tokens = context.n_cache_tokens = None
         if getattr(self, "_invocation_failed", False):
@@ -359,6 +444,7 @@ class HostOpenCodeAgent(OpenCode):
             for name in (
                 "trajectory.json",
                 PARTIAL_TRAJECTORY,
+                ASK_USER_EVENTS_FILENAME,
                 "opencode-session.json",
                 "opencode-failed-session.json",
                 "opencode-export.stderr.log",
@@ -393,18 +479,57 @@ class HostOpenCodeAgent(OpenCode):
         # invoke its fallback population callback after this method returns.
         self.populate_context_post_run(context)
 
+    def _collect_ask_user_summary(self) -> dict[str, Any] | None:
+        self._ask_user_summary = None
+        try:
+            events_path = getattr(self, "_ask_user_events_path", None)
+            if (
+                events_path is not None
+                and events_path.is_file()
+                and not events_path.is_symlink()
+            ):
+                shutil.copyfile(events_path, self.logs_dir / ASK_USER_EVENTS_FILENAME)
+            if (
+                not self._ask_user_active
+                and not (self.logs_dir / ASK_USER_EVENTS_FILENAME).is_file()
+            ):
+                return None
+            self._ask_user_summary = summarize_ask_user_events(
+                self.logs_dir, enabled=self._ask_user_active
+            )
+            return self._ask_user_summary
+        except Exception as error:
+            self.logger.warning(
+                "OpenCode ask_user summary unavailable (%s)", type(error).__name__
+            )
+            self._ask_user_summary = None
+            return None
+        finally:
+            for attr in ("_ask_user_config_path", "_ask_user_state_path"):
+                path = getattr(self, attr, None)
+                if path is not None:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
     def _publish_measurements(self, context):
         from ..measurements import publish, unavailable
         from .opencode_measurements import capture
 
+        ask_user_summary = self._collect_ask_user_summary()
         self._measurement_marker = unavailable_marker()
         published = False
+        partial = self.logs_dir / PARTIAL_TRAJECTORY
+        data = None
+        has_persisted_trajectory = False
         try:
-            partial = self.logs_dir / PARTIAL_TRAJECTORY
             if self._trajectory is not None:
                 data = self._trajectory.to_json_dict()
+                has_persisted_trajectory = True
             elif partial.is_file():
                 data = json.loads(partial.read_text(encoding="utf-8"))
+                has_persisted_trajectory = isinstance(data, dict)
             else:
                 # Cancellation can precede any retained message while native
                 # hooks already prove a start and first output. CLI identity is
@@ -448,14 +573,9 @@ class HostOpenCodeAgent(OpenCode):
                 },
                 diagnostics=diagnostics,
             )
-            data.setdefault("extra", {})["measurements"] = self._measurement_marker
+            if isinstance(data, dict):
+                data.setdefault("extra", {})["measurements"] = self._measurement_marker
             published = True
-            if self._trajectory is not None:
-                self._trajectory = type(self._trajectory).model_validate(data)
-            elif partial.is_file():
-                partial.write_text(
-                    json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8"
-                )
         except Exception as error:
             self.logger.warning(
                 "OpenCode measurement unavailable (%s)", type(error).__name__
@@ -466,9 +586,29 @@ class HostOpenCodeAgent(OpenCode):
                     producer={"name": "opencode", "version": self.version()},
                     invocation_id=self._runtime_id,
                 )
+
+        if has_persisted_trajectory and isinstance(data, dict):
+            if ask_user_summary is not None:
+                data.setdefault("extra", {})["ask_user"] = ask_user_summary
+            if published or ask_user_summary is not None:
+                try:
+                    if self._trajectory is not None:
+                        self._trajectory = type(self._trajectory).model_validate(data)
+                    elif partial.is_file():
+                        partial.write_text(
+                            json.dumps(data, ensure_ascii=False) + "\n",
+                            encoding="utf-8",
+                        )
+                except Exception as error:
+                    self.logger.warning(
+                        "OpenCode trajectory metadata update skipped (%s)",
+                        type(error).__name__,
+                    )
+
         context.metadata = {
             **(context.metadata or {}),
             "measurements": self._measurement_marker,
+            **({"ask_user": ask_user_summary} if ask_user_summary is not None else {}),
         }
 
     async def _retain_failure(self, environment):
@@ -728,6 +868,10 @@ class HostOpenCodeAgent(OpenCode):
                 + "\n",
                 encoding="utf-8",
             )
+            if self._ask_user_events_path is not None:
+                self._ask_user_events_path.unlink(missing_ok=True)
+            if self._ask_user_state_path is not None:
+                self._ask_user_state_path.unlink(missing_ok=True)
             env = fallback
         await self._export_session(host, env, events, "opencode-session.json")
         self._trajectory = self._convert_events_to_trajectory(

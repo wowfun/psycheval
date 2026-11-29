@@ -12,6 +12,7 @@ from harbor.agents.installed import hermes as harbor_hermes
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
+from ..ask_user import reject_unsupported_ask_user
 from ..inference_telemetry import (
     populate_context_from_trajectory,
 )
@@ -63,6 +64,7 @@ class HermesAgent(harbor_hermes.Hermes):
 
     @override
     async def setup(self, environment: BaseEnvironment) -> None:
+        reject_unsupported_ask_user(environment, "HermesAgent")
         await super().setup(environment)
         probe_env = {"HERMES_HOME": "/tmp/hermes"}
         for command, capability in (
@@ -89,6 +91,7 @@ class HermesAgent(harbor_hermes.Hermes):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
+        reject_unsupported_ask_user(environment, "HermesAgent")
         _register_xiaomi_provider()
         (self.logs_dir / "trajectory.json").unlink(missing_ok=True)
         (self.logs_dir / "hermes-session.jsonl").unlink(missing_ok=True)
@@ -110,6 +113,7 @@ class HermesAgent(harbor_hermes.Hermes):
         context: AgentContext,
     ) -> None:
         del context
+        reject_unsupported_ask_user(environment, "HermesAgent")
         _register_xiaomi_provider()
         (self.logs_dir / "trajectory.json").unlink(missing_ok=True)
         (self.logs_dir / "hermes-session.jsonl").unlink(missing_ok=True)
