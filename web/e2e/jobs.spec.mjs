@@ -167,6 +167,36 @@ test("Jobs tolerates malformed links and polling preserves the reading state", a
   } finally { await stopFixture(fixture); }
 });
 
+test("Jobs loads live details when a selected mounted row becomes managed", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_JOBS: "1", PYTHONPATH: process.cwd(), UV_NO_SYNC: "1" });
+  try {
+    let runId = null;
+    const item = { id: "job", name: "Job output", harness: "fixture" };
+    await page.route("**/api/collections/jobs?*", route => route.fulfill({ json: { items: [{
+      ...item, run_id: runId, state: runId ? "running" : "unfinished",
+      report_ref: runId ? "managed:run" : "harbor:mount/job",
+    }] } }));
+    await page.route("**/api/collections/jobs/job?*", route => route.fulfill({ json: {
+      ...item, state: "unfinished", results: [], result_count: 0,
+    } }));
+    await page.route("**/api/jobs/run", route => route.fulfill({ json: {
+      id: "run", job_name: item.name, state: "running", request: {}, results: [],
+    } }));
+    await page.route("**/api/jobs/run/logs", route => route.fulfill({ json: {
+      entries: [{ format: "text", text: "live worker output" }], truncated: false,
+    } }));
+    await page.goto(`${fixture.origin}/jobs`);
+    const row = page.locator('[data-select-job="job"]');
+    const sidebar = page.locator('[data-sidebar-id="jobs-detail"]');
+    await row.locator('[data-table-column-key="name"]').click();
+    await expect(sidebar).toContainText("Unfinished native record");
+    runId = "run";
+    await page.locator("[data-jobs-refresh]").click();
+    await expect(sidebar.getByRole("region", { name: "Run log" })).toContainText("live worker output");
+    await expect(row).toHaveClass(/selected-row/);
+  } finally { await stopFixture(fixture); }
+});
+
 test("Jobs shows arbitrary NDJSON from stdout and stderr before the worker finishes", async ({ page }) => {
   const fixture = await startFixture({ PEVAL_E2E_JOBS: "1", PYTHONPATH: process.cwd(), UV_NO_SYNC: "1" });
   try {

@@ -341,9 +341,11 @@ function createJobsPage({ root, app }) {
       runs = data.items;
       const available = new Set(runs.map(row => row.id));
       for (const id of jobSelection) if (!available.has(id)) jobSelection.delete(id);
-      if (selectedRun) selectedJob = runs.find(row => row.run_id === selectedRun)?.id || null;
+      const selectedRow = runs.find(row => selectedRun ? row.run_id === selectedRun : row.id === selectedJob);
+      if (selectedRun) selectedJob = selectedRow?.id || null;
       renderRuns();
-      if (selectedRun && !jobSidebar.root.hidden) await selectRun(selectedRun);
+      const runId = selectedRun || selectedRow?.run_id;
+      if (runId && !jobSidebar.root.hidden) await selectRun(runId);
     } finally { schedule(); }
   }
   function schedule() {

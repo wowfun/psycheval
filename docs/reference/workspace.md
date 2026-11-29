@@ -94,6 +94,8 @@ shows Job details in the same right sidebar and Task details as read-only.
 Mounted Jobs with a start record but no end record display an unfinished native
 state; this does not prove their process is running. Only active managed workers
 trigger automatic polling. Refresh reads updated mounted Job records.
+If refresh associates the selected directory with a managed run, the sidebar
+switches to managed details and logs without requiring another selection.
 Page navigation preserves drafts, filters and selection.
 Job pagination advances once per action. Switching between managed and mounted
 Jobs replaces the detail content even when the managed result has not changed.
