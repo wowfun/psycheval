@@ -286,7 +286,7 @@ def test_public_verifier_sends_actual_search_and_same_helper_answer_to_judge(
 ):
     loaded = load_harbor_task(TASK, read_bytes=Path.read_bytes)
     assert loaded.config.agent.timeout_sec == 900
-    config = json.loads((TASK / "tests/grader.json").read_text())
+    config = json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     assert [item.id for item in build_scoring_plan(config).items] == [
         "custom:search_backed_answer"
     ]

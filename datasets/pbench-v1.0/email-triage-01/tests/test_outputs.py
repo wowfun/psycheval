@@ -167,7 +167,10 @@ def evaluate(paths):
     answer = read_answer(Path(paths["agent_logs"]) / "trajectory.json")
     with EvidenceWriter(paths["verifier_logs"]) as writer:
         writer.add_text("final_answer", answer)
-        writer.add_text("mailbox_snapshot", read_bytes(Path(paths["workdir"]) / "mailbox.csv").decode("utf-8-sig"))
+        writer.add_text(
+            "mailbox_snapshot",
+            read_bytes(Path(paths["workdir"]) / "mailbox.csv").decode("utf-8-sig"),
+        )
     try:
         rows = parse_rows(answer, len(todos)) if intact else []
     except DocumentParseError:

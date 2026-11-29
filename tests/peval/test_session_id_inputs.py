@@ -106,7 +106,9 @@ def test_lookup_skips_symlinked_projects_and_files(tmp_path):
     with pytest.raises(ValueError, match="not found"):
         ClaudeAdapter().resolve_session_id(
             "root-session",
-            ToolConfig(adapter_default_session_roots={"claude": str(root)}),
+            ToolConfig(
+                adapter="claude", adapter_default_session_roots={"claude": str(root)}
+            ).conversion_options(),
         )
 
 

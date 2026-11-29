@@ -64,7 +64,8 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
-        if os.environ.get("PEVAL_E2E_VERIFICATION") == "1":
+        verification_fixture = os.environ.get("PEVAL_E2E_VERIFICATION") == "1"
+        if verification_fixture:
             write_verification_trial(root)
         if external := os.environ.get("PEVAL_E2E_REFERENCE_ROOT"):
             from tests.peval.test_harbor_evidence import write_evidence_trial
@@ -161,15 +162,15 @@ def main() -> None:
                 ),
                 encoding="utf-8",
             )
-            bundle = _write_workbuddy_bundle(root / "office")
-            (bundle / "tasks/office-one/tests/judge.yaml").write_text(
-                YAML + "\nactivation_policy: {mode: optional}\n", encoding="utf-8"
-            )
-            with (root / "peval.toml").open("a", encoding="utf-8") as config_file:
-                config_file.write(
-                    '\n[[harbor.datasets]]\nid = "native"\npath = "native"\n'
-                    '\n[[harbor.datasets]]\nid = "office"\npath = "office"\nformat = "workbuddy.v1"\n'
+            registration = '\n[[harbor.datasets]]\nid = "native"\npath = "native"\n'
+            if not verification_fixture:
+                bundle = _write_workbuddy_bundle(root / "office")
+                (bundle / "tasks/office-one/tests/judge.yaml").write_text(
+                    YAML + "\nactivation_policy: {mode: optional}\n", encoding="utf-8"
                 )
+                registration += '\n[[harbor.datasets]]\nid = "office"\npath = "office"\nformat = "workbuddy.v1"\n'
+            with (root / "peval.toml").open("a", encoding="utf-8") as config_file:
+                config_file.write(registration)
         if os.environ.get("PEVAL_E2E_COLLECTIONS") == "1":
             from tests.peval.test_harbor_evidence import write_task
             from tests.peval.test_harbor_trials import completed_result, write_trial

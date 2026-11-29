@@ -158,7 +158,7 @@ def test_verifier_captures_initial_source_and_passes_actual_excerpt_to_judge(
     loaded = load_harbor_task(TASK, read_bytes=Path.read_bytes)
     assert loaded.config.agent.timeout_sec == 900
     assert build_scoring_plan(
-        json.loads((TASK / "tests/grader.json").read_text())
+        json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     ).custom_ids == ("scoped_tables",)
     judge = load_judge_config(TASK / "tests/judge.yaml")
     assert len(judge.rubrics) == 1 and judge.rubrics[0].artifact_refs == (

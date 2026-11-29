@@ -327,7 +327,7 @@ def test_public_verifier_binds_judge_to_initial_primary_slices_and_static_html(
     loaded = load_harbor_task(TASK, read_bytes=Path.read_bytes)
     assert loaded.config.agent.timeout_sec == 900
     assert build_scoring_plan(
-        json.loads((TASK / "tests/grader.json").read_text())
+        json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     ).custom_ids == ("verified_comparison_data",)
     assert len(load_judge_config(TASK / "tests/judge.yaml").rubrics) == 3
     roots = {

@@ -43,8 +43,12 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
 
     // 3. Datasets -> Tasks flattened scoring-item comments CRUD + inline judge.yaml sync.
     await page.goto(`${fixture.origin}/datasets`);
+    await page.locator('[data-dataset-row="native"] [data-table-column-key="id"]').click();
+    await page.locator(".harbor-workbench-tools .toolbar-view-menu > summary").click();
     await page.locator("[data-task-flatten]").check();
-    const commentTrigger = page.locator("[data-scoring-comments-open]").first();
+    await page.locator("[data-task-flatten]").press("Escape");
+    const rubricRow = page.locator("[data-harbor-overview-row]").filter({ has: page.getByRole("cell", { name: "Rubric", exact: true }) });
+    const commentTrigger = rubricRow.locator("[data-scoring-comments-open]");
     await expect(commentTrigger).toBeVisible();
     await commentTrigger.click();
     const modal = page.locator("[data-comments-modal]");
@@ -57,7 +61,7 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     await modal.locator("[data-comments-modal-close]").click();
 
     // Open scoring file preview and verify inline comment appears.
-    await page.locator("[data-harbor-overview-row]").first().click();
+    await rubricRow.locator('[data-table-column-key="task"]').click();
     const taskSidebar = page.locator('[data-sidebar-id="dataset-task"]');
     await expect(taskSidebar.locator(".task-scoring-preview")).toContainText("Rubric needs clearer boundary");
 

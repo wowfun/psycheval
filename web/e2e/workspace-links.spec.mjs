@@ -71,7 +71,7 @@ test("Saved View conditions survive deletion in a fresh guest context; Trial loc
     await expect(viewRow).toBeVisible();
     await page.locator("[data-leaderboard-search-input]").fill("link-target");
     await expect(page.locator(".trajectory-row")).toHaveCount(1);
-    await page.locator(".toolbar-view-menu > summary").click();
+    await page.locator("#leaderboard .toolbar-view-menu > summary").click();
     await page.locator("[data-view-save]").click();
     await page.locator("[data-view-name-input]").fill("Local 快照");
     await page.locator('[name="view_location"][value="browser"]').locator("..").click();

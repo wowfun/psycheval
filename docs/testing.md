@@ -84,7 +84,10 @@ uses an isolated Trial home and a local HTTP model fixture with a dummy key. It
 checks provider/model registration, Unicode stdin, JSON events, and ATIF without
 contacting a live model provider.
 
-The Host ACP tests use synthetic stdio peers by default. DSH Skill wiring is covered by
+The Host ACP tests use synthetic stdio peers by default. For in-process DSH Skill
+tests, upstream Harbor Job paths use ASCII fixture names because Harbor writes
+its Job configuration using the process locale. Skill files can contain UTF-8.
+DSH Skill wiring is covered by
 `tests/harbor/test_dsh.py` and `tests/harbor/test_capabilities.py`, including native
 Host preparation of Task and Job Skills, missing-directory admission, isolated
 filesystem roots and unchanged source Tasks. Real DSH model calls remain opt-in;

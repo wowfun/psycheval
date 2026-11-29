@@ -52,8 +52,13 @@ for line in sys.stdin:
 
 def _process_is_running(pid: int) -> bool:
     status = Path(f"/proc/{pid}/stat")
-    if status.exists():
+    try:
         fields = status.read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        pass
+    except ProcessLookupError:
+        return False
+    else:
         return len(fields) > 2 and fields[2] != "Z"
     try:
         os.kill(pid, 0)

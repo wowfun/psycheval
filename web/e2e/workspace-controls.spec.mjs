@@ -8,8 +8,8 @@ for (const locale of ["en", "zh-CN"]) test(`toolbar menus and transient feedback
     await page.goto(fixture.origin);
     await expect(page.locator("#leaderboard tbody tr")).toHaveCount(2);
     await expect(page.locator("[data-workspace-copy-link]")).toHaveCount(0);
-    const view = page.locator(".toolbar-view-menu");
-    const actions = page.locator(".toolbar-actions-menu");
+    const view = page.locator("#leaderboard .toolbar-view-menu");
+    const actions = page.locator("#leaderboard .toolbar-actions-menu");
     await view.locator("summary").click();
     await expect(view.locator('[data-metric-scope][value="family"]')).toBeChecked();
     await expect(view.locator("[data-view-save]")).toBeEnabled();

@@ -95,7 +95,7 @@ test("Chinese image validation uses localized labels and preserves the draft", a
   } finally { await stopFixture(localized); }
 });
 
-test("Home reveals References when search selects the first available source in the background", async ({page}) => {
+test("Home reveals References after a Trial is selected from the search results", async ({page}) => {
   const sourcePage = await (await page.request.get(`${fixture.origin}/api/catalog`)).json();
   const source = sourcePage.items[0];
   await page.route("**/api/catalog?*", route => route.fulfill({json: {
@@ -113,6 +113,10 @@ test("Home reveals References when search selects the first available source in 
   const references = chat.getByRole("button", {name:"References",exact:true});
   await expect(references).toHaveCount(0);
   await page.locator("[data-leaderboard-search-input]").fill("e2e");
+  const row = page.locator(`#leaderboard tr[data-source-key="${source.source_key}"]`);
+  await expect(row).toBeVisible();
+  await expect(references).toHaveCount(0);
+  await row.click();
   await expect(references).toBeVisible();
   const request = page.waitForRequest("**/api/acp/reference-candidates");
   await references.click();

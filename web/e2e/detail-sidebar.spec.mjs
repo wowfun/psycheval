@@ -22,30 +22,33 @@ for (const role of ["guest", "admin"]) {
       });
       const sidebar = page.locator("#detail-sidebar");
       const tabs = sidebar.getByRole("tab");
+      const importedTabs = ["Trajectory", "Info", "Timing"];
+      const trajectoryTab = sidebar.getByRole("tab", { name: "Trajectory", exact: true });
       const trajectory = sidebar.locator('[data-trial-panel="trajectory"]');
 
       await page.locator(`.trajectory-row[data-source-key="${imported.source_key}"]`).click();
-      await expect(tabs).toHaveText(["Trajectory"]);
-      await expect(tabs).toHaveAttribute("aria-selected", "true");
+      await expect(tabs).toHaveText(importedTabs);
+      await expect(trajectoryTab).toHaveAttribute("aria-selected", "true");
       await expect(trajectory).toBeVisible();
-      await expect(sidebar.locator('[data-trial-panel]')).toHaveCount(1);
-      await tabs.focus();
-      for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
-        await tabs.press(key);
-        await expect(tabs).toBeFocused();
-        await expect(trajectory).toBeVisible();
+      await expect(sidebar.locator('[data-trial-panel]')).toHaveCount(3);
+      await trajectoryTab.focus();
+      for (const [key, activeTab] of [["ArrowLeft", "Timing"], ["ArrowRight", "Trajectory"], ["End", "Timing"], ["Home", "Trajectory"]]) {
+        await page.keyboard.press(key);
+        const active = sidebar.getByRole("tab", { name: activeTab, exact: true });
+        await expect(active).toBeFocused();
+        await expect(active).toHaveAttribute("aria-selected", "true");
       }
       expect(requests).toEqual([]);
 
       await page.locator(`.trajectory-row[data-source-key="${harbor.source_key}"]`).click();
-      await expect(tabs).toHaveText(["Verification", "Task", "Trajectory"]);
+      await expect(tabs).toHaveText(["Verification", "Task", ...importedTabs]);
       await expect(sidebar.locator('[data-trial-panel="verification"]')).toBeVisible();
       await expect(sidebar.locator(".verification-metrics")).toContainText("0.676");
       await sidebar.getByRole("tab", { name: "Task", exact: true }).click();
       await expect(sidebar.locator("[data-harbor-editor]")).toHaveValue(/Create the requested artifact/);
       const historyLength = await page.evaluate(() => history.length);
       await page.locator(`.trajectory-row[data-source-key="${imported.source_key}"]`).click();
-      await expect(tabs).toHaveText(["Trajectory"]);
+      await expect(tabs).toHaveText(importedTabs);
       await expect(trajectory).toBeVisible();
       await expect.poll(() => new URL(page.url()).searchParams.get("tab")).toBe("trajectory");
       expect(await page.evaluate(() => history.length)).toBe(historyLength + 1);
@@ -55,17 +58,17 @@ for (const role of ["guest", "admin"]) {
         const href = encodeWorkspaceLocation("home", { object: { source: imported.source_key, step: "2", tab } }, fixture.origin);
         const before = await page.evaluate(() => history.length);
         await page.goto(href);
-        await expect(tabs).toHaveText(["Trajectory"]);
-        await expect(tabs).toHaveAttribute("aria-selected", "true");
+        await expect(tabs).toHaveText(importedTabs);
+        await expect(trajectoryTab).toHaveAttribute("aria-selected", "true");
         await expect(trajectory).toBeVisible();
         await expect(sidebar.locator('.step[data-step="2"]')).toHaveAttribute("open", "");
-        await expect(sidebar.locator('[data-trial-panel]')).toHaveCount(1);
+        await expect(sidebar.locator('[data-trial-panel]')).toHaveCount(3);
         await expect.poll(() => new URL(page.url()).searchParams.get("tab")).toBe("trajectory");
         expect(await page.evaluate(() => history.length)).toBe(before + 1);
         const restored = page.url();
         await page.reload();
         await expect(trajectory).toBeVisible();
-        await expect(tabs).toHaveText(["Trajectory"]);
+        await expect(tabs).toHaveText(importedTabs);
         expect(page.url()).toBe(restored);
         expect(await page.evaluate(() => history.length)).toBe(before + 1);
       }

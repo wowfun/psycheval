@@ -182,7 +182,7 @@ def test_harbor_prepares_and_injects_dsh_skills_before_setup(
     from harbor.job import Job
     from harbor.models.job.config import JobConfig
 
-    task = tmp_path / "task 中文"
+    task = tmp_path / "task with spaces"
     data = task / "environment/data"
     data.mkdir(parents=True)
     has_task = skills_kind in {"task", "both"}
@@ -205,11 +205,11 @@ def test_harbor_prepares_and_injects_dsh_skills_before_setup(
         (path / "scripts").mkdir()
         (path / "scripts/marker.py").write_text("print('fixture')", encoding="utf-8")
         (path / "references").mkdir()
-        (path / "references/input.txt").write_text(name, encoding="utf-8")
+        (path / "references/input.txt").write_text(f"{name} 中文", encoding="utf-8")
 
     if has_task:
         skill(data / "skills/task-skill", "task-skill")
-    injected = tmp_path / "Job 注入/job-skill"
+    injected = tmp_path / "Job skills/job-skill"
     if has_job:
         skill(injected, "job-skill")
     source = tmp_path / "caller.yaml"
@@ -243,7 +243,7 @@ def test_harbor_prepares_and_injects_dsh_skills_before_setup(
         for name in names:
             assert (root / name / "references/input.txt").read_text(
                 encoding="utf-8"
-            ) == name
+            ) == f"{name} 中文"
             assert (root / name / "scripts/marker.py").read_text(
                 encoding="utf-8"
             ) == "print('fixture')"

@@ -7,5 +7,16 @@
     "task_team_building",
     "task_expense_invoice",
     "task_intern_review"
-  ]
+  ],
+  "scoring": {
+    "descriptions": {
+      "custom:task_budget_review": "预算评审待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？",
+      "custom:task_acme_contract": "Acme 合同待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？",
+      "custom:task_product_review": "产品评审待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？",
+      "custom:task_security_training": "安全培训待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？",
+      "custom:task_team_building": "团建待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？",
+      "custom:task_expense_invoice": "报销发票待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？",
+      "custom:task_intern_review": "实习生评审待办是否只列一次，且截止时间和来源邮件符合原始邮箱记录？"
+    }
+  }
 }

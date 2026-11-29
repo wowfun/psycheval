@@ -1651,13 +1651,21 @@ def test_exec_maps_declared_environment_with_per_call_and_scoped_precedence(
     asyncio.run(scenario())
 
 
-def test_windows_exec_uses_cmd_and_translates_runtime_aliases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def simulated_windows_host(monkeypatch):
     monkeypatch.setattr(
         "psycheval.harbor.environment.platform.system", lambda: "Windows"
     )
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    monkeypatch.setattr(
+        "psycheval.harbor.windows.initialize_workspace_permissions", lambda path: None
+    )
+
+
+@pytest.mark.usefixtures("simulated_windows_host")
+def test_windows_exec_uses_cmd_and_translates_runtime_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     async def create_process(adapter, args, **kwargs):
@@ -1723,13 +1731,10 @@ def test_windows_exec_uses_cmd_and_translates_runtime_aliases(
     asyncio.run(scenario())
 
 
+@pytest.mark.usefixtures("simulated_windows_host")
 def test_windows_exec_preserves_a_leading_quoted_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "psycheval.harbor.environment.platform.system", lambda: "Windows"
-    )
-    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
     calls: list[tuple[object, ...]] = []
 
     async def create_process(adapter, args, **kwargs):
@@ -1762,13 +1767,8 @@ def test_windows_exec_preserves_a_leading_quoted_executable(
     assert calls[0][4] == (r'""C:\Program Files\Python312\python.exe" -m fixture"')
 
 
-def test_windows_rejects_every_explicit_user(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "psycheval.harbor.environment.platform.system", lambda: "Windows"
-    )
-
+@pytest.mark.usefixtures("simulated_windows_host")
+def test_windows_rejects_every_explicit_user(tmp_path: Path) -> None:
     async def scenario() -> None:
         environment = make_environment(tmp_path)
         await environment.start(force_build=False)
@@ -1781,12 +1781,10 @@ def test_windows_rejects_every_explicit_user(
     asyncio.run(scenario())
 
 
+@pytest.mark.usefixtures("simulated_windows_host")
 def test_windows_timeout_closes_the_owned_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "psycheval.harbor.environment.platform.system", lambda: "Windows"
-    )
     target = _HangingProcess()
     closed = []
 

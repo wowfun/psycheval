@@ -17,6 +17,10 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await expect(taskRows).toHaveCount(3);
       const editable = datasets.locator('[data-dataset-row="editable"]');
       await expect(editable.locator('[data-table-column-key="tasks"]')).toHaveText("2");
+      await datasets.locator(".column-control > summary").click();
+      await datasets.locator('[data-column-visible="note"]').check();
+      await datasets.locator('[data-column-visible="reports"]').check();
+      await datasets.locator("[data-column-apply]").click();
       if (role === "admin") {
         await editable.locator(".select-box").click();
         await expect(taskRows).toHaveCount(3);

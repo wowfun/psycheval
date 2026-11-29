@@ -107,7 +107,9 @@ def test_guessing_total_cannot_earn_region_credit_and_regions_are_distinct_credi
     assert [
         row["passed"] for row in GRADER["evaluate"]("西侧7，中央5，东侧6。", COUNTS)
     ] == [False, True]
-    plan = build_scoring_plan(json.loads((TASK / "tests/grader.json").read_text()))
+    plan = build_scoring_plan(
+        json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
+    )
     assert [item.weight for item in plan.items] == [3, 4]
 
 

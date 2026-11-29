@@ -118,12 +118,12 @@ test("Claude project selection imports one family and navigates children without
   const duration = await sourceRow.locator('[data-table-column-key="duration_ms"]').textContent();
   const familyTokens = await tokens.textContent();
   const rootSummary = page.waitForResponse(response => response.url().endsWith('/api/catalog-summaries') && response.request().postDataJSON()?.metric_scope === 'root');
-  await page.locator('.toolbar-view-menu > summary').click();
+  await page.locator('#leaderboard .toolbar-view-menu > summary').click();
   await page.locator('[data-metric-scope][value=root]').check();
   expect((await rootSummary).ok()).toBe(true);
   await expect(tokens).not.toHaveText(familyTokens);
   await expect(sourceRow.locator('[data-table-column-key="duration_ms"]')).toHaveText(duration);
-  await page.locator('.toolbar-view-menu > summary').click();
+  await page.locator('#leaderboard .toolbar-view-menu > summary').click();
   await page.locator('[data-metric-scope][value=family]').check();
   await expect(tokens).toHaveText(familyTokens);
   await page.locator(`.trajectory-row[data-source-key="${source.source_key}"]`).click();

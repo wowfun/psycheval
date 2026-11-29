@@ -200,7 +200,7 @@ def test_verifier_uses_initial_sources_and_delivers_source_bound_evidence(tmp_pa
         == 900
     )
     assert build_scoring_plan(
-        json.loads((TASK / "tests/grader.json").read_text())
+        json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     ).custom_ids == ("effective_receipts", "supplier_aggregation")
     judge = load_judge_config(TASK / "tests/judge.yaml")
     assert len(judge.rubrics) == 1

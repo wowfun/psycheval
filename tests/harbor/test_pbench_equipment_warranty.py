@@ -184,7 +184,7 @@ def test_public_verifier_uses_snapshots_and_publishes_count_reference_for_real_j
     loaded = load_harbor_task(TASK, read_bytes=Path.read_bytes)
     assert loaded.config.agent.timeout_sec == 900
     assert build_scoring_plan(
-        json.loads((TASK / "tests/grader.json").read_text())
+        json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     ).custom_ids == ("existing_preserved", "omitted_restored")
     assert len(load_judge_config(TASK / "tests/judge.yaml").rubrics) == 1
     roots = {

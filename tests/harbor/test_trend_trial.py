@@ -49,7 +49,7 @@ def test_three_step_native_trial_with_local_judge(tmp_path, mode):
     (task / "tests/judge.yaml").write_text("shared_only: must not survive\n")
     if mode == "missing_gate":
         grader = task / "steps/github/tests/grader.json"
-        config = json.loads(grader.read_text())
+        config = json.loads(grader.read_text(encoding="utf-8"))
         del config["continuation_checks"]
         grader.write_text(json.dumps(config), encoding="utf-8")
     elif mode == "verifier_crash":
@@ -154,7 +154,9 @@ def test_three_step_native_trial_with_local_judge(tmp_path, mode):
         )
         if continues:
             assert gh["continuation"] == 1
-            config = json.loads((TASK / "steps/github/tests/grader.json").read_text())
+            config = json.loads(
+                (TASK / "steps/github/tests/grader.json").read_text(encoding="utf-8")
+            )
             total_weight = sum(item.weight for item in build_scoring_plan(config).items)
             expected_gh = 1 - (1 / total_weight if mode == "partial" else 0)
             assert gh["rule_score"] == pytest.approx(expected_gh)
