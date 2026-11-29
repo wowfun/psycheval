@@ -212,11 +212,13 @@ class TaskCatalog:
                         if task.get("status") == "conflict"
                     ],
                 )
-            # Insert-time eviction avoids turning warm reads into write transactions.
+            # Derive the eviction order once for both limits. The rowid breaks
+            # timestamp ties in insertion order.
             db.execute(
                 """DELETE FROM projections WHERE key IN (
-                SELECT key FROM (SELECT key, ROW_NUMBER() OVER (ORDER BY created DESC) AS n,
-                    SUM(LENGTH(CAST(value AS BLOB))) OVER (ORDER BY created DESC) AS bytes FROM projections)
+                SELECT key FROM (SELECT key, ROW_NUMBER() OVER newest AS n,
+                    SUM(LENGTH(CAST(value AS BLOB))) OVER newest AS bytes
+                    FROM projections WINDOW newest AS (ORDER BY created DESC, rowid DESC))
                 WHERE n > ? OR bytes > ?
             )""",
                 (self.max_entries, self.max_bytes),

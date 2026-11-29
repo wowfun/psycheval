@@ -74,7 +74,9 @@ def test_trend_digest_task_contract_and_workbook(x_fetch: ModuleType) -> None:
     ]
     for step in steps[:2]:
         config = json.loads(
-            (TASK_ROOT / "steps" / step.name / "tests/grader.json").read_text()
+            (TASK_ROOT / "steps" / step.name / "tests/grader.json").read_text(
+                encoding="utf-8"
+            )
         )
         assert set(build_scoring_plan(config).continuation_checks) == {
             "required_call_1_tool",
@@ -111,7 +113,9 @@ def test_trend_digest_task_contract_and_workbook(x_fetch: ModuleType) -> None:
         "steipete",
     ]
     assert all(user["enabled"] is True for user in users)
-    x_config = json.loads((TASK_ROOT / "steps/x/tests/grader.json").read_text())
+    x_config = json.loads(
+        (TASK_ROOT / "steps/x/tests/grader.json").read_text(encoding="utf-8")
+    )
     for prefix in ("x_fetched_", "x_status_", "x_posts_"):
         assert {
             key.removeprefix(prefix)

@@ -559,7 +559,7 @@ def test_task_contract_declares_retained_output_timeout_and_atomic_scoring():
     assert [(item.source, item.destination) for item in loaded.config.artifacts] == [
         ("web-form-submitted.png", "web-form-submitted.png")
     ]
-    config = json.loads((TASK / "tests/grader.json").read_text())
+    config = json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     assert [item.id for item in build_scoring_plan(config).items] == [
         "custom:submitted_form",
         "custom:submitted_screenshot",

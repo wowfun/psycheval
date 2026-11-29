@@ -35,6 +35,8 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await registry.locator('[data-harbor-refresh]').click();
       expect((await refresh).ok()).toBe(true);
       await expect.poll(async () => (await (await page.request.get(`${fixture.origin}/api/collections/datasets/status`)).json()).checking).toBe(false);
+      await expect(page.locator("[data-harbor-workbench-status]")).toBeHidden();
+      await expect(page.locator("[data-task-inventory-status]")).toBeHidden();
       await expect(cell("scored", "skill_count")).toHaveText("1");
       await expect(cell("scored", "input_file_count")).toHaveText("1");
       await cell("scored", "skill_count").click();
@@ -77,7 +79,7 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await expect(sidebar.locator(".task-scoring-preview h3")).toHaveText(["custom:answer", "custom:output"]);
       const rulesPreview = sidebar.locator(".task-scoring-preview-item");
       await expect(rulesPreview.first().locator("h3 + p")).toHaveText(description);
-      await expect(rulesPreview.nth(1).locator("p")).toHaveCount(1);
+      await expect(rulesPreview.nth(1).locator(":scope > p")).toHaveCount(1);
       await cell("scored", "rubric_count").click();
       await expect(sidebar.locator("[data-harbor-editor-path]")).toHaveText("tests/judge.yaml");
       await expect(sidebar.locator(".task-scoring-preview h3")).toHaveText("fidelity");
@@ -151,7 +153,12 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       expect(scoredItems.find(item => item.id === "custom:answer").question).toBe(description);
       expect(scoredItems.find(item => item.id === "custom:output").question).toBeNull();
       await typeFilter.locator("summary").click();
-      await ruleOption.uncheck();
+      await expect(ruleOption).toBeChecked();
+      await expect(rubricOption).toHaveCount(0);
+      await typeFilter.locator("[data-filter-clear]").click();
+      await applyType.click();
+      await expect(rows).toHaveCount(5);
+      await typeFilter.locator("summary").click();
       await rubricOption.check();
       await applyType.click();
       await expect(rows).toHaveCount(2);
@@ -210,7 +217,7 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
         await expect(cell("office-one", "scoring_item_count")).toHaveText("");
         await page.reload(); await expect(rules).toHaveText("");
         await page.locator(".harbor-workbench-tools > .toolbar-menu").first().locator("summary").click();
-      await page.locator("[data-harbor-show-trash]").click();
+        await page.locator("[data-harbor-show-trash]").click();
         await expect(page.locator("[data-task-scoring-actions]")).toBeHidden();
         await expect(summary).toBeHidden();
       }

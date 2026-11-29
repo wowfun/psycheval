@@ -1,7 +1,7 @@
 schema_version = "1.4"
 
 [task]
-name = "production/email-triage-01"
+name = "pbench-v1.0/email-triage-01"
 description = "Triage a local mailbox backup into this week's actionable to-dos."
 keywords = ["email", "triage", "productivity", "scheduling"]
 

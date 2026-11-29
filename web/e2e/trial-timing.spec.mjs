@@ -222,7 +222,7 @@ for (const surface of ["catalog", "timing table"]) {
         await loadCatalogPage({sort:"score", direction:"asc", search:"e2e", page_size:1, page:2});
       });
       await expectRetained();
-      await page.locator('.toolbar-view-menu > summary').click();
+      await page.locator('#leaderboard .toolbar-view-menu > summary').click();
       await page.locator('[data-metric-scope][value="root"]').check();
       await expect.poll(() => page.evaluate(() => window.retainedTimingChart.isDisposed())).toBe(true);
       await expect(page.locator("[data-timeline-chart] canvas")).toBeVisible();

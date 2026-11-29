@@ -17,6 +17,10 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await expect(taskRows).toHaveCount(3);
       const editable = datasets.locator('[data-dataset-row="editable"]');
       await expect(editable.locator('[data-table-column-key="tasks"]')).toHaveText("2");
+      await datasets.locator(".column-control > summary").click();
+      await datasets.locator('[data-column-visible="note"]').check();
+      await datasets.locator('[data-column-visible="reports"]').check();
+      await datasets.locator("[data-column-apply]").click();
       if (role === "admin") {
         await editable.locator(".select-box").click();
         await expect(taskRows).toHaveCount(3);
@@ -104,7 +108,9 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       expect(Math.abs(scoreBox.y - linkBox.y)).toBeLessThan(2);
       await page.screenshot({ path: testInfo.outputPath(`jobs-${locale}-${role}-mobile.png`) });
       await page.setViewportSize({ width: 1440, height: 1000 });
-      expect((await jobDetail.locator(".job-result > strong").boundingBox()).width).toBeGreaterThan(200);
+      await expect.poll(async () => (
+        await jobDetail.locator(".job-result > strong").boundingBox()
+      )?.width ?? 0).toBeGreaterThan(200);
       await jobDetail.locator("[data-sidebar-close]").click();
       // A checkbox edits the Run draft; opening Task details does not select it.
       const runTasks = page.locator("[data-job-tasks]");

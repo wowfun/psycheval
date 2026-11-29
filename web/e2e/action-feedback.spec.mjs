@@ -10,9 +10,13 @@ for (const surface of [
   { page: "config", name: "ACP agent configuration", opener: "[data-acp-agent-form-open]", root: "[data-acp-agent-form-panel]", field: "agent_id" },
 ]) test(`${surface.name} keeps its draft after dragging onto the backdrop`, async ({ page }) => {
   await page.goto(`${fixture.origin}/${surface.page}`);
+  if (surface.page === "config") {
+    await expect(page.locator("[data-config-page]")).toHaveAttribute("aria-busy", "false");
+  }
   const opener = page.locator(surface.opener);
   await opener.click();
   const dialog = page.locator(surface.root);
+  await expect(dialog).toBeVisible();
   const input = dialog.locator(`[name="${surface.field}"]`);
   await input.fill("retained draft");
   const heading = await dialog.locator("h3").first().boundingBox();
@@ -127,14 +131,19 @@ test("Task and file dialogs share validation and retain a failed file request", 
   const operation = await created.json();
   await expect.poll(async () => (await (await page.request.get(`${fixture.origin}/api/operations/${operation.id}`)).json()).state).toBe("succeeded");
   await page.goto(`${fixture.origin}/datasets`);
+  await page.locator('[data-dataset-row="file-forms"] [data-table-column-key="id"]').click();
+  await page.locator('[data-task-row-key="dataset:file-forms|task:"] [data-table-column-key="task"]').click();
+  await page.locator(".harbor-workbench-tools .toolbar-actions-menu > summary").click();
   await page.locator("[data-harbor-create-task]").click();
   let dialog = page.locator(".action-form-overlay");
   await dialog.locator('[name="directory"]').fill("feedback-task");
   await expect(dialog.locator('[name="package_name"]')).toHaveValue("local/feedback-task");
   await dialog.locator('[type="submit"]').click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator("[data-harbor-selected-title]")).toContainText("feedback-task");
-  await page.locator("[data-harbor-new-file]").click();
+  await page.locator('[data-task-row-key="dataset:file-forms|task:feedback-task"] [data-table-column-key="task"]').click();
+  const sidebar = page.locator('[data-sidebar-id="dataset-task"]');
+  await expect(sidebar.locator("[data-harbor-selected-title]")).toHaveText("feedback-task");
+  await sidebar.locator("[data-harbor-new-file]").click();
   dialog = page.locator(".action-form-overlay");
   await dialog.locator('[name="path"]').fill("../outside.txt");
   await dialog.locator('[type="submit"]').click();
@@ -143,7 +152,7 @@ test("Task and file dialogs share validation and retain a failed file request", 
   await dialog.locator('[name="path"]').fill("new.txt");
   await dialog.locator('[type="submit"]').click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator("[data-harbor-file-tree]")).toContainText("new.txt");
+  await expect(sidebar.locator("[data-harbor-file-tree]")).toContainText("new.txt");
 });
 
 

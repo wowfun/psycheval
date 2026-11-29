@@ -123,6 +123,7 @@ def test_each_dataset_rule_has_a_description(grader_path: Path) -> None:
                 "pelican-bicycle-3d-01",
                 "solar-system-3d-01",
                 "world-land-sea-map-01",
+                "email-triage-01",
             },
         ),
         ("pbench-v1.0-plus", {"browser-control-01", "html-slide-deck-01"}),

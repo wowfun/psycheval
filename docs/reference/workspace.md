@@ -75,8 +75,8 @@ beside Dataset names rather than in a Status column.
 Datasets, Tasks, and Leaderboard share Columns controls, including draft ordering,
 visibility, Apply, cancellation, and Reset to auto. Automatic visibility follows
 the complete filtered table result; blank Notes and zero Reports hide on Datasets,
-built-in Task columns stay visible by default, custom Task columns appear when
-populated or newly created, and zero scoring counts remain meaningful. Manual
+built-in Task columns have their own visibility rules, custom Task columns appear
+when populated or newly created, and zero scoring counts remain meaningful. Manual
 visibility wins. Preferences belong to the workspace and table; selection
 checkboxes are not business columns.
 Tasks places archived visibility and scoring-item
@@ -273,7 +273,9 @@ one background publication after the complete operation, including partial batch
 failures. Task discovery never runs synchronously under the catalog writer lease.
 Unchanged Dataset snapshots remain available when another registration changes.
 Inventory rows carry resource counts; resource lists load with selected Task detail.
-Projection hits are read-only. A bounded scan reuses one guarded SQLite connection
+Projection hits are read-only. Publication prunes cached projections to the count
+and UTF-8 value-byte limits, keeping the latest timestamps first and resolving
+ties by insertion order. A bounded scan reuses one guarded SQLite connection
 with WAL; closing the scan releases its file handles. Cache paths are checked when
 opening the connection, and Task paths are revalidated on every projection lookup.
 Guests may request the same cache-only Refresh as administrators; concurrent
@@ -728,12 +730,15 @@ Each new Trial selection opens Verification when applicable, otherwise
 Trajectory; an explicitly requested applicable tab is honored, while selecting a
 trajectory step opens Trajectory. An inapplicable tab in a shared location or
 current selection falls back to the Trial's default and replaces the location
-without adding browser history. Only applicable tabs and panels are mounted;
-keyboard navigation visits those tabs, including a single Trajectory tab.
+without adding browser history. Only applicable tabs and panels are mounted.
+Imported trajectories have Trajectory, Info and Timing tabs. Keyboard navigation
+visits the tabs available for the selected Trial.
 Inapplicable browsers are not initialized or loaded, and becoming inapplicable
 invalidates their previous reads and state. Subagent navigation changes the
 trajectory only; tab applicability and verification remain owned by the root
-Trial or Harbor Step. Task availability does not control verification access.
+Trial or Harbor Step. On mobile, the subagent tree scrolls within a shorter
+region so the step list remains usable alongside Trial comments. Task
+availability does not control verification access.
 Harbor Trials without retained verification files show their existing score
 summary and an explicit empty or not-yet-generated state.
 For a missing or removed source (HTTP 404/410), the sidebar uses the catalog's
@@ -742,6 +747,7 @@ network failures remain errors and do not fabricate missing evidence.
 
 Serve has anonymous `guest`, authenticated `annotator`, and authenticated `admin`
 roles using one process-local `peval_session` HttpOnly `SameSite=Strict` cookie.
+Sign-in and sign-out controls become enabled after the workspace binds their actions.
 Without authentication passwords, only a local listener is allowed and requests
 act as `admin` (`user_id = "admin"`). A non-local bind requires
 `PEVAL_ADMIN_PASSWORD`, read first from the process and then from a regular

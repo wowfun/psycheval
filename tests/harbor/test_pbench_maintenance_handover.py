@@ -265,7 +265,7 @@ def test_public_verifier_uses_retained_input_and_delivers_bound_evidence(tmp_pat
     loaded = load_harbor_task(TASK, read_bytes=Path.read_bytes)
     assert loaded.config.agent.timeout_sec == 900
     assert build_scoring_plan(
-        json.loads((TASK / "tests/grader.json").read_text())
+        json.loads((TASK / "tests/grader.json").read_text(encoding="utf-8"))
     ).custom_ids == ("current_action_bindings",)
     judge = load_judge_config(TASK / "tests/judge.yaml")
     assert (judge.rule_weight, judge.llm_weight) == (0.4, 0.6)

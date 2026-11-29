@@ -330,6 +330,9 @@
   .detail-sidebar>.sidebar-resize {
     display:none;
   }
+  .detail-sidebar .trajectory-navigation {
+    max-height:min(22dvh,180px);
+  }
   .detail-sidebar .step-row {
     grid-template-columns:54px 84px minmax(0,1fr);
   }

@@ -209,24 +209,30 @@ def test_corrupt_disposable_cache_is_rebuilt(tmp_path):
     cache.close()
 
 
-def test_projection_budget_prunes_old_entries_after_publication():
-    for cache in (TaskCatalog(max_entries=1), TaskCatalog(max_bytes=1)):
+@pytest.mark.parametrize(
+    "limits",
+    [{"max_entries": 1}, {"max_bytes": 28}],
+    ids=["count", "utf8-bytes"],
+)
+def test_projection_budget_prunes_old_entries_after_publication(monkeypatch, limits):
+    monkeypatch.setattr("psycheval.state.task_catalog.time_ns", lambda: 1)
+    with closing(TaskCatalog(**limits)) as cache:
         loads = []
 
         def get(key):
             value = cache.project(
                 key,
                 signature=lambda: 1,
-                load=lambda: loads.append(key) or {"text": key},
+                load=lambda: loads.append(key) or {"text": "北京"},
             )
             cache.publish({}, {"datasets": []})
             return value
 
         get("first")
         get("second")
+        get("second")
         get("first")
         assert loads == ["first", "second", "first"]
-        cache.close()
 
 
 def test_guest_refresh_is_cache_only_and_status_never_scans(tmp_path):

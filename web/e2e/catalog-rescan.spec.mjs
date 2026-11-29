@@ -123,7 +123,7 @@ async function rescanScenario(page, { failed = false } = {}) {
   });
   await page.goto(fixture.origin);
   await expect(page.locator("[data-catalog-page-controls]")).toContainText("/ 2");
-  await expect(page.locator("[data-notes-edit]")).toBeVisible();
+  await expect(page.locator(`#leaderboard tr[data-source-key="${row.source_key}"]`)).toBeVisible();
   // Use the real query loader to retain a non-default page, filter, and sort.
   await page.evaluate(async () => {
     const { loadCatalogPage } = await import("/assets/peval/modules/serve-catalog.js");

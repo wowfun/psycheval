@@ -1216,7 +1216,9 @@ def test_handshake_primary_failure_survives_stop_and_close_error(tmp_path, monke
             raise OSError("fixture close failure")
 
     monkeypatch.setattr(
-        acp, "connect_to_agent", lambda client, transport: Connection(client)
+        acp,
+        "connect_to_agent",
+        lambda client, transport, *, use_unstable_protocol: Connection(client),
     )
     monkeypatch.setattr(acp_harness, "_subreaper", lambda: None)
     config = {
@@ -1311,9 +1313,10 @@ def test_host_acp_resume_and_owned_cleanup(tmp_path, mode):
                     evidence, [{"any": [{"tool_names": ["bash"]}]}]
                 )[0]
                 assert check["passed"] == (mode != "no-name")
-                assert forbidden_tool_check(evidence, ["other"])["passed"] == (
+                assert forbidden_tool_check(evidence, ["other"], "root")["passed"] == (
                     mode != "no-name"
                 )
+                assert not forbidden_tool_check(evidence, ["other"], "family")["passed"]
                 assert "中文🙂" in json.dumps(trajectory, ensure_ascii=False)
                 paths = json.loads((host.work_dir / "state-paths.json").read_text())
                 if previous_paths is not None:

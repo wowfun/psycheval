@@ -64,7 +64,8 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
-        if os.environ.get("PEVAL_E2E_VERIFICATION") == "1":
+        verification_fixture = os.environ.get("PEVAL_E2E_VERIFICATION") == "1"
+        if verification_fixture:
             write_verification_trial(root)
         if external := os.environ.get("PEVAL_E2E_REFERENCE_ROOT"):
             from tests.peval.test_harbor_evidence import write_evidence_trial
@@ -161,15 +162,15 @@ def main() -> None:
                 ),
                 encoding="utf-8",
             )
-            bundle = _write_workbuddy_bundle(root / "office")
-            (bundle / "tasks/office-one/tests/judge.yaml").write_text(
-                YAML + "\nactivation_policy: {mode: optional}\n", encoding="utf-8"
-            )
-            with (root / "peval.toml").open("a", encoding="utf-8") as config_file:
-                config_file.write(
-                    '\n[[harbor.datasets]]\nid = "native"\npath = "native"\n'
-                    '\n[[harbor.datasets]]\nid = "office"\npath = "office"\nformat = "workbuddy.v1"\n'
+            registration = '\n[[harbor.datasets]]\nid = "native"\npath = "native"\n'
+            if not verification_fixture:
+                bundle = _write_workbuddy_bundle(root / "office")
+                (bundle / "tasks/office-one/tests/judge.yaml").write_text(
+                    YAML + "\nactivation_policy: {mode: optional}\n", encoding="utf-8"
                 )
+                registration += '\n[[harbor.datasets]]\nid = "office"\npath = "office"\nformat = "workbuddy.v1"\n'
+            with (root / "peval.toml").open("a", encoding="utf-8") as config_file:
+                config_file.write(registration)
         if os.environ.get("PEVAL_E2E_COLLECTIONS") == "1":
             from tests.peval.test_harbor_evidence import write_task
             from tests.peval.test_harbor_trials import completed_result, write_trial
@@ -646,28 +647,18 @@ def write_verification_trial(root: Path) -> None:
     )
     (verifier / "raw_artifacts/report.xlsx").write_bytes(b"fixture workbook")
     if os.environ.get("PEVAL_E2E_MEDIA") == "1":
-        from PIL import Image, ImageDraw
-
         (task / "assets").mkdir(exist_ok=True)
         (trial / "artifacts/demo").mkdir(parents=True, exist_ok=True)
         (verifier / "artifact_images").mkdir(parents=True, exist_ok=True)
 
-        frames = []
-        for idx, color in enumerate(((40, 120, 220), (220, 140, 40))):
-            img = Image.new("RGB", (160, 100), (245, 248, 255))
-            draw = ImageDraw.Draw(img)
-            draw.ellipse((20 + idx * 40, 20, 80 + idx * 40, 80), fill=color)
-            frames.append(img)
-        frames[0].save(verifier / "artifact_images/frame_0.png", format="PNG")
-        frames[0].save(
+        fixtures = Path(__file__).with_name("fixtures")
+        frame = fixtures / "preview-frame.png"
+        shutil.copyfile(frame, verifier / "artifact_images/frame_0.png")
+        shutil.copyfile(frame, task / "assets/banner.png")
+        shutil.copyfile(
+            fixtures / "preview-animation.webp",
             verifier / "artifact_images/preview.webp",
-            format="WEBP",
-            save_all=True,
-            append_images=frames[1:],
-            duration=300,
-            loop=0,
         )
-        frames[0].save(task / "assets/banner.png", format="PNG")
         svg_markup = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">'
             '<rect width="200" height="120" fill="#eef6ff"/>'

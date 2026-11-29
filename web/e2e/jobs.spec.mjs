@@ -49,7 +49,14 @@ test("Jobs configures A/B, saves typed defaults, retains results and cancels a r
     await expect(page.locator(".job-result:visible")).toHaveCount(1);
     await expect(page.locator(".job-result:visible")).toContainText("0");
     await page.locator("[data-filter-variant]").selectOption("");
-    await page.locator(".job-result a").first().click();
+    const trialLink = page.locator(".job-result a").first();
+    const source = new URL(await trialLink.getAttribute("href"), fixture.origin).searchParams.get("source");
+    expect(source).toBeTruthy();
+    // The worker publishes results before the background catalog scan publishes them.
+    await expect.poll(async () => (
+      await page.request.get(`${fixture.origin}/api/sources/${encodeURIComponent(source)}`)
+    ).status()).toBe(200);
+    await trialLink.click();
     await expect(page.locator("#detail-sidebar")).toBeVisible();
     await page.getByRole("link", { name: "Jobs", exact: true }).click();
     await expect(page.locator("[data-variant]")).toHaveCount(2);
