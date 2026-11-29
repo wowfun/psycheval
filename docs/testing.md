@@ -32,7 +32,8 @@ the termination command races a process that has already exited. A fixture that
 does not settle within the cleanup deadline remains a test failure.
 Browser fixtures seed the workspace's ECharts cache from the pinned Node test
 dependency, so chart checks
-do not download assets from a live CDN. Live OpenCode ACP coverage
+do not download assets from a live CDN. Media preview tests copy static PNG
+and animated WebP fixtures into the temporary workspace. Live OpenCode ACP coverage
 remains an explicit opt-in:
 
 The live case starts the local `opencode acp` executable (`PEVAL_OPENCODE`

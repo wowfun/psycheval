@@ -38,7 +38,7 @@ def render_serve_header(
         )
         if authentication_enabled:
             auth_control += (
-                '<button class="action-button" type="button" data-admin-logout>'
+                '<button class="action-button" type="button" data-admin-logout disabled>'
                 + escape(messages["serve_logout"])
                 + "</button>"
             )
@@ -58,7 +58,7 @@ def render_serve_header(
             )
         auth_control = (
             f'<span class="serve-role-badge annotator" data-session-role-badge>{badge_label}</span>'
-            + '<button class="action-button" type="button" data-admin-logout>'
+            + '<button class="action-button" type="button" data-admin-logout disabled>'
             + escape(messages["serve_logout"])
             + "</button>"
         )
@@ -68,7 +68,7 @@ def render_serve_header(
             '<span class="serve-role-badge guest">'
             + escape(messages["serve_guest_role"])
             + "</span>"
-            + '<button class="action-button primary" type="button" data-admin-login-open>'
+            + '<button class="action-button primary" type="button" data-admin-login-open disabled>'
             + escape(messages["serve_login"])
             + "</button>"
         )

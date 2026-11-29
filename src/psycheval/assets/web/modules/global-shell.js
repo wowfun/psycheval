@@ -36,6 +36,7 @@ function bindAuthenticationControls() {
       event.preventDefault();
       openAdminLogin(button);
     });
+    button.removeAttribute("disabled");
   });
   document.querySelectorAll("[data-admin-login-close]").forEach(button => {
     button.addEventListener("click", event => {
@@ -63,6 +64,7 @@ function bindAuthenticationControls() {
         setGlobalShellStatus(error.message || t("serve_logout_failed", "Log out failed"));
       }
     });
+    button.removeAttribute("disabled");
   });
 }
 

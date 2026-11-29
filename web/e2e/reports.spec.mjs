@@ -169,7 +169,7 @@ test("Chinese report filter search stays above its input and panels fit the view
         const menu = page.locator(`[data-report-filter="${kind}"]`);
         await menu.locator("summary").click();
         await expect(menu.locator("[data-target-key]")).toHaveCount(1);
-        const dimensions = await menu.locator(".report-binding-search").evaluate(label => {
+        const dimensions = () => menu.locator(".report-binding-search").evaluate(label => {
           const text = label.querySelector("span").getBoundingClientRect();
           const input = label.querySelector("input").getBoundingClientRect();
           const panel = label.parentElement.getBoundingClientRect();
@@ -177,10 +177,14 @@ test("Chinese report filter search stays above its input and panels fit the view
           range.selectNodeContents(label.querySelector("span"));
           return { labelBottom: text.bottom, inputTop: input.top, lines: range.getClientRects().length, left: panel.left, right: panel.right, viewport: window.innerWidth };
         });
-        expect(dimensions.labelBottom).toBeLessThanOrEqual(dimensions.inputTop);
-        expect(dimensions.lines).toBe(1);
-        expect(dimensions.left).toBeGreaterThanOrEqual(8);
-        expect(dimensions.right).toBeLessThanOrEqual(dimensions.viewport - 8);
+        // The native toggle event positions the panel after it opens.
+        await expect.poll(async () => {
+          const { left, right, viewport } = await dimensions();
+          return Math.max(8 - left, right - (viewport - 8));
+        }).toBeLessThanOrEqual(0);
+        const { labelBottom, inputTop, lines } = await dimensions();
+        expect(labelBottom).toBeLessThanOrEqual(inputTop);
+        expect(lines).toBe(1);
         await menu.locator("summary").click();
       }
     }

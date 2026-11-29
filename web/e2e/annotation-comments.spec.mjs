@@ -19,14 +19,23 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
   page.on("pageerror", error => errors.push(error.message));
   otherPage.on("pageerror", error => errors.push(error.message));
 
+  let releaseShell;
+  const shellReady = new Promise(resolve => { releaseShell = resolve; });
+  await page.route("**/modules/global-shell.js", async route => {
+    await shellReady;
+    await route.continue();
+  });
   try {
     // 1. Guest sees Login button and cannot open /config.
     await page.goto(`${fixture.origin}/`);
-    await expect(page.locator("[data-admin-login-open]")).toBeVisible();
+    const login = page.locator("[data-admin-login-open]");
+    await expect(login).toBeVisible();
+    await expect(login).toBeDisabled();
     await expect(page.locator('a[href="/config"]')).toHaveCount(0);
+    releaseShell();
 
     // 2. Log in as Annotator "alice" via dual-role dialog.
-    await page.locator("[data-admin-login-open]").click();
+    await login.click();
     const dialog = page.locator("[data-admin-login-dialog]");
     await expect(dialog).toBeVisible();
     await dialog.locator('input[name="role"][value="annotator"]').check();
@@ -127,6 +136,7 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
 
     expect(errors).toEqual([]);
   } finally {
+    releaseShell();
     await contextA.close();
     await contextB.close();
     await stopFixture(fixture);

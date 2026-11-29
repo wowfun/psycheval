@@ -647,28 +647,18 @@ def write_verification_trial(root: Path) -> None:
     )
     (verifier / "raw_artifacts/report.xlsx").write_bytes(b"fixture workbook")
     if os.environ.get("PEVAL_E2E_MEDIA") == "1":
-        from PIL import Image, ImageDraw
-
         (task / "assets").mkdir(exist_ok=True)
         (trial / "artifacts/demo").mkdir(parents=True, exist_ok=True)
         (verifier / "artifact_images").mkdir(parents=True, exist_ok=True)
 
-        frames = []
-        for idx, color in enumerate(((40, 120, 220), (220, 140, 40))):
-            img = Image.new("RGB", (160, 100), (245, 248, 255))
-            draw = ImageDraw.Draw(img)
-            draw.ellipse((20 + idx * 40, 20, 80 + idx * 40, 80), fill=color)
-            frames.append(img)
-        frames[0].save(verifier / "artifact_images/frame_0.png", format="PNG")
-        frames[0].save(
+        fixtures = Path(__file__).with_name("fixtures")
+        frame = fixtures / "preview-frame.png"
+        shutil.copyfile(frame, verifier / "artifact_images/frame_0.png")
+        shutil.copyfile(frame, task / "assets/banner.png")
+        shutil.copyfile(
+            fixtures / "preview-animation.webp",
             verifier / "artifact_images/preview.webp",
-            format="WEBP",
-            save_all=True,
-            append_images=frames[1:],
-            duration=300,
-            loop=0,
         )
-        frames[0].save(task / "assets/banner.png", format="PNG")
         svg_markup = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">'
             '<rect width="200" height="120" fill="#eef6ff"/>'

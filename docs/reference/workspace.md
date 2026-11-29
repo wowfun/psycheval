@@ -747,6 +747,7 @@ network failures remain errors and do not fabricate missing evidence.
 
 Serve has anonymous `guest`, authenticated `annotator`, and authenticated `admin`
 roles using one process-local `peval_session` HttpOnly `SameSite=Strict` cookie.
+Sign-in and sign-out controls become enabled after the workspace binds their actions.
 Without authentication passwords, only a local listener is allowed and requests
 act as `admin` (`user_id = "admin"`). A non-local bind requires
 `PEVAL_ADMIN_PASSWORD`, read first from the process and then from a regular
