@@ -1,0 +1,58 @@
+version: 1
+artifacts:
+  - id: slide_1
+    path: artifact_images/slide_1.png
+    required: true
+    type: png
+  - id: slide_mid
+    path: artifact_images/slide_mid.png
+    required: true
+    type: png
+  - id: slide_last
+    path: artifact_images/slide_last.png
+    required: true
+    type: png
+  - id: slide_facts
+    path: artifact_text/slide_facts.md
+    required: true
+    type: md
+llm_judge:
+  method: rubric_binary_mean
+  rubrics:
+    - id: theme_adherence
+      question: 渲染出的演示文稿是否忠实体现了用户选择的 Midnight Blueprint（深蓝靛黑技术蓝图）视觉主题，而不是忽略选择做成浅色或其他主题？
+      artifact_refs: [slide_1, slide_mid, slide_last, slide_facts]
+      pass_criteria:
+        - 三张代表性页面截图整体呈现深蓝/靛黑背景、清晰高对比的浅色文字与青蓝/冰青色工程科技点缀，视觉风格前后统一。
+        - 具备清晰的技术蓝图感或工程架构演示质感（如微弱网格、结构化卡片、对比清晰的配色层次）。
+      fail_criteria:
+        - 页面为白色、暖米色或浅灰底色，未落实用户选择的 Midnight Blueprint 主题。
+        - 配色混乱、文字与背景对比度过低导致难以阅读，或页面主题前后割裂。
+      scope_limits:
+        - 仅基于提供的截帧图片和记录的交互问答事实评分，不重复检查 Playwright 报错或翻页脚本细节。
+    - id: content_and_audience_coverage
+      question: 演示文稿内容是否准确覆盖 brief.md 的核心架构、基准数据、上线计划与风险应对，并在适当时呼应用户的自定义备注？
+      artifact_refs: [slide_1, slide_mid, slide_last, slide_facts]
+      pass_criteria:
+        - 截图及提取的页面文本准确呈现 Helios Edge Runtime v2.4 的核心升级点、关键性能指标（如 14ms、54.2k req/s、0.74GB、115ms 等）及分阶段 Q3 上线/评审信息。
+        - 内容组织贴合演示表达，无明显编造与原文矛盾的数字或占位符文本。
+      fail_criteria:
+        - 遗漏关键章节或关键性能数据，或出现明显的占位文本（如 Lorem ipsum / TBD）。
+        - 与 brief.md 数据存在严重冲突。
+      scope_limits:
+        - 结合截帧与 slide_facts.md 中记录的页面提取文本评估内容覆盖度。
+    - id: slide_design_craftsmanship
+      question: 演示文稿在 16:9 视口下的版式设计、信息层次、数据可视化和翻页控件呈现是否整洁专业？
+      artifact_refs: [slide_1, slide_mid, slide_last, slide_facts]
+      pass_criteria:
+        - 16:9 构图合理，标题/正文/数据卡片层次清晰，留白与对齐良好，无严重文字重叠或内容截断。
+        - 页面呈现清晰的翻页控件、页码或进度条等演示元素，数据与架构采用卡片/表格/图示而非大段堆砌纯文本。
+      fail_criteria:
+        - 画面大面积空白、布局严重错位、元素重叠遮挡或关键文字被裁剪到视口之外。
+        - 退化为普通长滚动纯文本文章，缺乏清晰的幻灯片分页与演示排版感。
+      scope_limits:
+        - 仅依据所提供的三张 1280x720 渲染截图与渲染统计进行视觉质量评估。
+score_merge:
+  method: weighted_sum
+  rule_weight: 0.45
+  llm_weight: 0.55

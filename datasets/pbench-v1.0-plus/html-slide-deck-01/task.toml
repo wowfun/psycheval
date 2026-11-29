@@ -1,0 +1,41 @@
+schema_version = "1.4"
+artifacts = [{ source = "output", destination = "output" }]
+
+[task]
+name = "pbench-v1.0-plus/html-slide-deck-01"
+description = "Build an interactive HTML slide deck using the bound html-slide-studio skill, confirming the visual theme via user questions before generating the deck."
+keywords = ["html", "slides", "skills", "ask-user", "multimodal"]
+
+[metadata]
+difficulty = "medium"
+category = "interactive-generation"
+
+[environment]
+workdir = "/app"
+network_mode = "public"
+skills_dir = "/app/skills"
+
+[agent]
+timeout_sec = 900.0
+
+[verifier]
+timeout_sec = 240.0
+environment_mode = "shared"
+
+[ask_user]
+default = "recommended"
+default_custom_answer = "面向基础架构研发团队，在末页附上 Q3 里程碑与内部评审议题。"
+max_questions = 16
+
+[[ask_user.rules]]
+id = "select-midnight-blueprint"
+question_keywords = ["主题", "风格", "配色", "视觉", "外观", "theme", "style", "palette"]
+option_keywords = ["Midnight Blueprint", "蓝图"]
+action = "select_option"
+
+[[ask_user.rules]]
+id = "custom-audience-note"
+question_keywords = ["受众", "页脚", "备注", "末页", "场景", "audience", "footer", "closing", "note"]
+option_keywords = ["自定义", "其他", "custom", "other"]
+action = "custom_answer"
+answer = "面向基础架构研发团队，在末页附上 Q3 里程碑与内部评审议题。"

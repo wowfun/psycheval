@@ -125,7 +125,7 @@ def test_each_dataset_rule_has_a_description(grader_path: Path) -> None:
                 "world-land-sea-map-01",
             },
         ),
-        ("pbench-v1.0-plus", {"browser-control-01"}),
+        ("pbench-v1.0-plus", {"browser-control-01", "html-slide-deck-01"}),
     ],
 )
 def test_pbench_dataset_exposes_direct_named_harbor_tasks(
@@ -266,6 +266,7 @@ def test_pbench_grader_declares_atomic_custom_checks(
             _DATASETS_ROOT / dataset_name / task_dir
             for dataset_name, task_dir in _TASK_CASES
         ],
+        _DATASETS_ROOT / "pbench-v1.0-plus" / "html-slide-deck-01",
         _TEMPLATE_ROOT,
     ],
 )

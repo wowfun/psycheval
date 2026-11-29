@@ -1,0 +1,19 @@
+{
+  "custom_checks": [
+    "asked_user_theme",
+    "html_deck_interactive",
+    "blueprint_theme_palette"
+  ],
+  "scoring": {
+    "weights": {
+      "custom:asked_user_theme": 2,
+      "custom:html_deck_interactive": 2,
+      "custom:blueprint_theme_palette": 1
+    },
+    "descriptions": {
+      "custom:asked_user_theme": "Did the agent ask the user to choose a visual theme with predefined options and receive the selected Midnight Blueprint theme?",
+      "custom:html_deck_interactive": "Does output/slides.html render cleanly in headless Chromium with at least 6 slides and working keyboard/button slide navigation?",
+      "custom:blueprint_theme_palette": "Do the rendered slides reflect the user-selected dark Midnight Blueprint color palette and cover key brief content?"
+    }
+  }
+}
