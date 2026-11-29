@@ -75,8 +75,8 @@ beside Dataset names rather than in a Status column.
 Datasets, Tasks, and Leaderboard share Columns controls, including draft ordering,
 visibility, Apply, cancellation, and Reset to auto. Automatic visibility follows
 the complete filtered table result; blank Notes and zero Reports hide on Datasets,
-built-in Task columns stay visible by default, custom Task columns appear when
-populated or newly created, and zero scoring counts remain meaningful. Manual
+built-in Task columns have their own visibility rules, custom Task columns appear
+when populated or newly created, and zero scoring counts remain meaningful. Manual
 visibility wins. Preferences belong to the workspace and table; selection
 checkboxes are not business columns.
 Tasks places archived visibility and scoring-item

@@ -60,9 +60,10 @@ function presenceForColumns(columns, rows, serverPresence = null, activeFilters 
     if (serverPresence && Object.prototype.hasOwnProperty.call(serverPresence, column.key)) {
       return [column.key, Number(serverPresence[column.key]) > 0];
     }
-    const present = rows.some(row => semanticValuePresent(
-      column.presence ? column.presence(row) : column.value ? column.value(row) : row?.[column.key]
-    ));
+    const present = rows.some(row => {
+      const value = column.presence ? column.presence(row) : column.value ? column.value(row) : row?.[column.key];
+      return column.presence && typeof value === "boolean" ? value : semanticValuePresent(value);
+    });
     return [column.key, present];
   }));
   if (activeFilters) {

@@ -88,6 +88,16 @@ test("default-hidden columns remain manually showable", () => {
   );
 });
 
+test("automatic visibility honors presence predicates and retains false and zero cell values", () => {
+  const columns = [
+    { key: "comments", presence: row => row.comments.length > 0 },
+    { key: "flag", value: row => row.flag },
+    { key: "score", presence: row => row.score },
+  ];
+  const presence = presenceForColumns(columns, [{ comments: [], flag: false, score: 0 }]);
+  assert.deepEqual(presence, { comments: false, flag: true, score: true });
+});
+
 test("moves columns and persists a workspace-scoped versioned layout", () => {
   assert.deepEqual(moveColumn(["session", "ttft", "cache"], "cache", -1), ["session", "cache", "ttft"]);
   const entries = new Map();
