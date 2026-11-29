@@ -35,6 +35,8 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await registry.locator('[data-harbor-refresh]').click();
       expect((await refresh).ok()).toBe(true);
       await expect.poll(async () => (await (await page.request.get(`${fixture.origin}/api/collections/datasets/status`)).json()).checking).toBe(false);
+      await expect(page.locator("[data-harbor-workbench-status]")).toBeHidden();
+      await expect(page.locator("[data-task-inventory-status]")).toBeHidden();
       await expect(cell("scored", "skill_count")).toHaveText("1");
       await expect(cell("scored", "input_file_count")).toHaveText("1");
       await cell("scored", "skill_count").click();

@@ -10,9 +10,13 @@ for (const surface of [
   { page: "config", name: "ACP agent configuration", opener: "[data-acp-agent-form-open]", root: "[data-acp-agent-form-panel]", field: "agent_id" },
 ]) test(`${surface.name} keeps its draft after dragging onto the backdrop`, async ({ page }) => {
   await page.goto(`${fixture.origin}/${surface.page}`);
+  if (surface.page === "config") {
+    await expect(page.locator("[data-config-page]")).toHaveAttribute("aria-busy", "false");
+  }
   const opener = page.locator(surface.opener);
   await opener.click();
   const dialog = page.locator(surface.root);
+  await expect(dialog).toBeVisible();
   const input = dialog.locator(`[name="${surface.field}"]`);
   await input.fill("retained draft");
   const heading = await dialog.locator("h3").first().boundingBox();
