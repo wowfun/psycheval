@@ -34,12 +34,13 @@ for (const width of [1440, 390]) test(`table filters have local choices and one 
     await name.locator("[data-filter-apply]").click();
     await expect(jobs.locator("tbody tr")).toHaveCount(1);
     await open(name);
-    expect(await choices(name)).toEqual(["ended", "running"]);
+    expect(await choices(name)).toEqual(["ended"]);
     await expect(name.locator('input[value="ended"]')).toBeChecked();
     await name.locator("[data-filter-clear]").click();
     await name.locator("[data-filter-apply]").click();
     await expect(jobs.locator("tbody tr")).toHaveCount(2);
     await open(name);
+    expect(await choices(name)).toEqual(["ended", "running"]);
     const taskDataset = page.locator('[data-job-tasks] [data-filter-menu="dataset"]');
     await open(taskDataset);
     await expect(name).not.toHaveAttribute("open", "");
