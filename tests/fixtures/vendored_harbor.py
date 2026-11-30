@@ -395,24 +395,26 @@ def verifier(root: Path) -> None:
                     )[0]
                 )
                 assert rewards == {"reward": 0.5}
-            return 200, json.dumps(
-                {
-                    "choices": [
-                        {
-                            "finish_reason": "stop",
-                            "message": {
-                                "content": json.dumps(
-                                    {
-                                        "id": "quality",
-                                        "passed": True,
-                                        "reason": "中文判断 📰",
-                                        "passed_reason_note": None,
-                                    }
-                                )
-                            },
-                        }
-                    ]
-                }
+            return module("verifier._judge_transport")._completion(
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "id": "quality",
+                                            "passed": True,
+                                            "reason": "中文判断 📰",
+                                            "passed_reason_note": None,
+                                        }
+                                    )
+                                },
+                            }
+                        ]
+                    }
+                )
             )
 
         with patch.object(module("verifier._judge"), "_request", request):

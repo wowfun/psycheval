@@ -602,6 +602,39 @@ score_merge:
     assert evidence_index["frame_0"]["media_type"] == "image/png"
 
 
+@pytest.mark.parametrize("status", [406, 415])
+def test_image_rejection_identifies_required_modality(tmp_path, status):
+    context = runtime(tmp_path)
+    logs = Path(context.paths.verifier_logs)
+    (logs / "frame.png").write_bytes(_TINY_PNG)
+    value = yaml.safe_load(YAML)
+    value["artifacts"][0].update(path="frame.png", type="png")
+    with judge_server() as server:
+        server["behavior"]["fidelity"] = {"status": status}
+        result = asyncio.run(
+            run_verifier_judge(
+                parse_judge_config(yaml.safe_dump(value)),
+                context,
+                JudgeSettings(True, server["url"], "fixture"),
+            )
+        )
+        assert len(server["requests"]) == 1
+    assert (
+        str(status) in result["errors"]["fidelity"]
+        and "multimodal" in result["errors"]["fidelity"]
+    )
+
+
+def test_evidence_id_attempts_does_not_collide_with_request_diagnostics(tmp_path):
+    value = yaml.safe_load(YAML)
+    value["artifacts"][0]["id"] = "attempts"
+    value["llm_judge"]["rubrics"][0]["artifact_refs"] = ["attempts"]
+    result, requests = assess(
+        runtime(tmp_path), parse_judge_config(yaml.safe_dump(value))
+    )
+    assert result["status"] == "complete" and len(requests) == 1
+
+
 def test_multimodal_image_limit_and_magic_validation(tmp_path):
     from psycheval.harbor.verifier._judge_evidence import EvidenceUnavailable
 

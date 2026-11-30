@@ -56,6 +56,8 @@ def judge_server(*, decode_context=None):
                 state["active"] += 1
                 state["peak"] = max(state["peak"], state["active"])
             behavior = state["behavior"].get(rubric, {})
+            if isinstance(behavior, list):
+                behavior = behavior[min(attempt, len(behavior)) - 1]
             try:
                 if state.get("barrier") is not None:
                     state["barrier"].wait(timeout=5)
@@ -83,9 +85,53 @@ def judge_server(*, decode_context=None):
                     ],
                     "usage": {"prompt_tokens": 12, "completion_tokens": 8},
                 }
-                data = behavior.get("raw", json.dumps(payload)).encode("utf-8")
+                streaming = request.get("stream") and code == 200
+                if streaming:
+                    choice = payload["choices"][0]
+                    content = choice["message"]["content"]
+                    midpoint = len(content) // 2
+                    frames = [
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "reasoning_content": "fixture private reasoning"
+                                    }
+                                }
+                            ]
+                        },
+                        {"choices": [{"delta": {"content": content[:midpoint]}}]},
+                        {
+                            "choices": [
+                                {
+                                    "delta": {"content": content[midpoint:]},
+                                    "finish_reason": choice["finish_reason"],
+                                }
+                            ]
+                        },
+                        {"choices": [], "usage": payload["usage"]},
+                    ]
+                    if not request.get("stream_options", {}).get(
+                        "include_usage"
+                    ) or behavior.get("omit_usage"):
+                        frames[-1]["usage"] = None
+                    events = [json.dumps(frame, ensure_ascii=False) for frame in frames]
+                    body = ": keepalive\r\n\r\n" + "".join(
+                        f"data: {event}\r\n\r\n" for event in [*events, "[DONE]"]
+                    )
+                else:
+                    body = json.dumps(payload)
+                data = behavior.get("raw", body).encode("utf-8")
                 self.send_response(code)
-                self.send_header("Content-Type", "application/json")
+                self.send_header(
+                    "Content-Type",
+                    behavior.get(
+                        "content_type",
+                        "text/event-stream" if streaming else "application/json",
+                    ),
+                )
+                if "retry_after" in behavior:
+                    self.send_header("Retry-After", behavior["retry_after"])
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

@@ -18,6 +18,8 @@ from ._blocking import run_blocking
 from ._judge_config import JudgeConfig, Rubric, parse_judge_config
 from ._judge_evidence import EvidenceUnavailable, read_evidence
 from ._judge_settings import JudgeSettings
+from ._judge_transport import EXCERPT_CHARS, JudgeFailure, assess_response
+from ._judge_transport import request as _request
 
 
 def clear_judge_outputs(logs: Path) -> None:
@@ -31,10 +33,6 @@ def clear_judge_outputs(logs: Path) -> None:
         "judge-evidence",
     ):
         _clear_output(logs / name)
-
-
-class _Incomplete(Exception):
-    """An assessment could not finish; retain rule credit and diagnostics."""
 
 
 def _redaction_variants(key: str, max_length: int) -> tuple[str, ...]:
@@ -96,21 +94,6 @@ def _retained(value: object, settings: JudgeSettings):
 def _write_diagnostic(path: Path, retained: object) -> None:
     text = json.dumps(retained, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     path.write_text(text, encoding="utf-8", errors="backslashreplace")
-
-
-def _strict_json(text: str):
-    def mapping(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate response key")
-            result[key] = value
-        return result
-
-    def invalid(value):
-        raise ValueError("nonfinite JSON number")
-
-    return json.loads(text, object_pairs_hook=mapping, parse_constant=invalid)
 
 
 def _artifact_metadata(artifact: dict) -> dict:
@@ -360,47 +343,6 @@ def _messages(
     return messages
 
 
-def _extract_response_text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        pieces = [
-            part["text"]
-            for part in content
-            if isinstance(part, dict)
-            and part.get("type") == "text"
-            and isinstance(part.get("text"), str)
-        ]
-        if pieces:
-            return "".join(pieces)
-    raise ValueError("unsupported response content")
-
-
-async def _request(
-    client: httpx.AsyncClient, settings: JudgeSettings, messages: list[dict]
-) -> tuple[int, str]:
-    payload = {
-        "model": settings.model,
-        "messages": _wire_messages(messages),
-        "response_format": {"type": "json_object"},
-        "stream": False,
-    }
-    if settings.reasoning_effort is not None:
-        payload["reasoning_effort"] = settings.reasoning_effort
-    async with asyncio.timeout(settings.request_timeout):
-        async with client.stream(
-            "POST",
-            settings.base_url + "/chat/completions",
-            json=payload,
-        ) as response:
-            chunks = bytearray()
-            async for chunk in response.aiter_bytes():
-                chunks.extend(chunk)
-                if len(chunks) > 1024 * 1024:
-                    raise _Incomplete("model response exceeds 1 MiB")
-            return response.status_code, chunks.decode("utf-8")
-
-
 async def _assess(
     rubric: Rubric,
     runtime: EffectiveRuntimeConfig,
@@ -409,6 +351,8 @@ async def _assess(
     diagnostic,
     client: httpx.AsyncClient,
     rule_rewards: dict | None,
+    semaphore: asyncio.Semaphore,
+    deadline: float,
     prepared_messages: list[dict] | None = None,
 ) -> dict:
     # Required evidence needs text or image bytes; read/extraction errors also fail optional refs.
@@ -441,60 +385,60 @@ async def _assess(
         )
         return result
     attempts = []
-    messages = None
+    messages = prepared_messages
     outcome = None
     try:
-        messages = (
-            prepared_messages
-            if prepared_messages is not None
-            else await run_blocking(
-                _messages, rubric, runtime, evidence, settings, rule_rewards
-            )
-        )
-        wire_messages = _wire_messages(messages, evidence)
         for attempt in range(2):
-            started = time.monotonic()
-            record = {"attempt": attempt + 1}
-            attempts.append(record)
-            try:
-                status, body = await _request(client, settings, wire_messages)
-                record.update(status_code=status, response=body)
-                if status == 429 or 500 <= status <= 599:
-                    if attempt == 0:
-                        continue
-                if status != 200:
-                    raise _Incomplete(f"model HTTP status {status}")
-                payload = _strict_json(body)
-                record["usage"] = payload.get("usage")
-                choices = payload["choices"]
-                if len(choices) != 1 or choices[0].get("finish_reason") != "stop":
-                    raise ValueError("response did not complete normally")
-                result = _strict_json(
-                    _extract_response_text(choices[0]["message"]["content"])
-                )
-                if (
-                    not isinstance(result, dict)
-                    or not {"id", "passed", "reason"} <= result.keys()
-                    or result["id"] != rubric.id
-                    or type(result["passed"]) is not bool
-                    or not isinstance(result["reason"], str)
-                    or not result["reason"].strip()
-                ):
-                    raise ValueError("invalid rubric result")
-                result = {key: result[key] for key in ("id", "passed", "reason")}
-                if settings.api_key:
-                    result["reason"] = _redact(result["reason"], settings.api_key)
-                outcome = result
-                return result
-            except (httpx.TransportError, TimeoutError) as exc:
-                record["error"] = type(exc).__name__
-                if attempt == 1:
-                    raise _Incomplete(type(exc).__name__) from exc
-            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-                record["error"] = "invalid model response"
-                raise _Incomplete("invalid model response") from exc
-            finally:
-                record["elapsed_sec"] = time.monotonic() - started
+            retry_delay = 0.0
+            async with semaphore:
+                if messages is None:
+                    messages = await run_blocking(
+                        _messages, rubric, runtime, evidence, settings, rule_rewards
+                    )
+                started = time.monotonic()
+                record = {"attempt": attempt + 1}
+                attempts.append(record)
+                try:
+                    completion = await _request(
+                        client, settings, _wire_messages(messages, evidence)
+                    )
+                    record.update(
+                        status_code=200,
+                        response=completion.diagnostic,
+                        usage=completion.usage,
+                    )
+                    if completion.abbreviated:
+                        record["response_truncated"] = True
+                    result = assess_response(completion, rubric.id)
+                    if settings.api_key:
+                        result["reason"] = _redact(result["reason"], settings.api_key)
+                    outcome = result
+                    return result
+                except JudgeFailure as exc:
+                    record.update(error=str(exc), error_category=exc.category)
+                    if exc.status is not None:
+                        record["status_code"] = exc.status
+                    if exc.excerpt is not None:
+                        record["response"] = exc.excerpt
+                    if not exc.retryable or attempt == 1:
+                        raise
+                    if exc.category in {"http", "transport", "timeout"}:
+                        retry_delay = max(0.5, exc.retry_after or 0.0)
+                        if retry_delay >= deadline - time.monotonic():
+                            record["retry_skipped"] = (
+                                "delay exceeds remaining Judge deadline"
+                            )
+                            raise
+                        record["retry_delay_sec"] = retry_delay
+                except asyncio.CancelledError:
+                    record.update(
+                        error="request interrupted", error_category="cancelled"
+                    )
+                    raise
+                finally:
+                    record["elapsed_sec"] = time.monotonic() - started
+            if retry_delay:
+                await asyncio.sleep(retry_delay)
         raise AssertionError("request attempts exhausted")
     finally:
         await diagnostic(
@@ -543,6 +487,15 @@ async def _execute_judge(
 
     async def emit(name, value):
         retained = await run_blocking(_retained, value, settings)
+        if name != "evidence.json":
+            for attempt in retained["attempts"]:
+                response = attempt.get("response")
+                if isinstance(response, str) and len(response) > EXCERPT_CHARS:
+                    half = EXCERPT_CHARS // 2
+                    attempt.update(
+                        response=response[: half - 1] + "…" + response[-half:],
+                        response_truncated=True,
+                    )
         if on_diagnostic is None:
             diagnostics[name] = retained
         else:
@@ -553,6 +506,9 @@ async def _execute_judge(
     started = time.monotonic()
     completed = {}
     errors = {}
+    categories = {}
+    rubric_diagnostics = {}
+    group_category = "deadline"
     try:
         async with asyncio.timeout(settings.total_timeout):
             if prepared is None:
@@ -579,22 +535,26 @@ async def _execute_judge(
 
                 async def assess(index, rubric):
                     async def diagnostic(value):
-                        await emit(f"rubric-{index:04}.json", value)
+                        name = f"rubric-{index:04}.json"
+                        await emit(name, value)
+                        rubric_diagnostics[rubric.id] = name
 
-                    async with semaphore:
-                        try:
-                            completed[rubric.id] = await _assess(
-                                rubric,
-                                runtime,
-                                evidence,
-                                settings,
-                                diagnostic,
-                                client,
-                                rule_rewards,
-                                prepared["messages"][rubric.id] if prepared else None,
-                            )
-                        except _Incomplete as exc:
-                            errors[rubric.id] = str(exc)
+                    try:
+                        completed[rubric.id] = await _assess(
+                            rubric,
+                            runtime,
+                            evidence,
+                            settings,
+                            diagnostic,
+                            client,
+                            rule_rewards,
+                            semaphore,
+                            started + settings.total_timeout,
+                            prepared["messages"][rubric.id] if prepared else None,
+                        )
+                    except JudgeFailure as exc:
+                        errors[rubric.id] = _redact(str(exc), settings.api_key)
+                        categories[rubric.id] = exc.category
 
                 tasks = [
                     asyncio.create_task(assess(index, rubric))
@@ -609,6 +569,7 @@ async def _execute_judge(
                     await asyncio.gather(*tasks, return_exceptions=True)
 
     except (TimeoutError, EvidenceUnavailable) as exc:
+        group_category = "deadline" if isinstance(exc, TimeoutError) else "evidence"
         result["reason"] = (
             "Judge total deadline exceeded"
             if isinstance(exc, TimeoutError)
@@ -627,6 +588,10 @@ async def _execute_judge(
         item.id: errors.get(item.id, result["reason"])
         for item in config.rubrics
         if item.id not in completed
+    }
+    result["rubric_diagnostics"] = rubric_diagnostics
+    result["error_categories"] = {
+        key: categories.get(key, group_category) for key in result["errors"]
     }
     if on_diagnostic is None:
         result["diagnostics"] = diagnostics

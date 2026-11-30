@@ -9,6 +9,13 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import urlsplit
 
 
+def _boolean(env: Mapping[str, str], name: str) -> bool:
+    value = env.get(name, "false").lower()
+    if value not in {"true", "false", "1", "0"}:
+        raise ValueError(f"{name} must be true or false")
+    return value in {"true", "1"}
+
+
 class _InvalidSetting(ValueError):
     def __init__(self, name: str, requirement: str):
         self.name = name
@@ -34,10 +41,7 @@ class _JudgeConnection:
 
     @classmethod
     def from_mapping(cls, env: Mapping[str, str]) -> _JudgeConnection:
-        enabled = env.get("PEVAL_JUDGE_ENABLED", "false").lower()
-        if enabled not in {"true", "false", "1", "0"}:
-            raise ValueError("PEVAL_JUDGE_ENABLED must be true or false")
-        if enabled in {"false", "0"}:
+        if not _boolean(env, "PEVAL_JUDGE_ENABLED"):
             return cls()
         return cls(
             enabled=True,
@@ -54,12 +58,15 @@ class JudgeSettings(_JudgeConnection):
     total_timeout: float = 120
     max_evidence_bytes: int = 1024 * 1024
     max_image_bytes: int = 16 * 1024 * 1024
+    stream: bool = field(default=False, kw_only=True)
     system_prompt: str | None = field(default=None, kw_only=True)
     user_prompt_template: str | None = field(default=None, kw_only=True)
     reasoning_effort: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if type(self.stream) is not bool:
+            raise _InvalidSetting("stream", "must be boolean")
         for name in ("system_prompt", "user_prompt_template", "reasoning_effort"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
@@ -126,6 +133,7 @@ class JudgeSettings(_JudgeConnection):
         try:
             return cls(
                 **asdict(connection),
+                stream=_boolean(os.environ, "PEVAL_JUDGE_STREAM"),
                 reasoning_effort=os.environ.get("PEVAL_JUDGE_REASONING_EFFORT"),
                 concurrency=number("CONCURRENCY", 4, int),
                 request_timeout=number("REQUEST_TIMEOUT_SEC", 30, float),

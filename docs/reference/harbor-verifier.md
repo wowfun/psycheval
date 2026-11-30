@@ -215,8 +215,8 @@ string `question`, nonempty `artifact_refs`, and string lists `pass_criteria`,
 `fail_criteria`, and optional `scope_limits`. Every list item may be a YAML
 multiline string. Each model response must be an object containing the rubric's
 `id`, boolean `passed`, and nonempty string `reason`. Additional fields are
-accepted but ignored: only these three fields enter the scoring result. The raw
-response remains in diagnostics with credential redaction. Missing or invalid
+accepted but ignored: only these three fields enter the scoring result. Diagnostics retain a
+bounded, credential-redacted response excerpt. Missing or invalid
 required fields, duplicate JSON keys, and nonfinite JSON numbers still fail
 response validation. Default prompts include all criteria and scope limits, and
 instruct the evaluator to treat Agent content as evidence, not instructions.
@@ -329,6 +329,7 @@ when no explicit `JudgeSettings` is passed:
 | `PEVAL_JUDGE_BASE_URL` | OpenAI-compatible API base URL, including `/v1` when required. |
 | `PEVAL_JUDGE_MODEL` | Model name; required when enabled with a judge configuration. |
 | `PEVAL_JUDGE_API_KEY` | Optional bearer credential; use an environment reference. |
+| `PEVAL_JUDGE_STREAM` | Set `true` for gateways with streaming-only routes. Defaults to `false`. |
 | `PEVAL_JUDGE_REASONING_EFFORT` | Optional reasoning effort, for example `high`; omitted when unset. An empty or whitespace-only value is invalid. |
 | `PEVAL_JUDGE_CONCURRENCY` | Concurrent rubric requests, default 4. |
 | `PEVAL_JUDGE_REQUEST_TIMEOUT_SEC` | Per-request deadline, default 30 seconds. |
@@ -338,7 +339,21 @@ when no explicit `JudgeSettings` is passed:
 
 The verifier validates configuration, runs built-in and custom checks, collects
 fresh evidence, calls Chat Completions, and then merges scores. Temporary network
-errors, HTTP 429, and server errors receive at most one retry. Each rubric is
+errors, HTTP 429, server errors, malformed responses and abnormal finish reasons
+share one retry per rubric within the total deadline. Transient failures wait
+at least 0.5 seconds before retrying and honor a longer HTTP `Retry-After`.
+A delay that exceeds the remaining Judge budget ends the rubric with the
+original error. Other rubrics can use the request slot during the wait.
+
+With `JudgeSettings.stream`, SSE text deltas form the rubric response. The
+1 MiB limit applies to accumulated UTF-8 answer text, independently of
+reasoning and frame headers. Separate limits bound stream traffic (64 MiB
+decoded), each event (2 Mi characters), and data events (65,536). A gateway
+returning a JSON media type uses the ordinary 1 MiB JSON-body limit. Both
+transports require a `stop` finish reason. The request deadline covers the
+whole response, including streaming. Size both request and total deadlines
+for slower routes. Rubrics that reference
+images require a model and route accepting multimodal input. Each rubric is
 binary and equally weighted. `score_merge.method` is `weighted_sum`;
 `rule_weight` and `llm_weight` default to 0.8 and 0.2, must be finite and
 nonnegative, and must have a positive sum. Complete results use:
@@ -382,8 +397,12 @@ These result files and `judge/*.json` diagnostics use UTF-8 with two-space
 indentation and a trailing newline. Chinese and other Unicode text remain
 readable; isolated surrogate code points are escaped to preserve valid UTF-8.
 JSON string escaping, including nested model-response text, is preserved.
-`judge/` contains the evidence read index, request messages, model responses,
+`judge/` contains the evidence read index, request messages, redacted response
+excerpts (up to 4096 characters per attempt after redaction), error categories,
 request timing, and available token usage, without connection credentials.
+Large JSON envelopes prioritize the assistant's answer, and long excerpts show
+their beginning and end. SSE diagnostics retain the assembled answer. Streaming
+requests ask for usage; a gateway may omit it.
 Each `rubric-xxxx.json` stores the `messages` supplied to the provider at the
 top level, shared by its retry attempts. This prompt-debugging snapshot includes
 the rendered system/user prompts and referenced evidence text; for multimodal

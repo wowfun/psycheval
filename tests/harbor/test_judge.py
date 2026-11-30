@@ -460,7 +460,7 @@ def test_default_prompt_xml_blocks_preserve_text_and_artifact_boundaries(
 
 @pytest.mark.parametrize(
     "behavior,complete,attempts",
-    [({"result": {"passed": "yes"}}, False, 1), ({"retry": 503}, True, 2)],
+    [({"result": {"passed": "yes"}}, False, 2), ({"retry": 503}, True, 2)],
 )
 def test_custom_prompts_keep_response_validation_and_retry(
     tmp_path, behavior, complete, attempts
@@ -1252,15 +1252,16 @@ def test_complete_concurrent_judge_merges_and_retains_diagnostics(tmp_path):
         ({"status": 429}, 2),
         ({"status": 503}, 2),
         ({"status": 401}, 1),
-        ({"raw": "not JSON"}, 1),
-        ({"result": {"id": "unexpected"}}, 1),
-        ({"result": {"passed": "yes"}}, 1),
-        ({"finish_reason": "length"}, 1),
+        ({"raw": "not JSON"}, 2),
+        ({"raw": '{"choices":[],"usage":{"tokens":1e999}}'}, 2),
+        ({"result": {"id": "unexpected"}}, 2),
+        ({"result": {"passed": "yes"}}, 2),
+        ({"finish_reason": "length"}, 2),
         (
             {
                 "content": '{"id":"quality","passed":true,"passed":false,"reason":"duplicate"}'
             },
-            1,
+            2,
         ),
     ],
 )
@@ -1343,7 +1344,8 @@ def test_extra_fields_do_not_relax_required_field_validation(tmp_path, change):
                 JudgeSettings(True, server["url"], "fixture"),
             )
         )
-        assert server["counts"]["fidelity"] == 1
+        assert server["counts"]["fidelity"] == 2
+    assert result["error_categories"] == {"fidelity": "rubric_schema"}
     assert result["status"] == "incomplete" and result["checks"] == []
 
 
@@ -1388,6 +1390,115 @@ def test_judge_deadline_prevents_merge_even_if_blocking_work_finishes_last_rubri
     assert result["status"] == "incomplete"
     assert "deadline" in result["reason"]
     assert not decision["applied"] and "llm_score" not in rewards
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_retry_invalid_output_then_complete_on_both_transports(tmp_path, stream):
+    grader, context = api_task(tmp_path)
+    with judge_server() as server:
+        server["behavior"]["fidelity"] = [{"content": "wrong"}, {}]
+        result = asyncio.run(
+            run_verifier(
+                grader,
+                runtime=context,
+                judge_settings=JudgeSettings(
+                    True, server["url"], "fixture", stream=stream
+                ),
+            )
+        )
+        assert [request["stream"] for request in server["requests"]] == [stream, stream]
+    assert result["reward"] == 1
+    record = json.loads(
+        (Path(context.paths.verifier_logs) / "judge/rubric-0001.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    first, second = record["attempts"]
+    assert first["error_category"] == "json" and first["status_code"] == 200
+    assert second["usage"]["completion_tokens"] == 8
+    assert record["result"]["reason"] == "本地证据判定"
+    assert "fixture private reasoning" not in str(record)
+
+
+@pytest.mark.parametrize(
+    "behavior,category,requests",
+    [
+        ({"finish_reason": None}, "finish_reason", 2),
+        ({"raw": "data: {}\r\n\r\n"}, "sse", 2),
+        ({"raw": ": " + "a" * (2 * 1024 * 1024) + "\n\n"}, "response_size", 1),
+        ({"delay": 1}, "timeout", 2),
+    ],
+)
+def test_stream_errors_respect_bounds_and_retry_budget(
+    tmp_path, behavior, category, requests
+):
+    with judge_server() as server:
+        server["behavior"]["fidelity"] = behavior
+        result = asyncio.run(
+            run_verifier_judge(
+                parse_judge_config(YAML),
+                runtime(tmp_path),
+                JudgeSettings(
+                    True, server["url"], "fixture", stream=True, request_timeout=0.25
+                ),
+            )
+        )
+        assert len(server["requests"]) == requests
+    assert result["error_categories"] == {"fidelity": category}
+
+
+def test_stream_events_split_at_each_byte():
+    from psycheval.harbor.verifier._judge_transport import _events
+
+    async def check():
+        async def chunks():
+            for byte in ": comment\r\ndata: 中文\r\ndata: two\r\n\r\ndata: [DONE]\r\n\r\n".encode():
+                yield bytes([byte])
+
+        return [event async for event in _events(chunks())]
+
+    assert asyncio.run(check()) == ["中文\ntwo", "[DONE]"]
+
+
+def test_retry_wait_leaves_the_only_request_slot_available(tmp_path):
+    with judge_server() as server:
+        for name in ("fidelity", "quality"):
+            server["behavior"][name] = {"retry": 503}
+        result = asyncio.run(
+            run_verifier_judge(
+                config_with_two_rubrics(),
+                runtime(tmp_path),
+                JudgeSettings(True, server["url"], "fixture", concurrency=1),
+            )
+        )
+        prompts = [payload["messages"][-1]["content"] for payload in server["requests"]]
+    assert result["status"] == "complete" and len(prompts) == 4
+    assert prompts[0] != prompts[1]
+    assert sorted(prompts[:2]) == sorted(prompts[2:])
+
+
+@pytest.mark.parametrize(
+    "body,hint",
+    [
+        ("Route missed for model", True),
+        ("only supports streaming requests", True),
+        ("stream must be set to true", True),
+        ("Unknown deployment", False),
+    ],
+)
+def test_http_hint_depends_on_provider_response(tmp_path, body, hint):
+    with judge_server() as server:
+        server["behavior"]["fidelity"] = {"status": 404, "raw": body}
+        result = asyncio.run(
+            run_verifier_judge(
+                parse_judge_config(YAML),
+                runtime(tmp_path),
+                JudgeSettings(True, server["url"], "fixture"),
+            )
+        )
+        assert len(server["requests"]) == 1
+    assert ("PEVAL_JUDGE_STREAM" in result["errors"]["fidelity"]) is hint
+    assert ("Judge profile" in result["errors"]["fidelity"]) is hint
 
 
 def test_retry_and_total_budget(tmp_path):
@@ -1586,6 +1697,7 @@ Path(sys.argv[4]).write_text('{"checks":[{"id":"valid","passed":true}]}')
     "name,value",
     [
         ("ENABLED", "yes"),
+        ("STREAM", "maybe"),
         ("MODEL", ""),
         ("BASE_URL", "http://user:secret@localhost/v1"),
         ("CONCURRENCY", "0"),
@@ -1722,7 +1834,7 @@ def test_request_timeout_retries_once_and_can_complete(tmp_path):
                 encoding="utf-8"
             )
         )
-        assert diagnostics["attempts"][0]["error"] == "TimeoutError"
+        assert diagnostics["attempts"][0]["error"].startswith("TimeoutError while ")
         assert all(
             diagnostics["messages"] == request["messages"]
             for request in server["requests"]
