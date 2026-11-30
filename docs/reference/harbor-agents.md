@@ -15,6 +15,10 @@ stays private and stable within a Trial, separately from per-invocation evidence
 Only explicitly supplied configuration is copied; ambient user configuration is
 not discovered. The child receives effective Agent environment with generated
 isolation paths taking precedence and evaluation control variables removed.
+For a proxy bypass, set `agents[].env` in the Harbor Job, for example
+`env: {NO_PROXY: "gateway.corp.example,localhost,127.0.0.1"}`. Use the exact
+gateway hostname when the Agent's HTTP client requires it. The generic verifier
+Judge uses its own HTTP client with environment proxies disabled.
 
 `config_options` is an ordered mapping of exact advertised select or boolean IDs to values.
 It is applied and confirmed before prompting; dependent options follow their
