@@ -10,7 +10,7 @@ function renderVerificationSummary(meta) {
   const tests = evidence.tests || {};
   const entries = [
     [t("verification_run_status", "Run status"), statusLabel(meta?.status)],
-    [t("score", "Score"), meta?.score ?? evidence.score],
+    [t("score", "Score"), meta?.score ?? evidence.score ?? (tests.status === "incomplete" ? t("verification_unscored", "Unscored") : null)],
     [t("workbuddy_score_source", "Score source"), meta?.score_message || evidence.score_source],
   ];
   if (tests.passed !== undefined || tests.total !== undefined) entries.push([t("tests_passed_total", "Tests passed / total"), `${tests.passed ?? "—"} / ${tests.total ?? "—"}`]);

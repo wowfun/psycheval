@@ -11,6 +11,16 @@ const selected = await import("../../src/psycheval/assets/web/modules/analysis-s
 
 test.after(() => browser.cleanup());
 
+test("an incomplete trial displays its rule component and an unscored total", async () => {
+  const { renderVerificationSummary } = await import("../../src/psycheval/assets/web/modules/verification-formats.js");
+  const html = renderVerificationSummary({ score: null, verifier_evidence: {
+    tests: { status: "incomplete", passed: 2, total: 3 }, components: { test_pass_rate: 2 / 3, rule_component_score: 0.75 },
+  } });
+  assert.match(html, /Unscored/);
+  assert.match(html, /2 \/ 3/);
+  assert.match(html, /0\.75/);
+});
+
 test("diagnostic trajectory notice and cleanup paths remain visible and escaped", () => {
   assert.match(selected.renderIncompleteTrajectory({ extra: { diagnostic_only: true } }), /Incomplete trajectory/);
   assert.equal(selected.renderIncompleteTrajectory({}), "");

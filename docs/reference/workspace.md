@@ -719,7 +719,10 @@ trees defer branches until expanded, with collections loaded in batches and
 bounded work per expansion. Existing score summaries remain available alongside
 the JSON view, which is built only when selected. The verification browser opens
 `verifier/score.json` first when available, then falls back to reward files and
-the Trial result. This selection does not change the authoritative Trial score.
+the Trial result. An incomplete generic Judge assessment displays an unscored
+total alongside its retained rule score and test counts. The verification summary
+shows the weighted rule component whenever the score records it. This selection does
+not change the authoritative Trial score.
 Recorded weighted formulas include normalization when weights do not sum to one.
 Evidence links use retained manifest mappings, or the score's declared
 verifier-relative evidence URI when no usable mapping exists, including when the
