@@ -74,7 +74,7 @@ slots each carry 1, with snapshot validity, source and freshness at 0.5 each.
 X per-account fetch coverage and complete posts each carry 1, truthful status
 binding carries 0.25, and snapshot validity, window and freshness each carry 0.5.
 X and HN require a recorded
-`*exec*`, `*terminal*`, `*shell*`, `bash`, `Bash`, or `pwsh` call with the skill name in its
+`*exec*`, `*terminal*`, `*shell*`, or built-in `shell` group call with the skill name in its
 arguments. Shared `tests/test_outputs.py` checks report structure and freshness,
 ten fixed GitHub repository slots, eleven fixed watchlist accounts, or twelve
 fixed HN story slots. Repository/story slots bind one source item to one independent

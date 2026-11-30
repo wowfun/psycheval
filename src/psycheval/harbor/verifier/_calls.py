@@ -27,6 +27,20 @@ class _EvidenceIncomplete(ValueError):
     pass
 
 
+_SHELL_NAMES = (
+    "sh",
+    "bash",
+    "zsh",
+    "shell",
+    "terminal",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "run_command",
+    "exec_command",
+)
+
+
 MAX_MATCH_OPERATIONS = 1_000_000
 
 
@@ -394,7 +408,9 @@ def _required_branches(rule: dict[str, Any], rule_number: int) -> list[dict[str,
         raise ValueError(
             f"verifier required_calls[{rule_number - 1}].any must be a non-empty list"
         )
+    normalized = []
     allowed_fields = {
+        "tool_group",
         "tool_names",
         "argument_values",
         "argument_terms",
@@ -412,8 +428,11 @@ def _required_branches(rule: dict[str, Any], rule_number: int) -> list[dict[str,
             raise ValueError(
                 f"verifier branch contains unsupported fields: {', '.join(unknown)}"
             )
+        grouped = "tool_group" in branch
+        if grouped and branch["tool_group"] != "shell":
+            raise ValueError("unknown verifier tool_group; expected 'shell'")
         tool_names = string_list(
-            branch.get("tool_names"), field="tool_names", require_non_empty=True
+            branch.get("tool_names"), field="tool_names", require_non_empty=not grouped
         )
         _validate_tool_patterns(tool_names, field="tool_names")
         argument_values = branch.get("argument_values", {})
@@ -428,7 +447,11 @@ def _required_branches(rule: dict[str, Any], rule_number: int) -> list[dict[str,
             not isinstance(argument_url, str) or not argument_url
         ):
             raise ValueError("verifier 'argument_url' must be a non-empty string")
-    return branches
+        names = (
+            list(dict.fromkeys([*tool_names, *_SHELL_NAMES])) if grouped else tool_names
+        )
+        normalized.append({**branch, "tool_names": names})
+    return normalized
 
 
 def _validate_tool_patterns(patterns: list[str], *, field: str) -> None:

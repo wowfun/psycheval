@@ -54,6 +54,13 @@ use the same matcher. Argument values, URLs, observations and retained evidence
 keep their existing semantics and original text. Dataset patterns use lowercase
 names without separators or redundant spelling aliases.
 
+A `required_calls.any` branch can select the built-in `tool_group` named
+`shell`, optionally combined with `tool_names` as a union. It matches the
+normalized exact names `sh`, `bash`, `zsh`, `shell`, `terminal`, `pwsh`,
+`powershell`, `cmd`, `run_command`, and `exec_command`. An unknown group is a
+grader configuration error. The branch's argument and observation constraints
+apply to every selected name.
+
 Public Python seams are `build_scoring_plan(config)`, `evaluate(...)`, and
 `aggregate(checks, *, plan)` in `psycheval.harbor.verifier`; the module CLI is
 `python -m psycheval.harbor.verifier`. The [Harbor verifier contract](harbor-verifier.md#script-checks-and-weighted-scoring)

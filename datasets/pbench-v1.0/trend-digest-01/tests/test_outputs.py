@@ -23,14 +23,8 @@ from psycheval.harbor.verifier import ObservationIndex
 GITHUB_URL = "https://github.com/trending?since=weekly"
 HN_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
 _LITERAL = r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;&|<>]+))"""
-_READ_TOOLS = [
-    "*read*",
-    "*exec*",
-    "*terminal*",
-    "*shell*",
-    "bash",
-    "pwsh",
-]
+_EXEC_NAMES = ["*exec*", "*terminal*", "*shell*"]
+_READ_BRANCH = {"tool_names": ["*read*", *_EXEC_NAMES], "tool_group": "shell"}
 _EVIDENCE_BYTES = 1024 * 1024
 
 
@@ -187,7 +181,7 @@ def github_sources(index, rule, workdir, *, fetch_ids=None):
     }
     reads = {
         call.tool_call_id: observations
-        for call, observations in index.matching({"any": [{"tool_names": _READ_TOOLS}]})
+        for call, observations in index.matching({"any": [_READ_BRANCH]})
     }
     downloaded = {}
     for call in index.calls:
@@ -243,7 +237,7 @@ def github_supporting_sources(index, rule, workdir, repositories):
         )
     supporting_rule = {
         "any": [
-            {"tool_names": branch["tool_names"], "argument_terms": [prefix]}
+            {**branch, "argument_terms": [prefix]}
             for branch in rule["any"]
             for prefix in prefixes
         ]
@@ -277,22 +271,21 @@ def _argument_url(value, url):
 
 
 def hn_supporting_sources(index, workdir, stories):
-    tools = [
-        "*fetch*",
-        "*browse*",
-        "*web*",
-        "*crawl*",
-        "*http*",
-        "*exec*",
-        "*terminal*",
-        "*shell*",
-        "bash",
-        "pwsh",
-    ]
+    source_branch = {
+        "tool_names": [
+            "*fetch*",
+            "*browse*",
+            "*web*",
+            "*crawl*",
+            "*http*",
+            *_EXEC_NAMES,
+        ],
+        "tool_group": "shell",
+    }
     for story in stories:
         for kind, key in (("original", "url"), ("discussion", "discussion_url")):
             url = story[key]
-            rule = {"any": [{"tool_names": tools, "argument_terms": [url]}]}
+            rule = {"any": [{**source_branch, "argument_terms": [url]}]}
             fetch_ids = {
                 call.tool_call_id
                 for call in index.calls
@@ -323,7 +316,7 @@ def hn_supporting_sources(index, workdir, stories):
         if repository:
             for provenance, text in github_supporting_sources(
                 index,
-                {"any": [{"tool_names": tools}]},
+                {"any": [source_branch]},
                 workdir,
                 [f"https://github.com/{repository[1]}"],
             ):

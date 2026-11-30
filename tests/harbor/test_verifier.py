@@ -30,6 +30,36 @@ _WEB_FETCH_FIXTURE = _FIXTURES_ROOT / "web-fetch-01"
 _BROWSER_CONTROL_FIXTURE = _FIXTURES_ROOT / "browser-control-01"
 
 
+@pytest.mark.parametrize(
+    "name,matched",
+    [
+        ("Run-Command", True),
+        ("powershell", True),
+        ("WebFetch", True),
+        ("MyPowerShellViewer", False),
+    ],
+)
+def test_required_shell_group_matches_exact_aliases_and_optional_names(name, matched):
+    rule = {
+        "any": [
+            {
+                "tool_group": "shell",
+                "tool_names": ["webfetch"],
+                "argument_terms": ["needle"],
+            }
+        ]
+    }
+    trajectory = Trajectory(
+        schema_version="ATIF-v1.7",
+        trajectory_id="tool-group",
+        agent={"name": "test", "version": "1"},
+        steps=[_step_with_call(1, "call", name, {"cmd": "needle"}, "result")],
+    )
+    assert matching_observations(trajectory, rule) == (["result"] if matched else [])
+    with pytest.raises(ValueError, match="tool_group"):
+        build_scoring_plan({"required_calls": [{"any": [{"tool_group": "unknown"}]}]})
+
+
 def test_acp_zero_calls_with_incomplete_protocol_cannot_prove_no_forbidden_tools():
     from psycheval.harbor.verifier._calls import forbidden_tool_check
 

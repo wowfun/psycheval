@@ -11,10 +11,9 @@
             "*http*",
             "*exec*",
             "*terminal*",
-            "*shell*",
-            "bash",
-            "pwsh"
+            "*shell*"
           ],
+          "tool_group": "shell",
           "argument_terms": [
             "https://github.com/trending?since=weekly"
           ]

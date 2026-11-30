@@ -133,7 +133,8 @@ def test_trend_digest_task_contract_and_workbook(x_fetch: ModuleType) -> None:
         )
         branch = config["required_calls"][0]["any"][0]
         assert branch == {
-            "tool_names": ["*exec*", "*terminal*", "*shell*", "bash", "pwsh"],
+            "tool_group": "shell",
+            "tool_names": ["*exec*", "*terminal*", "*shell*"],
             "argument_terms": [skill_name],
         }
 
@@ -441,7 +442,20 @@ def test_final_answer_failure_preserves_other_rule_credit(platform, tmp_path, ve
 
 
 @pytest.mark.parametrize("platform", ["github", "x", "hacker-news"])
-@pytest.mark.parametrize("tool_name", ["bash", "Bash", "pwsh"])
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "bash",
+        "Bash",
+        "pwsh",
+        "powershell",
+        "exec_command",
+        "run_shell_command",
+        "local_shell",
+        "run_terminal_cmd",
+        "execute_bash",
+    ],
+)
 def test_shell_tool_aliases_preserve_source_gates_and_evidence(
     platform, tool_name, tmp_path, verifier
 ):

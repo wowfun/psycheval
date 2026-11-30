@@ -3,15 +3,14 @@
     {
       "any": [
         {
+          "tool_group": "shell",
+          "argument_terms": [
+            "x-daily"
+          ],
           "tool_names": [
             "*exec*",
             "*terminal*",
-            "*shell*",
-            "bash",
-            "pwsh"
-          ],
-          "argument_terms": [
-            "x-daily"
+            "*shell*"
           ]
         }
       ]
