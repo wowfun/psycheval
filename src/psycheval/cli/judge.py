@@ -194,10 +194,19 @@ def render(action, value):
         ]
         if value.get("missing"):
             lines.append("Missing: " + ", ".join(value["missing"]))
+        failures = [
+            item for item in value["baseline"] if item["status"] == "judge_error"
+        ]
+        if failures:
+            lines.append(
+                f"{len(failures)} Judge error(s). See verifier/score.json and verifier/judge/."
+            )
         for item in value["baseline"]:
             lines.append(
                 f"{item['id']}: {item['status']} · {item['rubric']['question']}"
             )
+            if item["status"] == "judge_error":
+                lines.append(f"  {item['reason']}")
         return "\n".join(lines) + "\n"
     if action == "prompt":
         lines = []

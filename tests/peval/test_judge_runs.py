@@ -14,6 +14,7 @@ import yaml
 from psycheval.cli import main
 from psycheval.config import load_config
 from psycheval.harbor.verifier import (
+    IncompleteEvaluationError,
     JudgeSettings,
     parse_judge_config,
     prepare_judge,
@@ -461,6 +462,23 @@ def test_http_prompt_read_and_execution_permissions(experiment, password):
         thread.join(5)
         server.server_close()
         runtime.close()
+
+
+def test_cli_inspect_shows_retained_judge_error(experiment, capsys):
+    service, provider, trial, grader, context = experiment
+    provider["behavior"]["fidelity"] = {"status": 404, "raw": "Route missed for model"}
+    with pytest.raises(IncompleteEvaluationError):
+        asyncio.run(
+            run_verifier(
+                grader,
+                runtime=context,
+                judge_settings=JudgeSettings(True, provider["url"], "fixture"),
+            )
+        )
+    assert main(["judge", "inspect", "-r", str(service.root), "-p", str(trial)]) == 0
+    summary = capsys.readouterr().out
+    assert "1 Judge error" in summary and "fidelity: judge_error" in summary
+    assert "PEVAL_JUDGE_STREAM" in summary and "verifier/score.json" in summary
 
 
 def test_cli_text_exit_codes_and_removed_commands(experiment, capsys, monkeypatch):

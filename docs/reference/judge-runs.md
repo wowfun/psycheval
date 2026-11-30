@@ -96,7 +96,8 @@ exports it. Exports require a new output file and never replace existing inputs.
 incomplete or cancelled execution and 2 for invalid input. Runs execute directly;
 Ctrl+C cancels. Default output goes to stdout without creating files.
 Options unrelated to the selected subcommand are rejected. `inspect` text output
-summarizes the source and rubrics; `--json` returns the complete inspection.
+summarizes the source and rubrics, including retained Judge error counts, reasons
+and diagnostic locations. `--json` returns the complete inspection.
 
 Multi-step Trials appear as individual step rows in the workspace catalog;
 select the desired row to inspect or try that step's rubrics.
