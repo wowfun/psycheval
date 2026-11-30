@@ -136,6 +136,15 @@ for line in sys.stdin:
         elif params["configId"] == "model" and mode != "unconfirmed":
             current = params["value"]
         send({"id": identity, "result": {"configOptions": options()}})
+    elif method == "session/prompt" and mode == "proxy":
+        assert os.environ.get("NO_PROXY") == "gateway.fixture.invalid,localhost"
+        update(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Proxy override received."},
+            }
+        )
+        send({"id": identity, "result": {"stopReason": "end_turn"}})
     elif method == "session/prompt":
         fixture_usage = (
             mode == "codebuddy" and os.environ.get("PEVAL_FIXTURE_USAGE") == "1"

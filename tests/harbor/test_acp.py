@@ -35,6 +35,58 @@ PEER = Path(__file__).resolve().parents[1] / "fixtures/acp_peer.py"
 linux = pytest.mark.skipif(sys.platform != "linux", reason="Linux ACP ownership")
 
 
+@pytest.mark.skipif(sys.platform not in {"linux", "win32"}, reason="native ACP host")
+def test_job_proxy_override_reaches_acp_peer(tmp_path, monkeypatch):
+    from harbor.job import Job
+    from harbor.models.job.config import JobConfig
+
+    monkeypatch.setenv("NO_PROXY", "ambient.fixture.invalid")
+    task = tmp_path / "task"
+    (task / "environment").mkdir(parents=True)
+    (task / "environment/Dockerfile").write_text("FROM scratch\n")
+    (task / "task.toml").write_text(
+        'schema_version="1.4"\n[task]\nname="fixture/proxy"\n[environment]\nworkdir="/app"\n'
+    )
+    (task / "instruction.md").write_text("Report the fixture result.")
+    config = JobConfig.model_validate(
+        {
+            "job_name": "proxy",
+            "jobs_dir": str(tmp_path / "jobs"),
+            "quiet": True,
+            "tasks": [{"path": str(task)}],
+            "agents": [
+                {
+                    "import_path": "psycheval.harbor.agents.acp.agent:HostACPAgent",
+                    "env": {"NO_PROXY": "gateway.fixture.invalid,localhost"},
+                    "kwargs": {"argv": [sys.executable, str(PEER), "proxy"]},
+                }
+            ],
+            "environment": {
+                "import_path": "psycheval.harbor.environment:HostEnvironment",
+                "kwargs": {
+                    "host_access": {"filesystem": True, "process": True},
+                    "workdir_root": str(tmp_path / "workspaces"),
+                    "workspace_baseline": "none",
+                },
+            },
+            "verifier": {"disable": True},
+        }
+    )
+
+    async def scenario():
+        job = await Job.create(config)
+        result = await job.run()
+        assert len(result.trial_results) == 1
+        trial = result.trial_results[0]
+        assert trial.exception_info is None
+        trajectory = (
+            tmp_path / "jobs" / "proxy" / trial.trial_name / "agent/trajectory.json"
+        )
+        assert "Proxy override received." in trajectory.read_text(encoding="utf-8")
+
+    asyncio.run(scenario())
+
+
 @linux
 def test_real_psutil_process_identity_survives_linux_boot_time_adjustment(monkeypatch):
     import psutil
