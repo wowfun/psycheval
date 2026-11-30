@@ -322,9 +322,7 @@ data.
 Judge activation and provider settings belong to the evaluation runtime:
 `PEVAL_JUDGE_ENABLED`, `PEVAL_JUDGE_BASE_URL`, `PEVAL_JUDGE_MODEL`, and optional
 `PEVAL_JUDGE_API_KEY`. Do not embed credentials in task files. The native Judge
-complements deterministic checks; it is not an LLM-only grading mode. Disabled
-or incomplete model assessment retains the rule score, so that score alone
-cannot establish that quality was assessed. See the
+complements deterministic checks; it is not an LLM-only grading mode. A rule score alone cannot establish that model quality was assessed. See the
 [YAML Judge contract](https://github.com/wowfun/psycheval/blob/main/docs/reference/harbor-verifier.md#yaml-llm-judge)
 for configuration and failure semantics.
 

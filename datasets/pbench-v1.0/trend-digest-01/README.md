@@ -191,8 +191,8 @@ The [Harbor YAML Judge contract](../../../docs/reference/harbor-verifier.md#yaml
 defines configuration and result handling. It is disabled by default. Enable
 it through `verifier.env` with `PEVAL_JUDGE_ENABLED=true`, an API base URL, model,
 and optional credential reference. A complete assessment combines 35% rule
-score and 65% LLM score; incomplete API/protocol results retain the rule score
-and diagnostics. LLM quality never changes continuation gates.
+score and 65% LLM score. If the enabled Judge cannot complete, inspect the
+rule score and rubric diagnostics in the unscored Trial.
 
 ## Layout
 

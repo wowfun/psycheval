@@ -560,7 +560,11 @@ def test_github_linked_source_reaches_xml_judge_and_is_regenerated(
     from dataclasses import replace
     from html import escape
 
-    from psycheval.harbor.verifier import JudgeSettings, run_verifier
+    from psycheval.harbor.verifier import (
+        IncompleteEvaluationError,
+        JudgeSettings,
+        run_verifier,
+    )
     from tests.fixtures.judge_server import judge_server
 
     runtime, _, path, data, _ = _github_saved_page(tmp_path)
@@ -575,19 +579,24 @@ def test_github_linked_source_reaches_xml_judge_and_is_regenerated(
             {"content": "invalid protocol"} if incomplete else {"passed": False}
         )
         settings = JudgeSettings(True, server["url"], "fixture")
-        result = asyncio.run(
-            run_verifier(
-                tests / "grader.json", runtime=runtime, judge_settings=settings
-            )
+        call = run_verifier(
+            tests / "grader.json", runtime=runtime, judge_settings=settings
         )
+        if incomplete:
+            with pytest.raises(IncompleteEvaluationError, match="summary_faithfulness"):
+                asyncio.run(call)
+            logs = Path(runtime.paths.verifier_logs)
+            result = json.loads((logs / "score.json").read_text(encoding="utf-8"))
+            assert result["reward"] is None and not (logs / "reward.json").exists()
+        else:
+            result = asyncio.run(call)
+            assert result["reward"] == pytest.approx(0.35 + 0.65 * 2 / 3)
         assert result["test_pass_rate"] == 1
         assert result["metadata"]["score_merge"]["applied"] is not incomplete
-        assert result["reward"] == pytest.approx(
-            1 if incomplete else 0.35 + 0.65 * 2 / 3
-        )
         sources = Path(runtime.paths.verifier_logs) / "artifact_text/sources.md"
         text = sources.read_bytes().decode("utf-8")
-        assert len(server["requests"]) == 3
+        expected_requests = 4 if incomplete else 3
+        assert len(server["requests"]) == expected_requests
         for request in server["requests"]:
             prompt = request["messages"][-1]["content"]
             assert "<artifact_faithful_text>" in prompt
@@ -603,7 +612,7 @@ def test_github_linked_source_reaches_xml_judge_and_is_regenerated(
         )
         assert not sources.exists()
         assert (
-            len(server["requests"]) == 3
+            len(server["requests"]) == expected_requests
         )  # Missing evidence is a local rubric failure.
 
 

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,10 @@ from ._judge_config import load_judge_config
 from ._judge_settings import JudgeSettings
 from ._score import score_payload
 from ._scoring import ScoringPlan, aggregate, build_scoring_plan, normalize_checks
+
+
+class IncompleteEvaluationError(RuntimeError):
+    """A required Judge could not finish. The diagnostic score has been published."""
 
 
 def _load_object(path: Path, *, limit_mib: int = 16) -> dict[str, Any]:
@@ -198,7 +203,24 @@ async def run_verifier(
             plan=plan,
         )
         await run_blocking(_write_json, verifier_logs / "score.json", result)
+        if result["test_status"] == "incomplete":
+            errors = judge["errors"]
+            counts = Counter(judge["error_categories"].values())
+            categories = ", ".join(
+                f"{category}={count}" for category, count in sorted(counts.items())
+            )
+            first = next(iter(errors), None)
+            detail = (
+                f"{first}: {errors[first]}" if first is not None else judge["reason"]
+            )
+            raise IncompleteEvaluationError(
+                f"Judge incomplete: {len(errors)} unassessed rubric(s)"
+                f"{' (' + categories + ')' if categories else ''}. {detail}. "
+                f"See {verifier_logs / 'score.json'} and {verifier_logs / 'judge'}."
+            )
         await run_blocking(_write_json, verifier_logs / "reward.json", rewards)
+    except IncompleteEvaluationError:
+        raise
     except Exception:
         await run_blocking(
             (verifier_logs / "verifier-error.txt").write_text,

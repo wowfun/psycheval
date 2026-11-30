@@ -1059,7 +1059,16 @@ def _effective_evaluation(
     verifier_evidence: HarborVerifierEvidence | None,
 ) -> dict[str, Any]:
     evaluation = _evaluation(result)
-    if verifier_evidence is None or not verifier_evidence.primary_score:
+    if verifier_evidence is None:
+        return evaluation
+    if not verifier_evidence.primary_score:
+        if (
+            verifier_evidence.tests.get("status") == "incomplete"
+            and evaluation["score"] is None
+        ):
+            evaluation["score_message"] = (
+                "Evaluation incomplete. See verifier/score.json."
+            )
         return evaluation
     evaluation["harbor_score"] = evaluation.get("score")
     evaluation["harbor_score_message"] = evaluation.get("score_message")

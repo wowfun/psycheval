@@ -23,7 +23,9 @@ def _verdict(
         "status": status,
         "judge_name": "llm_judge" if llm else "rule",
         "judge_type": "llm_judge" if llm else "rule_script",
-        "score": None if status == "abstain" else float(status == "pass"),
+        "score": None
+        if status in {"abstain", "judge_error"}
+        else float(status == "pass"),
         "evidence_ids": evidence_ids or [],
         "reason": reason,
         "confidence": None,
@@ -45,7 +47,7 @@ def _group(
         "judge_type": "llm_judge" if llm else "rule_script",
         "judge_family": "llm" if llm else "rule",
         "status": status,
-        "ok": True,  # Rule failures and optional Judge abstentions are not fatal.
+        "ok": status != "judge_error",
         "verdicts": verdicts,
         "scores": scores,
         "evidence_ids": list(
@@ -95,41 +97,48 @@ def score_payload(
         "method": "weighted_sum" if judge_config else "none",
         **merge,
         "rule_score": rewards["rule_score"],
-        "overall": rewards["reward"],
+        "overall": rewards.get("reward"),
     }
     records = []
     if judge_config is not None:
         config = judge_config.to_dict()
         complete = judge["status"] == "complete"
+        unassessed = "judge_error" if judge["status"] == "incomplete" else "abstain"
         outcomes = {check["id"]: check for check in judge["checks"]}
         errors = judge.get("errors", {})
         llm_verdicts = []
         for rubric in config["llm_judge"]["rubrics"]:
-            outcome = outcomes.get(rubric["id"])
+            rubric_id = rubric["id"]
+            outcome = outcomes.get(rubric_id)
+            metadata = {"rubric": rubric}
+            diagnostic = judge.get("rubric_diagnostics", {}).get(rubric_id)
+            if diagnostic:
+                metadata["diagnostic_path"] = f"judge/{diagnostic}"
+            if outcome:
+                status = "pass" if outcome["passed"] else "fail"
+                reason = outcome["reason"]
+                if "missing" in outcome:
+                    metadata["missing"] = outcome["missing"]
+            else:
+                status = unassessed
+                reason = errors.get(rubric_id, judge["reason"])
+                if rubric_id in errors:
+                    metadata["error_category"] = judge["error_categories"][rubric_id]
             llm_verdicts.append(
                 _verdict(
-                    "llm:" + rubric["id"],
-                    ("pass" if outcome["passed"] else "fail") if outcome else "abstain",
-                    outcome["reason"]
-                    if outcome
-                    else errors.get(rubric["id"], judge["reason"]),
+                    "llm:" + rubric_id,
+                    status,
+                    reason,
                     llm=True,
                     evidence_ids=rubric["artifact_refs"],
-                    metadata={
-                        "rubric": rubric,
-                        **(
-                            {"missing": outcome["missing"]}
-                            if outcome and "missing" in outcome
-                            else {}
-                        ),
-                    },
+                    metadata=metadata,
                 )
             )
         judges.append(
             _group(
                 llm_verdicts,
                 llm=True,
-                status="pass" if complete else "abstain",
+                status="pass" if complete else unassessed,
                 scores={
                     "llm_judge": rewards["llm_score"],
                     "rubric_binary_mean": rewards["llm_score"],
@@ -182,11 +191,13 @@ def score_payload(
                 check["id"] for check in required if check["missing"]
             ],
         }
-    reward = rewards["reward"]
+    reward = rewards.get("reward")
     return {
         "reward": reward,
         "overall": reward,
-        "test_status": "full_pass"
+        "test_status": "incomplete"
+        if reward is None
+        else "full_pass"
         if reward == 1
         else "partial_pass"
         if reward > 0

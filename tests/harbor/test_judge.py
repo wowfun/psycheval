@@ -19,6 +19,7 @@ from psycheval.harbor.runtime_config import (
     write_effective_runtime_config,
 )
 from psycheval.harbor.verifier import (
+    IncompleteEvaluationError,
     JudgeSettings,
     prepare_judge,
     run_judge,
@@ -468,19 +469,27 @@ def test_custom_prompts_keep_response_validation_and_retry(
     grader, context = api_task(tmp_path)
     with judge_server(decode_context=prompt_context) as server:
         server["behavior"]["fidelity"] = behavior
-        result = asyncio.run(
-            run_verifier(
-                grader,
-                runtime=context,
-                judge_settings=JudgeSettings(
-                    True,
-                    server["url"],
-                    "fixture",
-                    system_prompt="Return only a JSON object with id, passed and reason.",
-                    user_prompt_template="评审\n<context>{context}</context>\n结束",
-                ),
-            )
+        call = run_verifier(
+            grader,
+            runtime=context,
+            judge_settings=JudgeSettings(
+                True,
+                server["url"],
+                "fixture",
+                system_prompt="Return only a JSON object with id, passed and reason.",
+                user_prompt_template="评审\n<context>{context}</context>\n结束",
+            ),
         )
+        if complete:
+            result = asyncio.run(call)
+        else:
+            with pytest.raises(IncompleteEvaluationError):
+                asyncio.run(call)
+            result = json.loads(
+                (Path(context.paths.verifier_logs) / "score.json").read_text(
+                    encoding="utf-8"
+                )
+            )
         assert server["counts"]["fidelity"] == attempts
         assert all(
             request["messages"] == server["requests"][0]["messages"]
@@ -717,19 +726,23 @@ def test_provider_rejecting_reasoning_effort_preserves_rule_score(tmp_path):
     grader, context = api_task(tmp_path)
     with judge_server() as server:
         server["behavior"]["fidelity"] = {"status": 400}
-        result = asyncio.run(
-            run_verifier(
-                grader,
-                runtime=context,
-                judge_settings=JudgeSettings(
-                    True, server["url"], "fixture", reasoning_effort="high"
-                ),
+        with pytest.raises(IncompleteEvaluationError, match="fidelity"):
+            asyncio.run(
+                run_verifier(
+                    grader,
+                    runtime=context,
+                    judge_settings=JudgeSettings(
+                        True, server["url"], "fixture", reasoning_effort="high"
+                    ),
+                )
             )
-        )
         assert len(server["requests"]) == 1
         assert server["requests"][0]["reasoning_effort"] == "high"
+    result = json.loads(
+        (Path(context.paths.verifier_logs) / "score.json").read_text(encoding="utf-8")
+    )
     assert not result["metadata"]["score_merge"]["applied"]
-    assert result["reward"] == result["test_pass_rate"] == 1
+    assert result["reward"] is None and result["test_pass_rate"] == 1
     assert "llm_judge_component_score" not in result
 
 
@@ -946,10 +959,21 @@ def test_public_verifier_keeps_continuation_separate_from_judge(
         if judge_status == "incomplete":
             server["behavior"] = {"fidelity": {"content": "invalid response"}}
         settings = JudgeSettings(judge_status != "disabled", server["url"], "fixture")
-        result = asyncio.run(
-            run_verifier(grader, runtime=context, judge_settings=settings)
+        call = run_verifier(grader, runtime=context, judge_settings=settings)
+        if judge_status == "incomplete":
+            with pytest.raises(IncompleteEvaluationError):
+                asyncio.run(call)
+            result = json.loads(
+                (Path(context.paths.verifier_logs) / "score.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        else:
+            result = asyncio.run(call)
+        assert (
+            len(server["requests"])
+            == {"disabled": 0, "incomplete": 2, "complete": 1}[judge_status]
         )
-        assert len(server["requests"]) == (0 if judge_status == "disabled" else 1)
         for request in server["requests"]:
             prompt = request["messages"][0]["content"]
             assert json.loads(
@@ -958,10 +982,14 @@ def test_public_verifier_keeps_continuation_separate_from_judge(
                 )[0]
             ) == {"reward": 1}
     logs = Path(context.paths.verifier_logs)
-    rewards = json.loads((logs / "reward.json").read_text(encoding="utf-8"))
-    assert rewards["reward"] == rewards["rule_score"] == 1
-    assert rewards["continuation"] == float(delivery is True)
-    assert ("llm_score" in rewards) is (judge_status == "complete")
+    if judge_status == "incomplete":
+        assert not (logs / "reward.json").exists()
+        assert result["reward"] is None
+    else:
+        rewards = json.loads((logs / "reward.json").read_text(encoding="utf-8"))
+        assert rewards["reward"] == rewards["rule_score"] == 1
+        assert rewards["continuation"] == float(delivery is True)
+        assert ("llm_score" in rewards) is (judge_status == "complete")
     assert result == json.loads((logs / "score.json").read_text(encoding="utf-8"))
     assert result["tests_total"] == 2
     assert result["metadata"]["continuation"] == {
@@ -1277,7 +1305,7 @@ def test_one_incomplete_rubric_disables_whole_merge(tmp_path, behavior, attempts
         rewards, merge = merge_scores({"reward": 0.75}, config, result)
         assert result["status"] == "incomplete"
         assert len(result["checks"]) == 1
-        assert rewards == {"reward": 0.75, "rule_score": 0.75} and not merge["applied"]
+        assert rewards == {"rule_score": 0.75} and not merge["applied"]
         assert server["counts"]["quality"] == attempts
 
 
@@ -1477,6 +1505,93 @@ def test_retry_wait_leaves_the_only_request_slot_available(tmp_path):
     assert sorted(prompts[:2]) == sorted(prompts[2:])
 
 
+def test_cli_prints_traceback_when_the_verifier_log_directory_cannot_be_created(
+    tmp_path, monkeypatch, capsys
+):
+    grader, context = api_task(tmp_path)
+    context = replace(context, paths=replace(context.paths, verifier_logs=str(grader)))
+    monkeypatch.setenv(
+        "PEVAL_CONFIG",
+        str(write_effective_runtime_config(tmp_path / "runtime.json", context)),
+    )
+    assert main([str(grader)]) == 1
+    error = capsys.readouterr().err
+    assert "Traceback" in error and "FileExistsError" in error
+    assert "verifier-error.txt" not in error
+
+
+def test_cli_incomplete_keeps_components_and_removes_previous_reward(
+    tmp_path, monkeypatch, capsys
+):
+    grader, context = api_task(tmp_path)
+    config = config_with_two_rubrics().to_dict()
+    path = grader.parent / "judge.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    logs = Path(context.paths.verifier_logs)
+    monkeypatch.setenv(
+        "PEVAL_CONFIG",
+        str(write_effective_runtime_config(tmp_path / "runtime.json", context)),
+    )
+    key = "private-credential-fixture"
+    with judge_server() as server:
+        for name, value in {
+            "ENABLED": "true",
+            "MODEL": "fixture",
+            "BASE_URL": server["url"],
+            "API_KEY": key,
+            "STREAM": "true",
+        }.items():
+            monkeypatch.setenv("PEVAL_JUDGE_" + name, value)
+        assert main([str(grader)]) == 0 and (logs / "reward.json").exists()
+        (logs / "reward.txt").write_text("1")
+        server["behavior"]["quality"] = {
+            "status": 404,
+            "raw": "Route missed for model " + key + " " * 5000,
+        }
+        assert main([str(grader)]) == 1
+        assert all(request["stream"] for request in server["requests"])
+        assert (
+            not (logs / "reward.txt").exists() and not (logs / "reward.json").exists()
+        )
+        summary = capsys.readouterr().err
+        assert (
+            "1 unassessed" in summary
+            and "quality" in summary
+            and "score.json" in summary
+        )
+        score = json.loads((logs / "score.json").read_text(encoding="utf-8"))
+        assert (
+            score["test_status"] == "incomplete"
+            and score["reward"] is score["overall"] is None
+        )
+        assert score["metadata"]["score_merge"]["rule_score"] == 1
+        assert score["diagnostics"]["status_counts"]["judge_error"] == 1
+        group = score["judges"][1]
+        passed, error = group["verdicts"]
+        assert (
+            passed["score"] == 1
+            and error["status"] == "judge_error"
+            and error["score"] is None
+        )
+        assert group["ok"] is False and error["metadata"]["error_category"] == "http"
+        retained = (logs / error["metadata"]["diagnostic_path"]).read_text(
+            encoding="utf-8"
+        )
+        assert key not in retained
+        attempt = json.loads(retained)["attempts"][0]
+        assert attempt["response_truncated"] and len(attempt["response"]) == 4096
+        server["behavior"]["fidelity"] = {"status": 404}
+        assert main([str(grader)]) == 1
+        outage = capsys.readouterr().err
+        assert "2 unassessed rubric(s) (http=2)" in outage
+        assert outage.count("model HTTP status 404") == 1 and "fidelity" in outage
+        assert "Traceback" not in outage and not (logs / "verifier-error.txt").exists()
+        config["score_merge"].update(rule_weight=1, llm_weight=0)
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        assert main([str(grader)]) == 0
+        assert json.loads((logs / "reward.json").read_text())["reward"] == 1
+
+
 @pytest.mark.parametrize(
     "body,hint",
     [
@@ -1597,17 +1712,16 @@ Path(sys.argv[4]).write_text('{"checks":[{"id":"valid","passed":true}]}')
     assert not (logs / "checks.json").exists()
     # Static YAML errors abort before any task script and remove last invocation's reward.
     (tests / "judge.yaml").write_text(YAML + "version: 1\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="duplicate"):
-        main([str(tests / "grader.json")])
+    assert main([str(tests / "grader.json")]) == 1
+    assert "duplicate" in (logs / "verifier-error.txt").read_text(encoding="utf-8")
     assert not (logs / "reward.json").exists()
     assert (logs / "verifier-error.txt").exists()
 
 
-@pytest.mark.parametrize("mode", ["cancel", "timeout"])
-def test_native_judge_cancellation_terminates_verifier_and_keeps_diagnostics(
-    tmp_path, mode
-):
+@pytest.mark.parametrize("mode", ["cancel", "timeout", "provider_error"])
+def test_native_unscored_judge_releases_verifier_and_keeps_diagnostics(tmp_path, mode):
     from harbor.models.task.task import Task
+    from harbor.verifier.verifier import RewardFileNotFoundError
 
     from psycheval.harbor.verifier.host import HostVerifier
     from tests.harbor.environment_support import assert_process_exited, make_environment
@@ -1644,7 +1758,9 @@ Path(sys.argv[4]).write_text('{"checks":[{"id":"valid","passed":true}]}')
     )
 
     with judge_server() as server:
-        server["behavior"]["fidelity"] = {"delay": 2}
+        server["behavior"]["fidelity"] = (
+            {"status": 406} if mode == "provider_error" else {"delay": 2}
+        )
 
         async def run():
             await host.start(False)
@@ -1675,9 +1791,19 @@ Path(sys.argv[4]).write_text('{"checks":[{"id":"valid","passed":true}]}')
                     operation.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await operation
-                else:
+                elif mode == "timeout":
                     with pytest.raises(TimeoutError):
                         await asyncio.wait_for(operation, timeout=0.01)
+                else:
+                    with pytest.raises(RewardFileNotFoundError):
+                        await operation
+                    score = json.loads(
+                        (logs / "score.json").read_text(encoding="utf-8")
+                    )
+                    assert (
+                        score["test_status"] == "incomplete" and score["reward"] is None
+                    )
+                    assert score["diagnostics"]["status_counts"]["judge_error"] == 1
                 assert_process_exited(
                     **json.loads((logs / "process.json").read_text(encoding="utf-8"))
                 )
@@ -1748,7 +1874,7 @@ def test_evidence_read_does_not_require_windows_stat_constants(tmp_path, monkeyp
     assert result["status"] == "complete"
 
 
-def test_cli_bounds_yaml_read_before_parsing(tmp_path, monkeypatch):
+def test_cli_bounds_yaml_read_before_parsing(tmp_path, monkeypatch, capsys):
     context = runtime(tmp_path)
     tests = Path(context.paths.tests)
     (tests / "grader.json").write_text('{"final_terms":["done"]}')
@@ -1765,8 +1891,8 @@ def test_cli_bounds_yaml_read_before_parsing(tmp_path, monkeypatch):
         return original(path)
 
     monkeypatch.setattr(Path, "read_bytes", disallow_unbounded_read)
-    with pytest.raises(ValueError, match="1 MiB"):
-        main([str(tests / "grader.json")])
+    assert main([str(tests / "grader.json")]) == 1
+    assert "1 MiB" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("field", ["artifacts", "rubrics"])

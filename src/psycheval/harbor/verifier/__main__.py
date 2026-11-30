@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import traceback
 from pathlib import Path
 
 from ..runtime_config import (
@@ -10,7 +11,7 @@ from ..runtime_config import (
     RuntimePaths,
     optional_effective_runtime_config,
 )
-from ._runner import run_verifier
+from ._runner import IncompleteEvaluationError, run_verifier
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,7 +31,14 @@ def main(argv: list[str] | None = None) -> int:
             ),
             python=sys.executable,
         )
-    asyncio.run(run_verifier(config_path, runtime=runtime))
+    try:
+        asyncio.run(run_verifier(config_path, runtime=runtime))
+    except IncompleteEvaluationError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except Exception:
+        traceback.print_exc()
+        return 1
     return 0
 
 

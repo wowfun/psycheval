@@ -147,7 +147,7 @@ def read_harbor_verifier_evidence(
         score_status = "malformed"
         warnings.append(f"verifier score ignored: {exc}")
 
-    score, score_source = _canonical_score(score_payload)
+    score, score_source = _canonical_score(score_payload, dataset_format)
     if dataset_format == "workbuddy.v1":
         if score_status != "present":
             score, score_source = 0.0, score_status
@@ -213,7 +213,11 @@ def read_harbor_verifier_evidence(
         warnings.append(f"LLM judge summary ignored: {exc}")
 
     tests = _project_tests(score_payload)
+    grading = _grading_provenance(score_payload, judge_payload, dataset_format)
     components = _project_components(score_payload)
+    rule_score = _unit_number(grading["score_merge"].get("rule_score"))
+    if rule_score is not None:
+        components.setdefault("rule_component_score", rule_score)
     digest.update(score_status.encode("ascii") + b"\0")
     for warning in warnings:
         digest.update(warning.encode("utf-8") + b"\0")
@@ -230,7 +234,7 @@ def read_harbor_verifier_evidence(
         artifacts=tuple(artifact_rows),
         warnings=tuple(warnings),
         revision=digest.hexdigest(),
-        grading=_grading_provenance(score_payload, judge_payload, dataset_format),
+        grading=grading,
     )
 
 
@@ -358,8 +362,12 @@ def _resolve_artifact_path(
     return spec, path
 
 
-def _canonical_score(payload: dict[str, Any] | None) -> tuple[float | None, str | None]:
+def _canonical_score(
+    payload: dict[str, Any] | None, dataset_format: DatasetFormat
+) -> tuple[float | None, str | None]:
     if not isinstance(payload, dict):
+        return None, None
+    if dataset_format != "workbuddy.v1" and payload.get("test_status") == "incomplete":
         return None, None
     if payload.get("test_status") == "build_error":
         return 0.0, "build_error"

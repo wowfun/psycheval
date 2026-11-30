@@ -330,7 +330,7 @@ def test_invalid_manifest_disables_judge_without_model_calls(tmp_path, payload):
     rewards, decision = merge_scores({"reward": 0.75}, config, result)
     assert result["status"] == "incomplete" and "manifest" in result["reason"]
     assert not requests and not decision["applied"] and "llm_score" not in rewards
-    assert rewards["reward"] == 0.75
+    assert "reward" not in rewards and rewards["rule_score"] == 0.75
 
 
 def test_unreadable_manifest_disables_judge(tmp_path, monkeypatch):

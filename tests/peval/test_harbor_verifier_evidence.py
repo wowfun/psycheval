@@ -19,6 +19,35 @@ def _write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def test_incomplete_evaluation_keeps_rule_pass_rate_without_selecting_a_score(tmp_path):
+    _write_json(
+        tmp_path / "verifier/score.json",
+        {
+            "test_status": "incomplete",
+            "metadata": {"score_merge": {"rule_score": 0.75}},
+            "reward": None,
+            "overall": None,
+            "test_pass_rate": 1.0,
+            "tests_passed": 2,
+            "tests_total": 2,
+        },
+    )
+    evidence = read_harbor_verifier_evidence(
+        tmp_path, containment_root=tmp_path, dataset_format="harbor", harbor_reward=None
+    )
+    assert evidence.score is evidence.score_source is None
+    assert evidence.tests == {"status": "incomplete", "passed": 2, "total": 2}
+    assert evidence.components["test_pass_rate"] == 1.0
+    assert evidence.components["rule_component_score"] == 0.75
+    from psycheval.state.workspace_harbor import _effective_evaluation
+
+    evaluation = _effective_evaluation(
+        {"exception_info": {"exception_type": "RewardFileNotFoundError"}}, evidence
+    )
+    assert evaluation["status"] == "errored" and evaluation["score"] is None
+    assert "incomplete" in evaluation["score_message"]
+
+
 @pytest.mark.parametrize("applied", [True, False])
 def test_grading_provenance_preserves_actual_score_merge_before_judge_defaults(
     tmp_path, applied
@@ -55,6 +84,7 @@ def test_grading_provenance_preserves_actual_score_merge_before_judge_defaults(
         tmp_path, containment_root=tmp_path, dataset_format="harbor", harbor_reward=0.96
     )
     assert evidence.grading["score_merge"] == actual
+    assert evidence.components["rule_component_score"] == actual["rule_score"]
 
 
 def test_evidence_writer_manifest_projects_raw_and_text(tmp_path):

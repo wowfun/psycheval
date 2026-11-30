@@ -48,9 +48,9 @@ checks pass; otherwise the rubric fails locally without a model request. A
 correct total and wrong date therefore score 0.675 with Judge enabled, even if
 the model would have accepted the explanation.
 If the trajectory is absent, that limitation is published and the explanation
-cannot earn credit. Disabled or incomplete Judge assessment retains the rule
-score and does not establish that explanation quality was assessed. Judge
-connection settings belong to the evaluation runtime, not this example.
+cannot earn credit. A disabled Judge permits a rule-only total. When the enabled
+Judge cannot finish, the Trial retains the rule score for inspection. Judge
+connection settings belong to the evaluation runtime.
 
 Use the [native Host configuration](../../../docs/user/downstream-vendoring.md)
 with this Task path. The [Harbor contract](../../../docs/reference/harbor.md)

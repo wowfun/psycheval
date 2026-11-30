@@ -758,4 +758,8 @@ def merge_scores(
             config.rule_weight * rewards["reward"] + config.llm_weight * score
         ) / (config.rule_weight + config.llm_weight)
         decision = {"applied": True, "reason": "all rubrics completed"}
+    elif (
+        config is not None and config.llm_weight > 0 and judge["status"] == "incomplete"
+    ):
+        del merged["reward"]
     return merged, decision

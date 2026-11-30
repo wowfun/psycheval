@@ -114,9 +114,9 @@ Metadata retains dimension, weight, and missing-result state. Missing checks
 fail. The `rule` judge (`rule_script`, family `rule`) groups those verdicts and
 retains dimension scores. Top-level verdicts flatten judge groups in declaration
 order. No separate plan or legacy checks payload is published.
-Group `ok` means execution was nonfatal, not that all verdicts passed. The
+Group `ok` is false for a Judge execution error. A completed group can contain failed verdicts. The
 Office status-count vocabulary includes zero-valued categories without local
-producers (`review`, `build_error`, `judge_error`).
+producers (`review`, `build_error`).
 Total rule weight is the sum of check weights. A fresh
 temporary output is used for each script invocation. Prior reward, score, and
 legacy check outputs are removed before evaluation; successful outputs are
@@ -246,8 +246,7 @@ Chat Completions request, including retries, sends it as the top-level
 `reasoning_effort` field. `None` omits that field and leaves the provider default
 in effect. Supported values depend on the selected provider and model; the
 verifier does not impose a fixed vocabulary or add provider-specific thinking
-settings. Provider rejection follows the usual Judge failure and rule-score
-fallback behavior. An explicit settings object with `reasoning_effort=None`
+settings. Provider rejection follows the Judge error policy below. An explicit settings object with `reasoning_effort=None`
 does not inherit the environment value.
 
 `JudgeSettings` also accepts keyword-only `system_prompt` and
@@ -365,8 +364,24 @@ reward = (rule_weight * rule_score + llm_weight * llm_score)
 ```
 
 An incomplete rubric due to API, timeout, evidence-size, or response-protocol
-failure disables the entire LLM merge for that invocation. The rule score is
-retained with a reason, and no `llm_score` is published. An unreadable or malformed
+failure disables the entire LLM merge for that invocation. When the enabled
+Judge carries positive weight, `score.json` retains the rule score, completed
+verdicts and diagnostics with `test_status: incomplete` and null `reward` and
+`overall`. The Python API raises `IncompleteEvaluationError` after publication.
+The CLI exits unsuccessfully, summarizes the failure counts by category and
+points to the logs with one example rubric when available.
+There is no current Harbor reward file. A disabled, absent or zero-weight Judge
+permits a rule-only total. Harbor 0.24 includes a missing Trial reward as zero
+in its built-in Job Mean. For example, one 0.8 Trial and one errored Trial yield
+a Job mean of 0.4. Harbor defaults to zero Trial retries and excludes
+`RewardFileNotFoundError` from automatic retries. After correcting the route
+or settings, inspect the retained rubric with [an independent Judge run](judge-runs.md).
+For a new canonical score, run the affected Task in a new Job. To rerun failed
+Trials within the original Job, first preserve the evidence you need.
+Harbor's `harbor jobs resume -p <job-dir> -f RewardFileNotFoundError` removes
+matching Trial directories before rerunning them.
+
+An unreadable or malformed
 manifest, including duplicate IDs or JSON keys, likewise disables the LLM merge
 without calling the model. Missing, invalid or empty required evidence fails
 the referencing rubrics. Missing optional evidence permits assessment; optional
@@ -383,7 +398,8 @@ optional [continuation condition](#continuation-checks), and, only when complete
 `llm_score`. `score.json` adds `llm_judge_component_score` only
 when the Judge completes. Its `llm_judge` group (type `llm_judge`, family `llm`)
 contains one verdict per rubric with `llm:<id>`, evidence references, and rubric
-criteria in metadata. Unassessed rubrics use `abstain` with a null score;
+criteria in metadata. Disabled rubrics use `abstain`. Unassessed rubrics in an incomplete group use
+`judge_error` with a null score and a classified reason;
 completed verdicts remain visible even when the group is incomplete. Disabled
 and incomplete groups have no component scores. Group metadata records
 completion state, reason, and elapsed time; errors use the Office errors array.
