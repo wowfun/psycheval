@@ -22,6 +22,7 @@ function renderJudgeProfiles({ configuration, save }) {
       textField("base_url", "Base URL", "", "url", true),
       textField("model", label("model", "Model"), "", "text", true),
       textField("api_key", label("credential_ref", "API key environment reference, e.g. ${JUDGE_API_KEY}")),
+      textField("stream", label("stream", "Stream responses"), false, "checkbox", false),
       textField("reasoning_effort", label("reasoning", "Reasoning effort (optional)")),
       textField("system_prompt", label("system_prompt", "System prompt override (optional)"), "", "textarea"),
       textField("user_prompt_template", label("user_template", "User prompt template (optional; include {context} once)"), "", "textarea"),

@@ -636,6 +636,7 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "judge_profile_id": "配置 ID",
     "judge_model": "模型",
     "judge_credential_ref": "API 密钥环境变量引用，例如 ${JUDGE_API_KEY}",
+    "judge_stream": "流式响应",
     "judge_reasoning": "推理强度（可选）",
     "judge_system_prompt": "System Prompt 覆盖（可选）",
     "judge_user_template": "User Prompt 模板（可选，须包含一个 {context}）",

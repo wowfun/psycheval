@@ -22,7 +22,8 @@ function openActionForm({ title, fields, submit, secondaryAction = null, opener 
     const input = document.createElement(field.type === "textarea" ? "textarea" : "input");
     input.name = field.name;
     if (input.tagName === "INPUT") input.type = field.type || "text";
-    input.value = field.value ?? "";
+    if (field.type === "checkbox") input.checked = field.value === true;
+    else input.value = field.value ?? "";
     input.required = field.required !== false;
     input.autocomplete = "off";
     if (field.min !== undefined) input.min = String(field.min);
@@ -84,9 +85,12 @@ function openActionForm({ title, fields, submit, secondaryAction = null, opener 
       input.removeAttribute("aria-describedby");
     }
     form.querySelectorAll(".action-field-error").forEach(node => node.remove());
-    const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value]));
+    const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.type === "checkbox" ? input.checked : input.value]));
     busy = true;
-    for (const input of Object.values(inputs)) input.readOnly = true;
+    for (const input of Object.values(inputs)) {
+      if (input.type === "checkbox") input.disabled = true;
+      else input.readOnly = true;
+    }
     actions.querySelectorAll("button").forEach(button => { button.disabled = true; });
     form.setAttribute("aria-busy", "true");
     feedback?.dispose();
@@ -114,7 +118,10 @@ function openActionForm({ title, fields, submit, secondaryAction = null, opener 
       form.querySelector('[aria-invalid="true"]')?.focus();
     } finally {
       busy = false;
-      for (const input of Object.values(inputs)) input.readOnly = false;
+      for (const input of Object.values(inputs)) {
+        if (input.type === "checkbox") input.disabled = false;
+        else input.readOnly = false;
+      }
       actions.querySelectorAll("button").forEach(button => { button.disabled = false; });
       form.removeAttribute("aria-busy");
     }

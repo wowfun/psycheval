@@ -636,6 +636,7 @@ EN_MESSAGES: dict[str, str] = {
     "judge_profile_id": "Profile ID",
     "judge_model": "Model",
     "judge_credential_ref": "API key environment reference, e.g. ${JUDGE_API_KEY}",
+    "judge_stream": "Stream responses",
     "judge_reasoning": "Reasoning effort (optional)",
     "judge_system_prompt": "System prompt override (optional)",
     "judge_user_template": "User prompt template (optional; include {context} once)",

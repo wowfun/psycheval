@@ -99,6 +99,7 @@ test("session drafts, latest results, navigation, cancellation and profile setti
     await expect(page.locator('[data-judge-profiles]')).toContainText('fixture');
     await page.locator('[data-judge-profiles]').getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByRole('dialog').getByLabel('Name', { exact: true }).fill('Reviewed fixture');
+    await page.getByRole('dialog').getByRole('checkbox', { name: 'Stream responses' }).check();
     await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('[data-judge-profiles]')).toContainText('Reviewed fixture');
     await page.getByRole('link', { name: 'Home', exact: true }).click();

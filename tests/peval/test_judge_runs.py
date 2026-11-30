@@ -62,6 +62,17 @@ def experiment(tmp_path):
         yield JudgeService(tmp_path), provider, trial, grader, context
 
 
+def test_stream_profile_reaches_diagnostic_request(experiment):
+    service, provider, trial, _, _ = experiment
+    path = service.root / "peval.toml"
+    config = tomlkit.parse(path.read_text(encoding="utf-8"))
+    config["judge"]["profiles"]["fixture"]["stream"] = True
+    path.write_text(tomlkit.dumps(config), encoding="utf-8")
+    assert provider["requests"][-1]["stream"] is False
+    result = asyncio.run(service.run(path=str(trial), all_rubrics=True))
+    assert result["state"] == "complete" and provider["requests"][-1]["stream"] is True
+
+
 def test_prompt_uses_retained_id_without_task_profile_or_credentials(experiment):
     service, provider, trial, grader, _ = experiment
     path = trial / "verifier/judge/rubric-0001.json"

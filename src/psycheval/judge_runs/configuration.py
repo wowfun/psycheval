@@ -18,6 +18,7 @@ class JudgeProfile(BaseModel):
     base_url: str
     model: str
     api_key: str = ""
+    stream: bool = False
     reasoning_effort: str | None = None
     system_prompt: str | None = None
     user_prompt_template: str | None = None

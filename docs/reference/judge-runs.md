@@ -63,7 +63,7 @@ files are not another score authority.
 
 `peval.toml` owns `[judge]` with an optional `default_profile` and a `profiles`
 mapping. Each named profile supplies a title, Chat Completions base URL, model,
-optional reasoning effort and prompt overrides, execution limits (including
+optional SSE streaming (`stream`, default `false`), reasoning effort and prompt overrides, execution limits (including
 `max_evidence_bytes` for text and `max_image_bytes` for visual evidence), and
 an optional API key environment reference such as `${DEEPSEEK_API_KEY}`. Literal
 credentials are rejected. Credentials resolve only when execution starts, on
