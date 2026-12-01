@@ -72,8 +72,8 @@ def run_serve_command(args: CliArgs) -> None:
         if listener is not None:
             listener.close()
         if runtime is not None:
-            runtime.close()
             runtime.wait_until_ready(timeout=5)
+            runtime.close()
         store.close()
 
 

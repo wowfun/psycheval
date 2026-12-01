@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import threading
 import uuid
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
@@ -53,6 +55,7 @@ from psycheval.state.comments import read_source_comments
 from psycheval.state.evaluation_report_catalog import (
     evaluation_report_location,
     replace_evaluation_report_projection,
+    replace_evaluation_report_projection_for_refs,
 )
 from psycheval.state.store import ServeStateStore
 from psycheval.state.workspace_source_models import SourceReferenceLocation
@@ -64,7 +67,19 @@ from psycheval.state.workspace_sources import (
 
 CATALOG_SCHEMA_VERSION = 23
 CATALOG_PROJECTION_VERSION = 17
+CATALOG_BUSY_TIMEOUT_SEC = 5.0
 _ACTIVE_SCAN_PHASES = frozenset({"discovering", "checking", "committing"})
+_REQUIRED_TABLES = frozenset(
+    {
+        "catalog_meta",
+        "source_scans",
+        "cells",
+        "metric_registry",
+        "metric_values",
+        "evaluation_reports",
+        "cell_search",
+    }
+)
 SUMMARY_CACHE_ENTRY_LIMIT = 128
 SUMMARY_CACHE_BYTE_LIMIT = 16 * 1024 * 1024
 CATALOG_RELATIVE_PATH = Path(".cache/peval/serve-catalog.sqlite3")
@@ -73,6 +88,85 @@ TASK_DIRECTORY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9]
 
 class CatalogBusyError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class ReconcileScope:
+    kind: str = "full"
+    targets: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"full", "sources", "datasets", "none"}:
+            raise ValueError(f"Unsupported catalog reconcile scope: {self.kind}")
+        object.__setattr__(
+            self,
+            "targets",
+            tuple(str(item).strip() for item in self.targets if str(item).strip()),
+        )
+
+    @classmethod
+    def full(cls) -> ReconcileScope:
+        return cls("full")
+
+    @classmethod
+    def none(cls) -> ReconcileScope:
+        return cls("none")
+
+    @classmethod
+    def sources(cls, refs: Iterable[str]) -> ReconcileScope:
+        return cls("sources", tuple(refs))
+
+    @classmethod
+    def datasets(cls, dataset_ids: Iterable[str]) -> ReconcileScope:
+        return cls("datasets", tuple(dataset_ids))
+
+
+@functools.cache
+def _ensure_fts5_trigram_supported() -> None:
+    try:
+        with sqlite3.connect(":memory:") as probe:
+            probe.execute(
+                "CREATE VIRTUAL TABLE temp.peval_fts_probe "
+                "USING fts5(value, tokenize='trigram case_sensitive 0')"
+            )
+            probe.execute("DROP TABLE temp.peval_fts_probe")
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"SQLite FTS5 with trigram support is required: {exc}"
+        ) from exc
+
+
+def _numeric_metric_map(
+    row: dict[str, Any],
+) -> dict[tuple[str, str], float]:
+    metric_sets = row.get("metric_sets")
+    if not isinstance(metric_sets, dict):
+        return {}
+    values: dict[tuple[str, str], float] = {}
+    for scope_key, scope_val in metric_sets.items():
+        if not isinstance(scope_val, dict):
+            continue
+        raw_metrics = scope_val.get("metric_values")
+        if not isinstance(raw_metrics, dict):
+            continue
+        for metric_id, val in raw_metrics.items():
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                values[(str(scope_key), str(metric_id))] = float(val)
+    return values
+
+
+def _is_sqlite_lock_error(exc: BaseException) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    busy_codes = {
+        getattr(sqlite3, "SQLITE_BUSY", 5),
+        getattr(sqlite3, "SQLITE_LOCKED", 6),
+    }
+    if isinstance(code, int) and (code & 0xFF) in busy_codes:
+        return True
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
 
 
 def _valid_metric_values(row: dict[str, Any]) -> bool:
@@ -124,6 +218,8 @@ class WorkspaceCatalog:
         self._metric_metadata_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = (
             None
         )
+        self._keeper_connection: sqlite3.Connection | None = None
+        self._operation_thread: threading.Thread | None = None
         self._prepare_database()
 
     @property
@@ -600,22 +696,26 @@ class WorkspaceCatalog:
             report=report,
         )
 
-    def resolve_keys(self, keys: Iterable[str]) -> list[str]:
+    def resolve_key_snapshot(self, keys: Iterable[str]) -> tuple[int, dict[str, str]]:
         ordered = list(dict.fromkeys(str(key) for key in keys if str(key)))
-        if not ordered:
-            return []
-        found: set[str] = set()
+        found: dict[str, str] = {}
         with self._connect(readonly=True) as connection:
+            generation = self._meta_int(connection, "generation", 0)
             for chunk in chunks(ordered, 500):
                 placeholders = ",".join("?" for _ in chunk)
-                found.update(
-                    str(row[0])
-                    for row in connection.execute(
-                        f"SELECT source_key FROM cells WHERE source_key IN ({placeholders})",
-                        chunk,
-                    )
-                )
-        return [key for key in ordered if key in found]
+                for row in connection.execute(
+                    f"SELECT source_key, artifact_revision FROM cells WHERE source_key IN ({placeholders})",
+                    chunk,
+                ):
+                    found[str(row[0])] = str(row[1])
+        return generation, {key: found[key] for key in ordered if key in found}
+
+    def resolve_key_revisions(self, keys: Iterable[str]) -> dict[str, str]:
+        _, revisions = self.resolve_key_snapshot(keys)
+        return revisions
+
+    def resolve_keys(self, keys: Iterable[str]) -> list[str]:
+        return list(self.resolve_key_revisions(keys))
 
     def row_for_key(self, source_key: str) -> dict[str, Any]:
         with self._connect(readonly=True) as connection:
@@ -734,7 +834,9 @@ class WorkspaceCatalog:
         action: Callable[[Any], Any],
         *,
         on_finished: Callable[[], None] | None = None,
+        reconcile_scope: ReconcileScope | None = None,
     ) -> OperationStatus:
+        scope = reconcile_scope or ReconcileScope.full()
         with self._state_lock:
             if self._writer_busy or self._writer_lock.locked():
                 raise CatalogBusyError(
@@ -749,14 +851,30 @@ class WorkspaceCatalog:
             )
             self._current_operation = status
             self._writer_busy = True
-        threading.Thread(
-            target=self._run_operation,
-            args=(status, list(items), action, on_finished),
-            daemon=True,
-        ).start()
+            worker = threading.Thread(
+                target=self._run_operation,
+                args=(status, list(items), action, on_finished, scope),
+                daemon=True,
+            )
+            self._operation_thread = worker
+        worker.start()
         return status
 
     def mutate(self, action: Callable[[], Any]) -> tuple[int, Any]:
+        return self._mutate_with_scope(action, ReconcileScope.full())
+
+    def mutate_sources(
+        self,
+        source_refs: Sequence[str],
+        action: Callable[[], Any],
+    ) -> tuple[int, Any]:
+        return self._mutate_with_scope(action, ReconcileScope.sources(source_refs))
+
+    def _mutate_with_scope(
+        self,
+        action: Callable[[], Any],
+        reconcile_scope: ReconcileScope,
+    ) -> tuple[int, Any]:
         if not self._writer_lock.acquire(blocking=False):
             raise CatalogBusyError(
                 "serve catalog is busy with another writer operation"
@@ -771,7 +889,9 @@ class WorkspaceCatalog:
         try:
             with self._workspace_writer_lease():
                 result = action()
-                generation = self._reconcile_locked()
+                generation = self._reconcile_scope_locked(
+                    reconcile_scope, bump_when_unchanged=True
+                )
                 return generation, result
         finally:
             with self._state_lock:
@@ -782,13 +902,17 @@ class WorkspaceCatalog:
         self,
         operation_type: str,
         action: Callable[[], Any],
+        *,
+        reconcile_scope: ReconcileScope | None = None,
     ) -> tuple[Any, OperationStatus]:
         """Commit one workspace mutation, then reconcile it in the background."""
+        scope = reconcile_scope or ReconcileScope.full()
         if not self._writer_lock.acquire(blocking=False):
             raise CatalogBusyError(
                 "serve catalog is busy with another writer operation"
             )
         status: OperationStatus | None = None
+        worker: threading.Thread | None = None
         try:
             with self._state_lock:
                 if self._writer_busy:
@@ -797,6 +921,19 @@ class WorkspaceCatalog:
                     )
             with self._workspace_writer_lease():
                 result = action()
+            if scope.kind == "none":
+                status = OperationStatus(
+                    operation_id=uuid.uuid4().hex,
+                    operation_type=operation_type,
+                    state="completed",
+                    completed=1,
+                    total=1,
+                    successes=[{"index": 0, "status": "ok"}],
+                )
+                with self._state_lock:
+                    self._current_operation = status
+                    self._recent_operation = status
+                return result, OperationStatus(**status.to_dict())
             status = OperationStatus(
                 operation_id=uuid.uuid4().hex,
                 operation_type=operation_type,
@@ -804,20 +941,26 @@ class WorkspaceCatalog:
                 completed=0,
                 total=1,
             )
+            worker = threading.Thread(
+                target=self._run_reconcile_operation,
+                args=(status, scope),
+                daemon=True,
+            )
             with self._state_lock:
                 self._current_operation = status
                 self._writer_busy = True
+                self._operation_thread = worker
         finally:
             self._writer_lock.release()
-        assert status is not None
-        threading.Thread(
-            target=self._run_reconcile_operation,
-            args=(status,),
-            daemon=True,
-        ).start()
+        assert status is not None and worker is not None
+        worker.start()
         return result, OperationStatus(**status.to_dict())
 
-    def _run_reconcile_operation(self, status: OperationStatus) -> None:
+    def _run_reconcile_operation(
+        self,
+        status: OperationStatus,
+        reconcile_scope: ReconcileScope,
+    ) -> None:
         try:
             if not self._writer_lock.acquire(blocking=False):
                 raise CatalogBusyError(
@@ -827,7 +970,7 @@ class WorkspaceCatalog:
                 with self._workspace_writer_lease():
                     with self._state_lock:
                         status.state = "running"
-                    self._reconcile_locked()
+                    self._reconcile_scope_locked(reconcile_scope)
                     with self._state_lock:
                         status.completed = 1
                         status.successes.append({"index": 0, "status": "ok"})
@@ -846,6 +989,8 @@ class WorkspaceCatalog:
                 self._writer_busy = False
                 self._recent_operation = status
                 self._current_operation = status
+                if self._operation_thread is threading.current_thread():
+                    self._operation_thread = None
 
     def operation(self, operation_id: str) -> OperationStatus:
         with self._state_lock:
@@ -854,8 +999,49 @@ class WorkspaceCatalog:
                     return OperationStatus(**status.to_dict())
         raise ValueError(f"unknown operation: {operation_id}")
 
+    def open_keeper(self) -> None:
+        """Retain an idle WAL connection so request gaps do not tear down -shm/-wal."""
+        with self._state_lock:
+            if self._keeper_connection is not None:
+                return
+        try:
+            connection = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=rw",
+                uri=True,
+                timeout=CATALOG_BUSY_TIMEOUT_SEC,
+                check_same_thread=False,
+            )
+            try:
+                mode = connection.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA query_only = ON")
+            except Exception:
+                connection.close()
+                raise
+        except sqlite3.OperationalError as exc:
+            if _is_sqlite_lock_error(exc):
+                raise CatalogBusyError(
+                    "serve catalog is busy with another operation"
+                ) from exc
+            raise
+        with self._state_lock:
+            if self._keeper_connection is not None:
+                connection.close()
+                return
+            self._keeper_connection = connection
+        self.store.register_closer(self.close)
+
     def close(self) -> None:
-        return None
+        with self._state_lock:
+            op_thread = self._operation_thread
+        if op_thread is not None and op_thread is not threading.current_thread():
+            op_thread.join(timeout=5.0)
+        with self._state_lock:
+            keeper = self._keeper_connection
+            self._keeper_connection = None
+        if keeper is not None:
+            keeper.close()
 
     def _run_operation(
         self,
@@ -863,7 +1049,9 @@ class WorkspaceCatalog:
         items: list[Any],
         action: Callable[[Any], Any],
         on_finished: Callable[[], None] | None = None,
+        reconcile_scope: ReconcileScope | None = None,
     ) -> None:
+        scope = reconcile_scope or ReconcileScope.full()
         final_state = "completed"
         try:
             if not self._writer_lock.acquire(blocking=False):
@@ -901,7 +1089,8 @@ class WorkspaceCatalog:
                                 status.failures.append(failure)
                         with self._state_lock:
                             status.completed = index + 1
-                    self._reconcile_locked()
+                    if not items or status.successes:
+                        self._reconcile_scope_locked(scope)
             finally:
                 self._writer_lock.release()
         except Exception as exc:  # noqa: BLE001 - operation thread boundary.
@@ -925,6 +1114,328 @@ class WorkspaceCatalog:
                 self._writer_busy = False
                 self._recent_operation = status
                 self._current_operation = status
+                if self._operation_thread is threading.current_thread():
+                    self._operation_thread = None
+
+    def _reconcile_scope_locked(
+        self,
+        reconcile_scope: ReconcileScope | None = None,
+        *,
+        bump_when_unchanged: bool = False,
+    ) -> int:
+        scope = reconcile_scope or ReconcileScope.full()
+        if scope.kind == "none":
+            return self.generation
+        if scope.kind == "full":
+            return self._reconcile_locked()
+        if scope.kind == "sources":
+            return self._reproject_sources_locked(
+                scope.targets, bump_when_unchanged=bump_when_unchanged
+            )
+        if scope.kind == "datasets":
+            return self._reproject_mounted_datasets_locked(scope.targets)
+        raise ValueError(f"Unsupported catalog reconcile scope: {scope.kind}")
+
+    def _reproject_mounted_datasets_locked(self, dataset_ids: Sequence[str]) -> int:
+        wanted = {str(item) for item in dataset_ids if str(item)}
+        config = self.sources.config
+        mount_ids = sorted(
+            {
+                mount.id
+                for mount in config.harbor_mounts
+                if wanted.intersection(mount.dataset_ids)
+            }
+        )
+        with self._connect(readonly=True) as connection:
+            valid = self._meta_int(connection, "valid_generation", 0) == 1
+            projection_current = (
+                self._meta_int(connection, "projection_version", -1)
+                == CATALOG_PROJECTION_VERSION
+            )
+            generation = self._meta_int(connection, "generation", 0)
+            if not valid or not projection_current:
+                need_full = True
+                root_refs: list[str] = []
+            elif not mount_ids:
+                return generation
+            else:
+                need_full = False
+                roots: set[str] = set()
+                for mount_id in mount_ids:
+                    prefix_start = f"harbor/{mount_id}/"
+                    prefix_end = f"harbor/{mount_id}0"
+                    for (raw_ref,) in connection.execute(
+                        "SELECT source_ref FROM cells WHERE source_ref >= ? AND source_ref < ?",
+                        (prefix_start, prefix_end),
+                    ):
+                        parts = str(raw_ref).split("/")
+                        if len(parts) >= 4:
+                            roots.add("/".join(parts[:4]))
+                root_refs = sorted(roots)
+        if need_full:
+            return self._reconcile_locked()
+        if not root_refs:
+            return generation
+        return self._reproject_sources_locked(root_refs, bump_when_unchanged=False)
+
+    def _reproject_sources_locked(
+        self,
+        source_refs: Sequence[str],
+        *,
+        bump_when_unchanged: bool = False,
+    ) -> int:
+        with self._connect(readonly=True) as connection:
+            valid = self._meta_int(connection, "valid_generation", 0) == 1
+            projection_current = (
+                self._meta_int(connection, "projection_version", -1)
+                == CATALOG_PROJECTION_VERSION
+            )
+            generation = self._meta_int(connection, "generation", 0)
+        if not valid or not projection_current:
+            return self._reconcile_locked()
+
+        normalized_targets: list[str] = []
+        harbor_roots: list[str] = []
+        seen_targets: set[str] = set()
+        for raw_ref in source_refs:
+            text = str(raw_ref or "").strip()
+            if not text:
+                continue
+            parts = text.split("/")
+            target = (
+                "/".join(parts[:4])
+                if parts[0] == "harbor" and len(parts) >= 4
+                else text
+            )
+            if target in seen_targets:
+                continue
+            seen_targets.add(target)
+            normalized_targets.append(target)
+            if target.startswith("harbor/"):
+                harbor_roots.append(target)
+        if not normalized_targets:
+            return generation
+
+        report_progress = len(normalized_targets) > 1
+        if report_progress:
+            with self._state_lock:
+                self._scan_error = None
+                operation = self._current_operation
+                self._scan_operation_id = (
+                    operation.operation_id
+                    if operation is not None and operation.state == "running"
+                    else None
+                )
+                self._scan_update("checking", 0, len(normalized_targets))
+
+        try:
+            config = self.sources.config
+            task_roots: dict[str, tuple[tuple[str, Path], ...]] = {}
+            candidates_by_target = self.sources.candidates_for_existing_refs(
+                normalized_targets
+            )
+            with self._connect() as connection:
+                connection.isolation_level = None
+                existing: dict[str, tuple[str, str, str | None, str]] = {}
+                for chunk in chunks(normalized_targets, 500):
+                    placeholders = ",".join("?" for _ in chunk)
+                    for rec in connection.execute(
+                        f"SELECT source_ref, fingerprint, source_key, dataset, row_json FROM cells WHERE source_ref IN ({placeholders})",
+                        chunk,
+                    ):
+                        existing[str(rec["source_ref"])] = (
+                            str(rec["fingerprint"]),
+                            str(rec["source_key"]),
+                            rec["dataset"],
+                            str(rec["row_json"]),
+                        )
+                for root_ref in harbor_roots:
+                    for rec in connection.execute(
+                        "SELECT source_ref, fingerprint, source_key, dataset, row_json FROM cells WHERE source_ref >= ? AND source_ref < ?",
+                        (f"{root_ref}/steps/", f"{root_ref}/steps0"),
+                    ):
+                        existing[str(rec["source_ref"])] = (
+                            str(rec["fingerprint"]),
+                            str(rec["source_key"]),
+                            rec["dataset"],
+                            str(rec["row_json"]),
+                        )
+
+                connection.execute(
+                    "CREATE TEMP TABLE projected AS SELECT * FROM cells LIMIT 0"
+                )
+                connection.execute(
+                    "CREATE UNIQUE INDEX temp.projected_key ON projected(source_key)"
+                )
+                connection.execute(
+                    "CREATE UNIQUE INDEX temp.projected_ref ON projected(source_ref)"
+                )
+
+                seen_refs: set[str] = set()
+                dataset_updates: list[tuple[str | None, str, str]] = []
+                projected_count = 0
+                metrics_changed = False
+
+                for idx, target_ref in enumerate(normalized_targets, start=1):
+                    for candidate in candidates_by_target.get(target_ref, ()):
+                        seen_refs.add(candidate.source_ref)
+                        prior = existing.get(candidate.source_ref)
+                        if (
+                            prior is not None
+                            and prior[0] == candidate.fingerprint
+                            and (
+                                not candidate.source_key
+                                or prior[1] == candidate.source_key
+                            )
+                        ):
+                            cached_row = _cached_row(prior[3], prior[1])
+                            if cached_row is not None:
+                                task_ref = _live_task_ref(
+                                    cached_row, config, task_roots=task_roots
+                                )
+                                dataset_id = (
+                                    task_ref["dataset_id"] if task_ref else None
+                                )
+                                if cached_row.get("dataset_id") != dataset_id:
+                                    cached_row["dataset_id"] = dataset_id
+                                    dataset_updates.append(
+                                        (
+                                            dataset_id,
+                                            json.dumps(
+                                                cached_row,
+                                                ensure_ascii=False,
+                                                separators=(",", ":"),
+                                            ),
+                                            candidate.source_ref,
+                                        )
+                                    )
+                                continue
+
+                        document = self.sources.load(candidate)
+                        row, readable, search_doc = self._row_for_document(document)
+                        if not _valid_metric_values(row):
+                            raise ValueError(
+                                f"Invalid catalog metric values for {candidate.source_ref}"
+                            )
+                        task_ref = _live_task_ref(row, config, task_roots=task_roots)
+                        row["dataset_id"] = task_ref["dataset_id"] if task_ref else None
+                        if prior is None:
+                            metrics_changed = True
+                        else:
+                            prior_row = _cached_row(prior[3], prior[1])
+                            if (
+                                prior_row is None
+                                or prior[1] != str(row["source_key"])
+                                or _numeric_metric_map(prior_row)
+                                != _numeric_metric_map(row)
+                            ):
+                                metrics_changed = True
+                        self._insert_projected_row(
+                            connection, document, row, readable, search_doc
+                        )
+                        projected_count += 1
+                    if report_progress:
+                        self._scan_update("checking", idx, len(normalized_targets))
+
+                removed_refs = sorted(set(existing) - seen_refs)
+                if (
+                    projected_count == 0
+                    and not dataset_updates
+                    and not removed_refs
+                    and not bump_when_unchanged
+                ):
+                    if report_progress:
+                        with self._state_lock:
+                            self._scan_progress["phase"] = "idle"
+                    return generation
+
+                if report_progress:
+                    with self._state_lock:
+                        self._scan_progress["phase"] = "committing"
+
+                connection.execute("BEGIN IMMEDIATE")
+                if dataset_updates:
+                    connection.executemany(
+                        "UPDATE cells SET dataset = ?, row_json = ? WHERE source_ref = ?",
+                        dataset_updates,
+                    )
+                if projected_count or removed_refs:
+                    removed_json = json.dumps(removed_refs)
+                    connection.execute(
+                        """DELETE FROM cell_search WHERE source_key IN (
+                            SELECT source_key FROM projected UNION ALL
+                            SELECT source_key FROM cells WHERE source_ref IN (SELECT value FROM json_each(?)) UNION ALL
+                            SELECT source_key FROM cells WHERE source_ref IN (SELECT source_ref FROM projected))""",
+                        (removed_json,),
+                    )
+                    if metrics_changed or removed_refs:
+                        connection.execute(
+                            """DELETE FROM metric_values WHERE source_key IN (
+                                SELECT source_key FROM projected UNION ALL
+                                SELECT source_key FROM cells WHERE source_ref IN (SELECT value FROM json_each(?)) UNION ALL
+                                SELECT source_key FROM cells WHERE source_ref IN (SELECT source_ref FROM projected))""",
+                            (removed_json,),
+                        )
+                    if removed_refs:
+                        connection.execute(
+                            "DELETE FROM cells WHERE source_ref IN (SELECT value FROM json_each(?))",
+                            (removed_json,),
+                        )
+                    if projected_count:
+                        connection.execute(
+                            "INSERT OR REPLACE INTO cells SELECT * FROM projected"
+                        )
+                        if metrics_changed:
+                            connection.execute(
+                                """INSERT INTO metric_values SELECT p.source_key, s.key, m.key, m.value
+                                   FROM projected p, json_each(p.row_json, '$.metric_sets') s,
+                                   json_each(s.value, '$.metric_values') m WHERE m.type IN ('integer','real')"""
+                            )
+                        connection.execute(
+                            "INSERT INTO cell_search SELECT source_key, search_doc FROM projected"
+                        )
+                    if harbor_roots:
+                        changed_roots = sorted(
+                            {
+                                "/".join(ref.split("/")[:4])
+                                for ref in (
+                                    [
+                                        str(r[0])
+                                        for r in connection.execute(
+                                            "SELECT source_ref FROM projected WHERE source_ref LIKE 'harbor/%'"
+                                        )
+                                    ]
+                                    + [
+                                        ref
+                                        for ref in removed_refs
+                                        if ref.startswith("harbor/")
+                                    ]
+                                )
+                            }
+                        )
+                        if changed_roots:
+                            connection.execute(
+                                "DELETE FROM source_scans WHERE source_ref IN (SELECT value FROM json_each(?))",
+                                (json.dumps(changed_roots),),
+                            )
+                    if metrics_changed or removed_refs:
+                        self._refresh_metric_registry(connection)
+                    replace_evaluation_report_projection_for_refs(
+                        connection, normalized_targets
+                    )
+                generation = self._meta_int(connection, "generation", 0) + 1
+                self._set_meta(connection, "generation", str(generation))
+                connection.commit()
+        except Exception as exc:
+            if report_progress:
+                with self._state_lock:
+                    self._scan_error = str(exc)
+                    self._scan_progress["phase"] = "failed"
+            raise
+        if report_progress:
+            with self._state_lock:
+                self._scan_progress["phase"] = "idle"
+        return generation
 
     def _reconcile_locked(self) -> int:
         with self._state_lock:
@@ -1066,58 +1577,8 @@ class WorkspaceCatalog:
                     row["dataset_id"] = task_ref["dataset_id"] if task_ref else None
                     source_key = str(row["source_key"])
                     changed = True
-                    connection.execute(
-                        """
-                        INSERT OR REPLACE INTO projected (
-                            source_key, source_ref, fingerprint, artifact_revision,
-                            readable, active, last_status, search_doc, category, tags_json,
-                            agent, model, result, task, job, provider, dataset, reward,
-                            session_id, last_turn_end, duration_ms, agent_steps, tool_calls,
-                            tool_errors, tokens, cost_usd, ttft_ms, tps, cache_hit_rate,
-                            created_at_ms, updated_at_ms, row_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            source_key,
-                            source_ref,
-                            document.fingerprint,
-                            document.fingerprint,
-                            int(readable),
-                            int(bool(row.get("active", True))),
-                            str(row.get("last_status") or ""),
-                            search_doc,
-                            str(row.get("source_category") or ""),
-                            json.dumps(
-                                row.get("display_tags") or row.get("source_tags") or [],
-                                ensure_ascii=False,
-                            ),
-                            str(row.get("agent_name") or row.get("adapter") or ""),
-                            str(row.get("model") or ""),
-                            str(row.get("status") or row.get("last_status") or ""),
-                            str(row.get("task_name") or ""),
-                            str(row.get("job_name") or ""),
-                            str(row.get("model_provider") or ""),
-                            row["dataset_id"],
-                            row.get("score"),
-                            str(
-                                row.get("session_id")
-                                or row.get("trial_session_id")
-                                or ""
-                            ),
-                            optional_int(row.get("last_turn_finished_at_ms")),
-                            row.get("duration_ms"),
-                            row.get("agent_steps"),
-                            row.get("total_tool_calls"),
-                            row.get("total_tool_errors"),
-                            row.get("tokens"),
-                            row.get("cost_usd"),
-                            row.get("ttft_ms"),
-                            row.get("tps"),
-                            row.get("cache_hit_rate"),
-                            int(row.get("created_at_ms") or 0),
-                            int(row.get("updated_at_ms") or 0),
-                            json.dumps(row, ensure_ascii=False, separators=(",", ":")),
-                        ),
+                    self._insert_projected_row(
+                        connection, document, row, readable, search_doc
                     )
                     if batch.dependencies_json:
                         entries.append(
@@ -1186,24 +1647,7 @@ class WorkspaceCatalog:
                     "DELETE FROM cell_search WHERE source_key NOT IN (SELECT source_key FROM cells)"
                 )
             if changed or removed or not projection_current:
-                connection.execute(
-                    "DELETE FROM metric_values WHERE source_key NOT IN (SELECT source_key FROM cells)"
-                )
-                ids = set(BUILTIN_IDS) | {
-                    row[0]
-                    for row in connection.execute(
-                        "SELECT DISTINCT metric_id FROM metric_values"
-                    )
-                }
-                if len(ids) > METRIC_LIMIT:
-                    raise CatalogSummaryCapacityError(
-                        "Workspace exceeds 128 numeric metrics; reduce source metric keys and rescan. Previous catalog retained."
-                    )
-                connection.execute("DELETE FROM metric_registry")
-                connection.executemany(
-                    "INSERT INTO metric_registry(metric_id) VALUES (?)",
-                    [(key,) for key in sorted(ids)],
-                )
+                self._refresh_metric_registry(connection)
             replace_evaluation_report_projection(connection)
             generation = self._meta_int(connection, "generation", 0) + 1
             self._set_meta(connection, "generation", str(generation))
@@ -1212,7 +1656,87 @@ class WorkspaceCatalog:
                 connection, "projection_version", str(CATALOG_PROJECTION_VERSION)
             )
             connection.commit()
+            self._passive_checkpoint(connection)
             return generation
+
+    @staticmethod
+    def _insert_projected_row(
+        connection: sqlite3.Connection,
+        document: SourceDocument,
+        row: dict[str, Any],
+        readable: bool,
+        search_doc: str,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO projected (
+                source_key, source_ref, fingerprint, artifact_revision,
+                readable, active, last_status, search_doc, category, tags_json,
+                agent, model, result, task, job, provider, dataset, reward,
+                session_id, last_turn_end, duration_ms, agent_steps, tool_calls,
+                tool_errors, tokens, cost_usd, ttft_ms, tps, cache_hit_rate,
+                created_at_ms, updated_at_ms, row_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(row["source_key"]),
+                document.source_ref,
+                document.fingerprint,
+                document.fingerprint,
+                int(readable),
+                int(bool(row.get("active", True))),
+                str(row.get("last_status") or ""),
+                search_doc,
+                str(row.get("source_category") or ""),
+                json.dumps(
+                    row.get("display_tags") or row.get("source_tags") or [],
+                    ensure_ascii=False,
+                ),
+                str(row.get("agent_name") or row.get("adapter") or ""),
+                str(row.get("model") or ""),
+                str(row.get("status") or row.get("last_status") or ""),
+                str(row.get("task_name") or ""),
+                str(row.get("job_name") or ""),
+                str(row.get("model_provider") or ""),
+                row["dataset_id"],
+                row.get("score"),
+                str(row.get("session_id") or row.get("trial_session_id") or ""),
+                optional_int(row.get("last_turn_finished_at_ms")),
+                row.get("duration_ms"),
+                row.get("agent_steps"),
+                row.get("total_tool_calls"),
+                row.get("total_tool_errors"),
+                row.get("tokens"),
+                row.get("cost_usd"),
+                row.get("ttft_ms"),
+                row.get("tps"),
+                row.get("cache_hit_rate"),
+                int(row.get("created_at_ms") or 0),
+                int(row.get("updated_at_ms") or 0),
+                json.dumps(row, ensure_ascii=False, separators=(",", ":")),
+            ),
+        )
+
+    @staticmethod
+    def _refresh_metric_registry(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "DELETE FROM metric_values WHERE source_key NOT IN (SELECT source_key FROM cells)"
+        )
+        ids = set(BUILTIN_IDS) | {
+            row[0]
+            for row in connection.execute(
+                "SELECT DISTINCT metric_id FROM metric_values"
+            )
+        }
+        if len(ids) > METRIC_LIMIT:
+            raise CatalogSummaryCapacityError(
+                "Workspace exceeds 128 numeric metrics; reduce source metric keys and rescan. Previous catalog retained."
+            )
+        connection.execute("DELETE FROM metric_registry")
+        connection.executemany(
+            "INSERT INTO metric_registry(metric_id) VALUES (?)",
+            [(key,) for key in sorted(ids)],
+        )
 
     def _row_for_document(
         self, document: SourceDocument
@@ -1293,36 +1817,73 @@ class WorkspaceCatalog:
             )
         )
 
-    def _prepare_database(self) -> None:
-        rebuild = False
+    def _inspect_database_state(self) -> tuple[bool, bool]:
+        if not self.path.exists():
+            return True, False
+        if not self.path.is_file() or self.path.is_symlink():
+            return True, True
         try:
-            with self._connect() as connection:
-                self._probe_fts5(connection)
+            with self._connect(readonly=True) as connection:
                 tables = {
                     str(row[0])
                     for row in connection.execute(
                         "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
                     )
                 }
-                if tables and "catalog_meta" in tables:
+                if _REQUIRED_TABLES.issubset(tables):
                     version = self._meta_int(connection, "schema_version", -1)
                     if version != CATALOG_SCHEMA_VERSION:
-                        rebuild = True
-                    elif connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                        rebuild = True
-                elif tables:
-                    rebuild = True
-        except sqlite3.Error:
-            rebuild = True
-        if rebuild:
-            self._delete_database_files()
-        try:
-            with self._connect() as connection:
-                self._create_schema(connection)
+                        return True, True
+                    if all(
+                        self._meta(connection, key) is not None
+                        for key in ("instance_id", "generation", "valid_generation")
+                    ):
+                        projection_ok = (
+                            self._meta_int(connection, "projection_version", -1)
+                            == CATALOG_PROJECTION_VERSION
+                            or self._meta_int(connection, "valid_generation", 0) == 0
+                        )
+                        if projection_ok:
+                            return False, False
+                    return True, False
+                if tables:
+                    return True, True
+                return True, False
+        except CatalogBusyError:
+            raise
         except sqlite3.Error as exc:
-            raise RuntimeError(
-                f"SQLite FTS5 with trigram support is required: {exc}"
-            ) from exc
+            if _is_sqlite_lock_error(exc):
+                raise CatalogBusyError(
+                    "serve catalog is busy with another operation"
+                ) from exc
+            return True, True
+
+    def _prepare_database(self) -> None:
+        _ensure_fts5_trigram_supported()
+        needs_write, rebuild = self._inspect_database_state()
+        if not needs_write and not rebuild:
+            return
+
+        with self._workspace_writer_lease(blocking=True):
+            needs_write, rebuild = self._inspect_database_state()
+            if not needs_write and not rebuild:
+                return
+            if rebuild:
+                self._delete_database_files()
+            try:
+                with self._connect() as connection:
+                    self._create_schema(connection)
+                    self._passive_checkpoint(connection)
+            except CatalogBusyError:
+                raise
+            except sqlite3.Error as exc:
+                if _is_sqlite_lock_error(exc):
+                    raise CatalogBusyError(
+                        "serve catalog is busy with another operation"
+                    ) from exc
+                raise RuntimeError(
+                    f"Failed to initialize serve catalog schema: {exc}"
+                ) from exc
 
     def _create_schema(self, connection: sqlite3.Connection) -> None:
         connection.executescript(
@@ -1419,40 +1980,66 @@ class WorkspaceCatalog:
             self._set_meta(connection, "valid_generation", "0")
         connection.commit()
 
-    def _probe_fts5(self, connection: sqlite3.Connection) -> None:
-        connection.execute(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS temp.peval_fts_probe "
-            "USING fts5(value, tokenize='trigram case_sensitive 0')"
-        )
-        connection.execute("DROP TABLE temp.peval_fts_probe")
+    @staticmethod
+    def _passive_checkpoint(connection: sqlite3.Connection) -> None:
+        try:
+            connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
 
     @contextmanager
     def _connect(self, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
         if readonly:
-            connection = sqlite3.connect(
-                f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0
-            )
+            resolved_uri = self.path.resolve().as_uri()
+            try:
+                connection = sqlite3.connect(
+                    f"{resolved_uri}?mode=rw",
+                    uri=True,
+                    timeout=CATALOG_BUSY_TIMEOUT_SEC,
+                )
+            except sqlite3.OperationalError as exc:
+                if _is_sqlite_lock_error(exc):
+                    raise CatalogBusyError(
+                        "serve catalog is busy with another operation"
+                    ) from exc
+                if not self.path.exists():
+                    raise
+                connection = sqlite3.connect(
+                    f"{resolved_uri}?mode=ro",
+                    uri=True,
+                    timeout=CATALOG_BUSY_TIMEOUT_SEC,
+                )
         else:
-            connection = sqlite3.connect(self.path, timeout=1.0)
+            connection = sqlite3.connect(self.path, timeout=CATALOG_BUSY_TIMEOUT_SEC)
         try:
-            if not readonly:
-                connection.execute("PRAGMA journal_mode=WAL")
+            if readonly:
+                connection.execute("PRAGMA query_only = ON")
+            else:
+                mode = connection.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA synchronous=NORMAL")
             connection.row_factory = sqlite3.Row
             if readonly:
                 connection.execute("BEGIN")
             yield connection
+        except sqlite3.OperationalError as exc:
+            if _is_sqlite_lock_error(exc):
+                raise CatalogBusyError(
+                    "serve catalog is busy with another operation"
+                ) from exc
+            raise
         finally:
             connection.close()
 
     @contextmanager
-    def _workspace_writer_lease(self) -> Iterator[None]:
+    def _workspace_writer_lease(self, *, blocking: bool = False) -> Iterator[None]:
         lease_path = self.path.with_suffix(self.path.suffix + ".writer.lock")
         lease_path.parent.mkdir(parents=True, exist_ok=True)
         entered = False
         try:
             with blocking_file_lease(
-                lease_path, label="Catalog writer lock", blocking=False
+                lease_path, label="Catalog writer lock", blocking=blocking
             ):
                 entered = True
                 yield
@@ -1471,13 +2058,19 @@ class WorkspaceCatalog:
                 path.unlink()
             except FileNotFoundError:
                 pass
+            except PermissionError as exc:
+                raise CatalogBusyError(
+                    "serve catalog is busy with another operation"
+                ) from exc
 
     def _meta(self, connection: sqlite3.Connection, key: str) -> str | None:
         try:
             row = connection.execute(
                 "SELECT value FROM catalog_meta WHERE key = ?", (key,)
             ).fetchone()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            if _is_sqlite_lock_error(exc):
+                raise
             return None
         return str(row[0]) if row is not None else None
 

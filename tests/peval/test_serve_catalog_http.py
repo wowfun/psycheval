@@ -197,7 +197,29 @@ class ServeCatalogHttpTests(CatalogHttpTestCase):
                     {"source_keys": ["missing", source_key]},
                 )
                 self.assertEqual(status, 200)
-                self.assertEqual(json.loads(body)["source_keys"], [source_key])
+                resolved_body = json.loads(body)
+                self.assertEqual(resolved_body["source_keys"], [source_key])
+                self.assertIn(source_key, resolved_body["revisions"])
+
+                connect_calls = 0
+                original_connect = runtime.catalog._connect
+
+                def count_connect(*args, **kwargs):
+                    nonlocal connect_calls
+                    connect_calls += 1
+                    return original_connect(*args, **kwargs)
+
+                with patch.object(
+                    runtime.catalog, "_connect", side_effect=count_connect
+                ):
+                    status, _headers, body = self.request(
+                        server,
+                        "POST",
+                        "/api/source-key-resolutions",
+                        {"source_keys": ["missing", source_key]},
+                    )
+                self.assertEqual(status, 200)
+                self.assertEqual(connect_calls, 1)
 
                 status, _headers, body = self.request(
                     server, "GET", "/api/sources/missing"
@@ -217,7 +239,7 @@ class ServeCatalogHttpTests(CatalogHttpTestCase):
             try:
                 with patch.object(
                     runtime,
-                    "resolve_keys",
+                    "resolve_key_revisions",
                     side_effect=ValueError("internal resolver invariant"),
                 ):
                     status, _headers, body = self.request(

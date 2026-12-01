@@ -249,12 +249,18 @@ def register_comment_routes(app: FastAPI) -> None:
             holder["comments"] = comments
 
         try:
-            runtime.mutate("source-comments", [source_key], mutate)
+            runtime.mutate_sources(
+                "source-comments", [source_key], [str(row["source_ref"])], mutate
+            )
+            artifact_revision = runtime.catalog.resolve_key_revisions([source_key]).get(
+                source_key
+            )
         except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
             raise _translate_comment_error(exc) from exc
         return json_response(
             {
                 "source_key": source_key,
+                "artifact_revision": artifact_revision,
                 "comment": holder["comment"],
                 "comments": holder["comments"],
             },
@@ -297,12 +303,18 @@ def register_comment_routes(app: FastAPI) -> None:
             holder["comments"] = comments
 
         try:
-            runtime.mutate("source-comments", [source_key], mutate)
+            runtime.mutate_sources(
+                "source-comments", [source_key], [str(row["source_ref"])], mutate
+            )
+            artifact_revision = runtime.catalog.resolve_key_revisions([source_key]).get(
+                source_key
+            )
         except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
             raise _translate_comment_error(exc) from exc
         return json_response(
             {
                 "source_key": source_key,
+                "artifact_revision": artifact_revision,
                 "comment": holder["comment"],
                 "comments": holder["comments"],
             },
@@ -340,12 +352,18 @@ def register_comment_routes(app: FastAPI) -> None:
             )
 
         try:
-            runtime.mutate("source-comments", [source_key], mutate)
+            runtime.mutate_sources(
+                "source-comments", [source_key], [str(row["source_ref"])], mutate
+            )
+            artifact_revision = runtime.catalog.resolve_key_revisions([source_key]).get(
+                source_key
+            )
         except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
             raise _translate_comment_error(exc) from exc
         return json_response(
             {
                 "source_key": source_key,
+                "artifact_revision": artifact_revision,
                 "comments": holder["comments"],
             },
             headers={"X-Peval-Invalidations": "catalog"},

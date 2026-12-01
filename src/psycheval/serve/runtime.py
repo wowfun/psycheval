@@ -26,6 +26,7 @@ from psycheval.state import (
     ServeStateStore,
     WorkspaceCatalog,
 )
+from psycheval.state.catalog import ReconcileScope
 from psycheval.state.workspace_sources import WorkspaceSources
 from psycheval.timezones import resolve_timezone
 from psycheval.workspace_reports import WorkspaceReportLibrary
@@ -63,6 +64,7 @@ class ServeRuntime:
         self._jobs_thread = None
         self._closed = False
         self.catalog = WorkspaceCatalog(store, config)
+        self.catalog.open_keeper()
         self.workspace_reports = WorkspaceReportLibrary(
             store.paths.root,
             self._all_catalog_rows,
@@ -95,7 +97,10 @@ class ServeRuntime:
             self._loading = True
             self._ready.clear()
             try:
+                jobs_rev = self._jobs_digest()
                 self.catalog.reconcile()
+                with self._lock:
+                    self._jobs_revision = jobs_rev
                 if self.task_inventory.status()["generation"]:
                     self.task_inventory.refresh()
                 else:
@@ -129,18 +134,25 @@ class ServeRuntime:
         adapter_assignments: AdapterAssignments,
     ) -> None:
         error: str | None = None
+        jobs_rev: str | None = None
         try:
             loaded_inputs = load_serve_inputs(args, adapter_assignments, self.config)
             self.store.import_loaded_sources(loaded_inputs, self.config)
+            candidate_rev = self._jobs_digest()
             self.catalog.reconcile()
+            jobs_rev = candidate_rev
         except Exception as exc:  # noqa: BLE001 - background startup boundary.
             error = str(exc)
             if not self.catalog.has_generation:
                 try:
+                    candidate_rev = self._jobs_digest()
                     self.catalog.reconcile()
+                    jobs_rev = candidate_rev
                 except Exception:  # noqa: BLE001 - preserve the primary startup error.
                     pass
         with self._lock:
+            if jobs_rev is not None:
+                self._jobs_revision = jobs_rev
             self._loading = False
             self._load_error = error
             self._ready.set()
@@ -206,12 +218,13 @@ class ServeRuntime:
         self.task_inventory.close()
         self.acp.close()
         self.evaluation_reports.close()
+        self.catalog.close()
 
-    def jobs_list(self):
+    def _jobs_digest(self, items: Sequence[dict[str, Any]] | None = None) -> str:
         from psycheval.jobs.storage import digest
 
-        items = self.jobs.list()
-        revision = digest(
+        entries = self.jobs.list() if items is None else items
+        return digest(
             [
                 (
                     item["id"],
@@ -221,9 +234,13 @@ class ServeRuntime:
                     item.get("error"),
                     item.get("job_name"),
                 )
-                for item in items
+                for item in entries
             ]
         )
+
+    def jobs_list(self):
+        items = self.jobs.list()
+        revision = self._jobs_digest(items)
 
         def reconcile():
             try:
@@ -446,6 +463,9 @@ class ServeRuntime:
     def resolve_keys(self, keys: list[str]) -> list[str]:
         return self.catalog.resolve_keys(keys)
 
+    def resolve_key_revisions(self, keys: list[str]) -> tuple[int, dict[str, str]]:
+        return self.catalog.resolve_key_snapshot(keys)
+
     def report(
         self,
         *,
@@ -480,9 +500,32 @@ class ServeRuntime:
     ) -> dict[str, Any]:
         run, finished = self._task_mutation(change_type, action)
         try:
-            generation, result = self.catalog.mutate(run)
+            return self._mutate_catalog(
+                change_type, source_keys, lambda: self.catalog.mutate(run)
+            )
         finally:
             finished()
+
+    def mutate_sources(
+        self,
+        change_type: str,
+        source_keys: list[str],
+        source_refs: Sequence[str],
+        action: Callable[[], Any],
+    ) -> dict[str, Any]:
+        return self._mutate_catalog(
+            change_type,
+            source_keys,
+            lambda: self.catalog.mutate_sources(source_refs, action),
+        )
+
+    @staticmethod
+    def _mutate_catalog(
+        change_type: str,
+        source_keys: list[str],
+        execute: Callable[[], tuple[int, Any]],
+    ) -> dict[str, Any]:
+        generation, result = execute()
         payload: dict[str, Any] = {
             "generation": generation,
             "change": change_type,
@@ -496,11 +539,13 @@ class ServeRuntime:
         self,
         change_type: str,
         action: Callable[[], Any],
+        *,
+        reconcile_scope: ReconcileScope | None = None,
     ) -> dict[str, Any]:
         run, finished = self._task_mutation(change_type, action)
         try:
             result, operation = self.catalog.mutate_with_background_reconcile(
-                change_type, run
+                change_type, run, reconcile_scope=reconcile_scope
             )
         finally:
             finished()
@@ -515,10 +560,16 @@ class ServeRuntime:
         operation_type: str,
         items: Sequence[Any],
         action: Callable[[Any], Any],
+        *,
+        reconcile_scope: ReconcileScope | None = None,
     ) -> OperationStatus:
         run, finished = self._task_mutation(operation_type, action)
         return self.catalog.start_operation(
-            operation_type, items, run, on_finished=finished
+            operation_type,
+            items,
+            run,
+            on_finished=finished,
+            reconcile_scope=reconcile_scope,
         )
 
     def _task_mutation(self, kind, action):

@@ -65,9 +65,23 @@ outside the Task package inputs do not affect the signature. Task safety checks
 still detect links and special files. Source files remain authoritative.
 
 A valid previous generation stays readable during startup and reconciliation.
+Catalog read transactions use WAL shared-memory `query_only` connections, and
+the serve runtime retains one idle WAL keeper connection across requests while
+checkpointing full generation builds passively so concurrent reads and writes do
+not contend on close-time WAL teardown or read-only fallback locks.
 Changed projections are staged while checking evidence. The catalog takes the
-SQLite write lock to publish rows and dependency records together; a failed reconciliation retains the previous generation. An absent
-or incompatible cache requires a complete initial build. The workspace
+SQLite write lock to publish rows and dependency records together; a failed reconciliation retains the previous generation.
+Source-scoped overlay mutations (notes, alias, category, tags, state, review
+comments, and single-source refresh or deletion) reproject only the targeted
+sources without discovering new external Job or Trial directories; Task-scoped
+workbench mutations check already-indexed Trials whose mount references the
+affected Dataset while reusing unchanged candidate fingerprints. Full source
+discovery runs on startup, explicit Refresh,
+source imports, Job archival, managed-run state transitions, and Dataset or
+Mount configuration changes. An absent
+or incompatible cache is initialized or rebuilt only after revalidating under
+the cross-process writer lease; lock contention and concurrent initialization
+never delete a valid existing cache. The workspace
 [refresh and progress contract](workspace.md#catalog-refresh) owns browser behavior.
 
 | Data | Authority | Mutation rule |

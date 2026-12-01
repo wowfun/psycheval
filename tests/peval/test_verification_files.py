@@ -547,3 +547,95 @@ def test_guest_and_admin_http_read_share_the_same_files(
         thread.join(timeout=5)
         runtime.close()
         store.close()
+
+
+def test_verification_file_reads_succeed_concurrently_during_catalog_reconciles(
+    tmp_path,
+):
+    from tests.peval.test_harbor_evidence import write_evidence_trial, write_task
+
+    dataset_dir = tmp_path / "ds"
+    write_task(dataset_dir / "t1", "org/t1")
+    jobs_dir = tmp_path / "jobs"
+    trial = jobs_dir / "job-1/trial-1"
+    write_evidence_trial(
+        trial,
+        config_task={"path": str(dataset_dir / "t1")},
+        result={"task_name": "org/t1", "verifier_result": {"rewards": {"reward": 1.0}}},
+    )
+    (trial / "verifier").mkdir(parents=True, exist_ok=True)
+    (trial / "verifier/reward.json").write_text('{"reward":1}', encoding="utf-8")
+    workspace_dir = tmp_path / "workspace"
+    store = open_workspace_state(str(workspace_dir))
+    runtime = ServeRuntime(
+        store,
+        ToolConfig(
+            workspace_root=str(workspace_dir),
+            harbor_datasets=(HarborDataset(id="ds", path=str(dataset_dir)),),
+            harbor_mounts=(
+                HarborMount(id="jobs", path=str(jobs_dir), dataset_ids=("ds",)),
+            ),
+        ),
+    )
+    assert runtime.catalog._keeper_connection is not None
+    server = LocalHTTPServer(
+        ("127.0.0.1", 0), make_handler(runtime, access=ServeAccess(None))
+    )
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    def request_get(path: str) -> tuple[int, bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    try:
+        status, body = request_get("/api/catalog")
+        assert status == 200
+        key = json.loads(body)["items"][0]["source_key"]
+        status, tree_body = request_get(f"/api/verification-files/{key}")
+        assert status == 200
+        tree = json.loads(tree_body)["tree"]
+        reward_row = next(row for row in tree if row["path"] == "verifier/reward.json")
+        verify_path = f"/api/verification-files/{key}/{reward_row['id']}"
+        source_ref = str(runtime.catalog.row_for_key(key)["source_ref"])
+
+        stop = threading.Event()
+        failures: list[str] = []
+
+        def http_reader() -> None:
+            while not stop.is_set():
+                code, raw = request_get(verify_path)
+                if code != 200 or json.loads(raw).get("content") != '{"reward":1}':
+                    failures.append(f"unexpected {code}: {raw[:120]!r}")
+                    stop.set()
+                    return
+
+        readers = [threading.Thread(target=http_reader, daemon=True) for _ in range(3)]
+        for reader in readers:
+            reader.start()
+        try:
+            for idx in range(6):
+                if stop.is_set():
+                    break
+                if idx % 2 == 0:
+                    runtime.catalog.reconcile()
+                else:
+                    runtime.mutate_sources(
+                        "source-comments", [key], [source_ref], lambda: None
+                    )
+        finally:
+            stop.set()
+            for reader in readers:
+                reader.join(timeout=5)
+        assert failures == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
+        runtime.close()
+        store.close()

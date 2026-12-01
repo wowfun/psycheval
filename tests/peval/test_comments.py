@@ -1298,3 +1298,185 @@ def test_delete_purge_and_failed_rename_maintain_scoring_comment_integrity(
     finally:
         runtime.close()
         state.close()
+
+
+def test_targeted_trial_overlay_mutations_do_not_discover_new_external_trials(
+    tmp_path: Path,
+) -> None:
+    from tests.peval.serve_state_support import wait_catalog_operation
+
+    _native, office, jobs, _trial = _setup_workspace(tmp_path)
+    state = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
+    access = ServeAccess("admin-secret", annotator_password="ann-secret")
+    app = create_app(runtime, access)
+
+    try:
+        with TestClient(app) as client:
+            origin = {"Origin": "http://testserver"}
+            assert (
+                client.post(
+                    "/api/session",
+                    json={"role": "admin", "password": "admin-secret"},
+                    headers=origin,
+                ).status_code
+                == 200
+            )
+            initial_page = client.get("/api/catalog").json()
+            initial_total = initial_page["total"]
+            harbor_item = next(
+                item
+                for item in initial_page["items"]
+                if item.get("kind") == "harbor-trial"
+            )
+            source_key = harbor_item["source_key"]
+            rev_before = harbor_item["artifact_revision"]
+
+            # Simulate an external process writing a brand-new Trial into mounted jobs/.
+            external_trial = jobs / "eval-job" / "external-new-trial"
+            write_evidence_trial(
+                external_trial,
+                config_task={"path": str(office / "tasks/office-one")},
+                result={
+                    "task_name": "workbuddy/office-one",
+                    "verifier_result": {"rewards": {"reward": 1.0}},
+                },
+            )
+
+            # 1. Comment create/update/delete only reproject target source_ref.
+            created = client.post(
+                f"/api/source-comments/{source_key}",
+                json={"body": "Targeted comment"},
+                headers=origin,
+            )
+            assert created.status_code == 201
+            created_body = created.json()
+            assert created_body["artifact_revision"] != rev_before
+            cid = created_body["comment"]["id"]
+            crev = created_body["comment"]["revision"]
+
+            updated = client.patch(
+                f"/api/source-comments/{source_key}/{cid}",
+                json={"body": "Targeted comment edited"},
+                headers={**origin, "If-Match": f'"{crev}"'},
+            )
+            assert updated.status_code == 200
+            assert (
+                updated.json()["artifact_revision"] != created_body["artifact_revision"]
+            )
+
+            # 2. Alias, category, tags, and notes edits also stay scoped to target source_ref.
+            patched = client.patch(
+                f"/api/sources/{source_key}",
+                json={
+                    "alias": "Pinned Trial",
+                    "category": "tier-1",
+                    "tags": ["focused"],
+                    "notes": "Scoped note body",
+                },
+                headers=origin,
+            )
+            assert patched.status_code == 200
+            patched_rev = patched.json()["artifact_revision"]
+
+            after_mutations = client.get("/api/catalog").json()
+            assert after_mutations["total"] == initial_total
+            updated_row = next(
+                item
+                for item in after_mutations["items"]
+                if item["source_key"] == source_key
+            )
+            assert updated_row["source_alias"] == "Pinned Trial"
+            assert updated_row["source_category"] == "tier-1"
+            assert "focused" in updated_row["source_tags"]
+            assert updated_row["review_comment_count"] == 1
+            assert updated_row["artifact_revision"] == patched_rev
+
+            resolutions = client.post(
+                "/api/source-key-resolutions",
+                json={"source_keys": [source_key]},
+                headers=origin,
+            ).json()
+            assert resolutions["source_keys"] == [source_key]
+            assert resolutions["revisions"] == {source_key: patched_rev}
+
+            # 3. Explicit Refresh discovers the externally written Trial.
+            discover = client.post(
+                "/api/source-discovery-operations", json={}, headers=origin
+            )
+            assert discover.status_code == 202
+            wait_catalog_operation(runtime.catalog, discover.json()["id"])
+            refreshed_page = client.get("/api/catalog").json()
+            assert refreshed_page["total"] == initial_total + 1
+    finally:
+        runtime.close()
+        state.close()
+
+
+def test_deleting_last_comment_on_missing_retained_trial_returns_200_and_prunes_row(
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    _native, _office, _jobs, trial = _setup_workspace(tmp_path)
+    state = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
+    access = ServeAccess("admin-secret")
+    app = create_app(runtime, access)
+
+    try:
+        with TestClient(app) as client:
+            origin = {"Origin": "http://testserver"}
+            assert (
+                client.post(
+                    "/api/session",
+                    json={"role": "admin", "password": "admin-secret"},
+                    headers=origin,
+                ).status_code
+                == 200
+            )
+            initial_items = client.get("/api/catalog").json()["items"]
+            harbor_item = next(
+                item for item in initial_items if item.get("kind") == "harbor-trial"
+            )
+            source_key = harbor_item["source_key"]
+
+            created = client.post(
+                f"/api/source-comments/{source_key}",
+                json={"body": "Retain this missing Trial"},
+                headers=origin,
+            )
+            assert created.status_code == 201
+            comment = created.json()["comment"]
+
+            # Remove the Trial on disk and reconcile: row stays solely as an unreadable retained row.
+            shutil.rmtree(trial)
+            runtime.catalog.reconcile()
+            retained_items = client.get(
+                "/api/catalog?state=all&surface=sources"
+            ).json()["items"]
+            retained_row = next(
+                item for item in retained_items if item["source_key"] == source_key
+            )
+            assert retained_row["readable"] is False
+            assert retained_row["review_comment_count"] == 1
+
+            # Deleting the last comment prunes the row without raising KeyError / HTTP 404.
+            deleted = client.delete(
+                f"/api/source-comments/{source_key}/{comment['id']}",
+                headers={**origin, "If-Match": f'"{comment["revision"]}"'},
+            )
+            assert deleted.status_code == 200, deleted.text
+            assert deleted.headers.get("X-Peval-Invalidations") == "catalog"
+            assert deleted.json()["artifact_revision"] is None
+
+            remaining_keys = {
+                item["source_key"]
+                for item in client.get("/api/catalog?state=all&surface=sources").json()[
+                    "items"
+                ]
+            }
+            assert source_key not in remaining_keys
+    finally:
+        runtime.close()
+        state.close()

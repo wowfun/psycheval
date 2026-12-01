@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any
+from typing import Any, Iterable
 
 from psycheval.evaluation_report_identity import evaluation_report_ref
 
@@ -40,24 +40,96 @@ def evaluation_report_location(
 def replace_evaluation_report_projection(connection: sqlite3.Connection) -> None:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in connection.execute(
-        "SELECT source_key, source_ref, row_json FROM cells ORDER BY source_ref"
+        """
+        SELECT source_key, source_ref, row_json
+        FROM cells
+        WHERE json_extract(row_json, '$.evaluation_report_present') = 1
+        ORDER BY source_ref
+        """
     ):
-        row = json.loads(str(record["row_json"]))
-        if row.get("evaluation_report_present") is not True:
-            continue
-        source_ref = str(record["source_ref"])
-        canonical_ref = _canonical_source_ref(source_ref)
-        if canonical_ref is None:
-            continue
-        grouped.setdefault(canonical_ref, []).append(
-            {
-                **row,
-                "source_key": str(record["source_key"]),
-                "source_ref": source_ref,
-            }
-        )
+        _collect_report_record(grouped, record)
 
     connection.execute("DELETE FROM evaluation_reports")
+    _insert_grouped_evaluation_reports(connection, grouped)
+
+
+def replace_evaluation_report_projection_for_refs(
+    connection: sqlite3.Connection,
+    source_refs: Iterable[str],
+) -> None:
+    canonical_refs = sorted(
+        {
+            canonical
+            for raw_ref in source_refs
+            if (canonical := _canonical_source_ref(str(raw_ref or "").strip()))
+            is not None
+        }
+    )
+    if not canonical_refs:
+        return
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(canonical_refs), 500):
+        chunk = canonical_refs[start : start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        connection.execute(
+            f"DELETE FROM evaluation_reports WHERE source_ref IN ({placeholders})",
+            chunk,
+        )
+        for record in connection.execute(
+            f"""
+            SELECT source_key, source_ref, row_json
+            FROM cells
+            WHERE source_ref IN ({placeholders})
+              AND json_extract(row_json, '$.evaluation_report_present') = 1
+            """,
+            chunk,
+        ):
+            _collect_report_record(grouped, record)
+
+    for canonical_ref in canonical_refs:
+        if not canonical_ref.startswith("harbor/"):
+            continue
+        prefix_start = f"{canonical_ref}/steps/"
+        prefix_end = f"{canonical_ref}/steps0"
+        for record in connection.execute(
+            """
+            SELECT source_key, source_ref, row_json
+            FROM cells
+            WHERE source_ref >= ? AND source_ref < ?
+              AND json_extract(row_json, '$.evaluation_report_present') = 1
+            """,
+            (prefix_start, prefix_end),
+        ):
+            _collect_report_record(grouped, record)
+
+    _insert_grouped_evaluation_reports(connection, grouped)
+
+
+def _collect_report_record(
+    grouped: dict[str, list[dict[str, Any]]],
+    record: sqlite3.Row,
+) -> None:
+    row = json.loads(str(record["row_json"]))
+    if row.get("evaluation_report_present") is not True:
+        return
+    source_ref = str(record["source_ref"])
+    canonical_ref = _canonical_source_ref(source_ref)
+    if canonical_ref is None:
+        return
+    grouped.setdefault(canonical_ref, []).append(
+        {
+            **row,
+            "source_key": str(record["source_key"]),
+            "source_ref": source_ref,
+        }
+    )
+
+
+def _insert_grouped_evaluation_reports(
+    connection: sqlite3.Connection,
+    grouped: dict[str, list[dict[str, Any]]],
+) -> None:
     for source_ref, rows in grouped.items():
         rows.sort(key=_source_sort_key)
         source_keys = list(

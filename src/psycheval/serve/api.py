@@ -195,6 +195,7 @@ from psycheval.serve.visibility import (
     project_harbor_text_file,
 )
 from psycheval.state import CatalogBusyError, CatalogSummaryCapacityError
+from psycheval.state.catalog import ReconcileScope
 from psycheval.timezones import resolve_timezone
 from psycheval.workspace_reports import (
     ReportDeletionCommittedError,
@@ -801,10 +802,12 @@ def _register_catalog_routes(app: FastAPI) -> None:
     @access(GUEST_ACCESS)
     def resolve_source_keys(request: Request, body: SourceKeysRequest) -> JSONResponse:
         runtime: ServeRuntime = request.app.state.runtime
+        generation, revisions = runtime.resolve_key_revisions(body.source_keys)
         return _json(
             {
-                "generation": runtime.catalog.generation,
-                "source_keys": runtime.resolve_keys(body.source_keys),
+                "generation": generation,
+                "source_keys": list(revisions),
+                "revisions": revisions,
             }
         )
 
@@ -942,7 +945,9 @@ def _register_source_routes(app: FastAPI) -> None:
                 runtime.store.set_source_active_row(row, body.active)
 
         try:
-            runtime.mutate("source-update", [source_key], mutate)
+            runtime.mutate_sources(
+                "source-update", [source_key], [str(row["source_ref"])], mutate
+            )
             detail = runtime.detail(source_key).to_dict()
         except ValueError as exc:
             raise ProblemException(400, str(exc)) from exc
@@ -1010,6 +1015,9 @@ def _register_source_routes(app: FastAPI) -> None:
             "activate" if body.active else "archive",
             rows,
             lambda row: source_state_operation(runtime.store, row, body.active),
+            reconcile_scope=ReconcileScope.sources(
+                str(row["source_ref"]) for row in rows
+            ),
         )
         return _operation_response(operation)
 
@@ -1025,6 +1033,9 @@ def _register_source_routes(app: FastAPI) -> None:
             "source-refresh",
             rows,
             lambda row: refresh_source_operation(runtime.store, runtime.config, row),
+            reconcile_scope=ReconcileScope.sources(
+                str(row["source_ref"]) for row in rows
+            ),
         )
         return _operation_response(operation)
 
@@ -1041,6 +1052,9 @@ def _register_source_routes(app: FastAPI) -> None:
             "source-delete",
             rows,
             lambda row: delete_source_operation(runtime.store, row),
+            reconcile_scope=ReconcileScope.sources(
+                str(row["source_ref"]) for row in rows
+            ),
         )
         return _operation_response(operation)
 

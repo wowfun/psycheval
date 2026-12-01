@@ -1639,6 +1639,288 @@ class WorkspaceCatalogTests(unittest.TestCase):
                 report_builder.assert_not_called()
             store.close()
 
+    def test_prepare_database_is_readonly_when_healthy_and_never_deletes_on_lock(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_cell(root, 1)
+            store, catalog = self.catalog(root)
+            try:
+                catalog.reconcile()
+                self.assertEqual(catalog.query(CatalogQuery()).total, 1)
+
+                connect_modes: list[bool] = []
+                original_connect = WorkspaceCatalog._connect
+
+                def record_connect(inst, *, readonly: bool = False):
+                    connect_modes.append(readonly)
+                    return original_connect(inst, readonly=readonly)
+
+                with patch.object(WorkspaceCatalog, "_connect", record_connect):
+                    reopened = WorkspaceCatalog(store, catalog.config)
+                self.assertEqual(connect_modes, [True])
+                self.assertEqual(reopened.query(CatalogQuery()).total, 1)
+
+                with (
+                    patch.object(
+                        WorkspaceCatalog,
+                        "_connect",
+                        side_effect=sqlite3.OperationalError("database is locked"),
+                    ),
+                    patch.object(
+                        WorkspaceCatalog, "_delete_database_files"
+                    ) as delete_files,
+                ):
+                    with self.assertRaises(CatalogBusyError):
+                        WorkspaceCatalog(store, catalog.config)
+                    delete_files.assert_not_called()
+                self.assertEqual(catalog.query(CatalogQuery()).total, 1)
+            finally:
+                catalog.close()
+                store.close()
+
+    def test_concurrent_reconcile_external_init_and_row_for_key_never_lock(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx in range(12):
+                self.write_cell(root, idx, text=f"concurrent-trial-{idx}")
+            store, catalog = self.catalog(root)
+            catalog.open_keeper()
+            try:
+                catalog.reconcile()
+                items = catalog.query(CatalogQuery()).items
+                source_keys = [item.source_key for item in items]
+                source_refs = [str(item.payload["source_ref"]) for item in items]
+                stop = threading.Event()
+                errors: list[BaseException] = []
+
+                def reader(worker_id: int) -> None:
+                    try:
+                        step = 0
+                        while not stop.is_set():
+                            key = source_keys[(worker_id + step) % len(source_keys)]
+                            row = catalog.row_for_key(key)
+                            self.assertEqual(row["source_key"], key)
+                            if step % 3 == 0:
+                                self.assertEqual(
+                                    catalog.query(CatalogQuery()).total,
+                                    len(source_keys),
+                                )
+                            if step % 5 == 0:
+                                ext = WorkspaceCatalog(store, catalog.config)
+                                self.assertEqual(
+                                    ext.row_for_key(key)["source_key"], key
+                                )
+                            step += 1
+                    except BaseException as exc:  # noqa: BLE001
+                        errors.append(exc)
+                        stop.set()
+
+                threads = [
+                    threading.Thread(target=reader, args=(i,), daemon=True)
+                    for i in range(4)
+                ]
+                for thread in threads:
+                    thread.start()
+                try:
+                    for round_idx in range(8):
+                        if stop.is_set():
+                            break
+                        if round_idx % 2 == 0:
+                            catalog.reconcile()
+                        else:
+                            ref = source_refs[round_idx % len(source_refs)]
+                            catalog.mutate_sources([ref], lambda: None)
+                finally:
+                    stop.set()
+                    for thread in threads:
+                        thread.join(timeout=5)
+                self.assertEqual(errors, [])
+            finally:
+                catalog.close()
+                store.close()
+
+    def test_concurrent_catalog_initializers_serialize_rebuild_without_clobbering_valid_db(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_cell(root, 1)
+            store, catalog = self.catalog(root)
+            try:
+                catalog.reconcile()
+                with catalog._connect() as connection:
+                    connection.execute(
+                        "UPDATE catalog_meta SET value = '0' WHERE key = 'schema_version'"
+                    )
+                    connection.commit()
+                catalog.close()
+
+                barrier = threading.Barrier(2)
+                delete_count = 0
+                original_delete = WorkspaceCatalog._delete_database_files
+                original_inspect = WorkspaceCatalog._inspect_database_state
+                entered = threading.Event()
+
+                def counting_delete(inst: WorkspaceCatalog) -> None:
+                    nonlocal delete_count
+                    delete_count += 1
+                    original_delete(inst)
+
+                def synchronized_inspect(inst: WorkspaceCatalog) -> tuple[bool, bool]:
+                    result = original_inspect(inst)
+                    if not entered.is_set() and result == (False, True):
+                        try:
+                            barrier.wait(timeout=5)
+                        except threading.BrokenBarrierError:
+                            pass
+                        entered.set()
+                    return result
+
+                errors: list[BaseException] = []
+                instances: list[WorkspaceCatalog] = []
+
+                def init_worker() -> None:
+                    try:
+                        instances.append(WorkspaceCatalog(store, catalog.config))
+                    except BaseException as exc:  # noqa: BLE001
+                        errors.append(exc)
+
+                with (
+                    patch.object(
+                        WorkspaceCatalog, "_delete_database_files", counting_delete
+                    ),
+                    patch.object(
+                        WorkspaceCatalog,
+                        "_inspect_database_state",
+                        synchronized_inspect,
+                    ),
+                ):
+                    threads = [threading.Thread(target=init_worker) for _ in range(2)]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join(timeout=10)
+
+                self.assertEqual(errors, [])
+                self.assertEqual(len(instances), 2)
+                self.assertEqual(delete_count, 1)
+                for inst in instances:
+                    inst.close()
+            finally:
+                store.close()
+
+    def test_scoped_reprojection_reuses_unchanged_trial_fingerprints_and_skips_metric_rewrite_on_overlay(
+        self,
+    ) -> None:
+        from psycheval.config import HarborDataset, HarborMount
+        from psycheval.state import WorkspaceSources
+        from psycheval.state.catalog import ReconcileScope
+        from tests.harbor.test_task_scoring import task as write_harbor_task
+        from tests.peval.test_harbor_evidence import write_evidence_trial
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ds_dir = root / "datasets/ds"
+            write_harbor_task(ds_dir / "t1")
+            jobs_dir = root / "jobs"
+            trials: list[Path] = []
+            for idx in range(3):
+                trial_dir = jobs_dir / "job-1" / f"trial-{idx}"
+                write_evidence_trial(
+                    trial_dir,
+                    config_task={"path": str(ds_dir / "t1")},
+                    result={
+                        "task_name": "local/t1",
+                        "verifier_result": {"rewards": {"reward": 1.0}},
+                    },
+                )
+                trials.append(trial_dir)
+
+            store = open_workspace_state(str(root / "workspace"))
+            config = ToolConfig(
+                workspace_root=str(root / "workspace"),
+                harbor_datasets=(HarborDataset(id="ds", path=str(ds_dir)),),
+                harbor_mounts=(
+                    HarborMount(id="jobs", path=str(jobs_dir), dataset_ids=("ds",)),
+                ),
+            )
+            catalog = WorkspaceCatalog(store, config)
+            try:
+                catalog.reconcile()
+                items = catalog.query(CatalogQuery()).items
+                self.assertEqual(len(items), 3)
+
+                # Touch only trial-0's result.json; trial-1 and trial-2 keep identical fingerprints.
+                result_path = trials[0] / "result.json"
+                before_stat = result_path.stat()
+                payload = json.loads(result_path.read_text(encoding="utf-8"))
+                payload["verifier_result"]["rewards"]["reward"] = 0.125
+                result_path.write_text(json.dumps(payload), encoding="utf-8")
+                os.utime(
+                    result_path,
+                    ns=(
+                        before_stat.st_atime_ns,
+                        before_stat.st_mtime_ns + 1_000_000_000,
+                    ),
+                )
+
+                loaded_refs: list[str] = []
+                original_load = WorkspaceSources.load
+
+                def spy_load(inst, candidate):
+                    loaded_refs.append(candidate.source_ref)
+                    return original_load(inst, candidate)
+
+                progress_updates: list[tuple[str, int, int | None]] = []
+                original_scan_update = catalog._scan_update
+
+                def spy_scan_update(
+                    phase: str, completed: int, total: int | None
+                ) -> None:
+                    progress_updates.append((phase, completed, total))
+                    original_scan_update(phase, completed, total)
+
+                with (
+                    patch.object(WorkspaceSources, "load", spy_load),
+                    patch.object(catalog, "_scan_update", spy_scan_update),
+                ):
+                    op = catalog.start_operation(
+                        "harbor-config",
+                        (),
+                        lambda _: None,
+                        reconcile_scope=ReconcileScope.datasets(["ds"]),
+                    )
+                    finished_op = wait_catalog_operation(catalog, op.operation_id)
+                    self.assertEqual(finished_op.state, "completed")
+
+                self.assertEqual(loaded_refs, ["harbor/jobs/job-1/trial-0"])
+                self.assertIn(("checking", 3, 3), progress_updates)
+
+                # Overlay-only mutation does not rewrite metric_registry when numeric metrics are unchanged.
+                target_ref = "harbor/jobs/job-1/trial-1"
+                trial1_row = next(
+                    item.payload
+                    for item in catalog.query(CatalogQuery()).items
+                    if item.payload["source_ref"] == target_ref
+                )
+                with patch.object(
+                    WorkspaceCatalog,
+                    "_refresh_metric_registry",
+                    wraps=WorkspaceCatalog._refresh_metric_registry,
+                ) as metric_spy:
+                    catalog.mutate_sources(
+                        [target_ref],
+                        lambda: store.set_source_alias_row(trial1_row, "Overlay-Only"),
+                    )
+                metric_spy.assert_not_called()
+            finally:
+                catalog.close()
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

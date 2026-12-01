@@ -3,8 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any
 
 from psycheval._harbor_datasets import resolve_harbor_datasets_for_mount
 from psycheval._state.annotations import optional_str
@@ -480,16 +481,287 @@ class WorkspaceSources:
                 ),
                 include_evaluation_report=include_evaluation_report,
             )
-        if not include_evaluation_report and not wanted.startswith("runs/jobs/"):
-            candidate = self._local_candidate_for_ref(wanted)
-            return self.load(candidate, include_evaluation_report=False)
-        for candidate in self.discover():
-            if candidate.source_ref == wanted:
-                return self.load(
-                    candidate,
-                    include_evaluation_report=include_evaluation_report,
-                )
-        raise ValueError(f"unknown source reference: {wanted}")
+        candidate = self._local_candidate_for_ref(
+            wanted,
+            include_evaluation_report=include_evaluation_report,
+        )
+        return self.load(
+            candidate,
+            include_evaluation_report=include_evaluation_report,
+        )
+
+    def candidates_for_existing_ref(
+        self,
+        source_ref: str,
+    ) -> list[SourceCandidate]:
+        """Resolve current candidates for one known root ref without scanning mounts."""
+        wanted = str(source_ref or "").strip()
+        if not wanted:
+            return []
+        return self.candidates_for_existing_refs((wanted,)).get(wanted, [])
+
+    def candidates_for_existing_refs(
+        self,
+        source_refs: Iterable[str],
+    ) -> dict[str, list[SourceCandidate]]:
+        """Resolve current candidates for known root refs with shared mount/job state."""
+        from dataclasses import replace
+
+        from .collections import CollectionStore
+        from .jobs import plugin_candidate_for_ref, variant_index
+
+        targets: list[str] = []
+        seen: set[str] = set()
+        has_harbor = False
+        for raw_ref in source_refs:
+            wanted = str(raw_ref or "").strip()
+            if not wanted or wanted in seen:
+                continue
+            seen.add(wanted)
+            targets.append(wanted)
+            if wanted.startswith(f"{HARBOR_OVERLAY_ROOT}/"):
+                has_harbor = True
+        if not targets:
+            return {}
+
+        if has_harbor:
+            self._reject_legacy_harbor_projections()
+            overlay_root = self.workspace_root / HARBOR_OVERLAY_ROOT
+            if overlay_root.is_symlink():
+                raise ValueError("workspace Harbor overlay root must not be a symlink")
+            collections = CollectionStore(self.workspace_root)
+            variants = variant_index(self.workspace_root)
+            bound_refs = self._bound_harbor_refs()
+        else:
+            collections = None
+            variants = {}
+            bound_refs = set()
+
+        mount_contexts: dict[str, dict[str, Any] | None] = {}
+        task_indexes: dict[tuple[Any, ...], HarborTaskIndex] = {}
+        job_cache = HarborJobCache()
+        resolved_by_ref: dict[str, list[SourceCandidate]] = {}
+
+        for wanted in targets:
+            if wanted.startswith("runs/jobs/"):
+                try:
+                    resolved_by_ref[wanted] = [
+                        plugin_candidate_for_ref(self.workspace_root, wanted)
+                    ]
+                except FileNotFoundError:
+                    resolved_by_ref[wanted] = []
+                except ValueError as exc:
+                    if "unknown harness source reference" in str(exc):
+                        resolved_by_ref[wanted] = []
+                    else:
+                        raise
+                continue
+
+            if not wanted.startswith(f"{HARBOR_OVERLAY_ROOT}/"):
+                resolved_by_ref[wanted] = self._existing_local_candidates(wanted)
+                continue
+
+            parts = wanted.split("/")
+            if len(parts) < 4:
+                resolved_by_ref[wanted] = []
+                continue
+            root_ref = "/".join(parts[:4])
+            self.overlay_dir(root_ref)
+            mount_id, job_name, trial_name = parts[1:4]
+            context = self._harbor_mount_context(
+                mount_id,
+                mount_contexts=mount_contexts,
+                task_indexes=task_indexes,
+            )
+            if context is None:
+                resolved_by_ref[wanted] = []
+                continue
+            mount = context["mount"]
+            assert collections is not None
+            if collections.archived(Path(mount.path) / job_name):
+                resolved_by_ref[wanted] = []
+                continue
+
+            retained_refs = self._retained_harbor_refs_for_root(
+                root_ref,
+                bound_refs=bound_refs,
+            )
+            if context["diagnostic"] is not None:
+                resolved_by_ref[wanted] = [
+                    self._missing_harbor_candidate(ref, mount) for ref in retained_refs
+                ]
+                continue
+
+            root: Path = context["root"]
+            trial_dir = self._existing_harbor_trial_dir(root, job_name, trial_name)
+            if trial_dir is None:
+                resolved_by_ref[wanted] = [
+                    self._missing_harbor_candidate(ref, mount) for ref in retained_refs
+                ]
+                continue
+
+            candidates = self._harbor_trial_candidates(
+                mount,
+                job_name,
+                trial_name,
+                trial_dir,
+                root,
+                context["task_index"],
+                context["dataset_paths"],
+                job_cache=job_cache,
+                include_evaluation_report=True,
+            )
+            projection = variants.get((job_name, trial_name), {})
+            candidates = [
+                replace(candidate, projection=projection) for candidate in candidates
+            ]
+            present = {candidate.source_ref for candidate in candidates}
+            candidates.extend(
+                self._missing_harbor_candidate(ref, mount)
+                for ref in retained_refs
+                if ref not in present
+            )
+            resolved_by_ref[wanted] = candidates
+
+        return resolved_by_ref
+
+    def _existing_local_candidates(self, source_ref: str) -> list[SourceCandidate]:
+        parts = source_ref.split("/")
+        if len(parts) < 2 or any(part in {"", ".", ".."} for part in parts):
+            raise ValueError(f"unknown source reference: {source_ref}")
+        if parts[1] != self.config.analysis_eval_slug:
+            return []
+        path = self.annotation_dir(source_ref)
+        if _path_has_symlink(path):
+            raise ValueError(f"source directory must not contain symlinks: {path}")
+        if not path.exists():
+            return []
+        if not path.is_dir():
+            raise ValueError(f"source path is not a directory: {path}")
+        artifacts = trial_artifacts(path)
+        state_path = path / SOURCE_STATE_DIR / SOURCE_STATE_FILENAME
+        if not (
+            _regular_file(artifacts.trajectory_path)
+            and _regular_file(artifacts.meta_path)
+        ) and not (
+            _regular_file(state_path) or _regular_file(path / HARBOR_ANALYSIS_MD_FILE)
+        ):
+            return []
+        return [
+            SourceCandidate(
+                source_ref=source_ref,
+                kind="artifact-cell",
+                path=path,
+                fingerprint=_fingerprint(path, LOCAL_FINGERPRINT_FILES),
+            )
+        ]
+
+    def _harbor_mount_context(
+        self,
+        mount_id: str,
+        *,
+        mount_contexts: dict[str, dict[str, Any] | None],
+        task_indexes: dict[tuple[Any, ...], HarborTaskIndex],
+    ) -> dict[str, Any] | None:
+        if mount_id in mount_contexts:
+            return mount_contexts[mount_id]
+        mount = next(
+            (item for item in self.config.harbor_mounts if item.id == mount_id),
+            None,
+        )
+        if mount is None:
+            mount_contexts[mount_id] = None
+            return None
+        datasets_by_id = {
+            dataset.id: dataset for dataset in self.config.harbor_datasets
+        }
+        mount_datasets = tuple(
+            datasets_by_id[dataset_id]
+            for dataset_id in mount.dataset_ids
+            if dataset_id in datasets_by_id
+        )
+        validate_harbor_mount_paths((mount,), mount_datasets)
+        lexical_root = Path(os.path.abspath(Path(mount.path).expanduser()))
+        diagnostic = self._mount_diagnostic(lexical_root)
+        if diagnostic is not None:
+            context: dict[str, Any] = {
+                "mount": mount,
+                "diagnostic": diagnostic,
+                "root": None,
+                "dataset_paths": (),
+                "task_index": None,
+            }
+            mount_contexts[mount_id] = context
+            return context
+        root = lexical_root.resolve()
+        resolved_datasets = resolve_harbor_datasets_for_mount(self.config, mount)
+        dataset_paths = tuple(str(item.task_root) for item in resolved_datasets)
+        formats = tuple(item.format for item in resolved_datasets)
+        task_key = (dataset_paths, formats)
+        if task_key not in task_indexes:
+            task_indexes[task_key] = read_harbor_task_index(
+                dataset_paths,
+                dataset_formats=formats,
+            )
+        context = {
+            "mount": mount,
+            "diagnostic": None,
+            "root": root,
+            "dataset_paths": dataset_paths,
+            "task_index": task_indexes[task_key],
+        }
+        mount_contexts[mount_id] = context
+        return context
+
+    def _existing_harbor_trial_dir(
+        self, root: Path, job_name: str, trial_name: str
+    ) -> Path | None:
+        job_dir = root / job_name
+        _assert_safe_descendant(root, job_dir, label="Harbor Job")
+        if _path_has_symlink(job_dir):
+            raise ValueError(f"Harbor Job directory must not be a symlink: {job_dir}")
+        if not job_dir.exists():
+            return None
+        if not job_dir.is_dir():
+            raise ValueError(f"Harbor Job path is not a directory: {job_dir}")
+        trial_dir = job_dir / trial_name
+        _assert_safe_descendant(job_dir, trial_dir, label="Harbor Trial")
+        if _path_has_symlink(trial_dir):
+            raise ValueError(
+                f"Harbor Trial directory must not be a symlink: {trial_dir}"
+            )
+        if not trial_dir.exists():
+            return None
+        if not trial_dir.is_dir():
+            raise ValueError(f"Harbor Trial path is not a directory: {trial_dir}")
+        if not _looks_like_trial(trial_dir):
+            return None
+        return trial_dir
+
+    def _retained_harbor_refs_for_root(
+        self,
+        root_ref: str,
+        *,
+        bound_refs: set[str] | None = None,
+    ) -> list[str]:
+        active_bound = (
+            bound_refs if bound_refs is not None else self._bound_harbor_refs()
+        )
+        retained = {
+            ref
+            for ref in active_bound
+            if ref == root_ref or ref.startswith(f"{root_ref}/steps/")
+        }
+        trial_overlay = self.overlay_dir(root_ref)
+        if trial_overlay.is_dir() and not trial_overlay.is_symlink():
+            if any(
+                _regular_file(trial_overlay / name) for name in HARBOR_OVERLAY_FILES
+            ):
+                retained.add(root_ref)
+            for step_dir in _child_dirs(trial_overlay / "steps"):
+                if any(_regular_file(step_dir / name) for name in HARBOR_OVERLAY_FILES):
+                    retained.add(f"{root_ref}/steps/{step_dir.name}")
+        return sorted(retained)
 
     def _harbor_candidate_for_ref(
         self,
@@ -519,50 +791,31 @@ class WorkspaceSources:
         if overlay_root.is_symlink():
             raise ValueError("workspace Harbor overlay root must not be a symlink")
         self.overlay_dir(source_ref)
-        parts = Path(source_ref).parts
+        parts = str(source_ref).split("/")
         mount_id, job_name, trial_name = parts[1:4]
-        mount = next(
-            (
-                candidate
-                for candidate in self.config.harbor_mounts
-                if candidate.id == mount_id
-            ),
-            None,
+        context = self._harbor_mount_context(
+            mount_id,
+            mount_contexts={},
+            task_indexes={},
         )
-        if mount is None:
+        if context is None:
             raise ValueError(f"unknown source reference: {source_ref}")
-        datasets_by_id = {
-            dataset.id: dataset for dataset in self.config.harbor_datasets
-        }
-        mount_datasets = tuple(
-            datasets_by_id[dataset_id]
-            for dataset_id in mount.dataset_ids
-            if dataset_id in datasets_by_id
-        )
-        validate_harbor_mount_paths((mount,), mount_datasets)
-        lexical_root = Path(os.path.abspath(Path(mount.path).expanduser()))
-        diagnostic = self._mount_diagnostic(lexical_root)
-        if diagnostic is not None:
-            raise ValueError(diagnostic)
-        root = lexical_root.resolve()
+        if context["diagnostic"] is not None:
+            raise ValueError(context["diagnostic"])
+        mount = context["mount"]
+        root: Path = context["root"]
         job_dir = self._direct_harbor_directory(root, job_name, "Job")
         trial_dir = self._direct_harbor_directory(job_dir, trial_name, "Trial")
         if not _looks_like_trial(trial_dir):
             raise ValueError(f"unknown source reference: {source_ref}")
-        resolved_datasets = resolve_harbor_datasets_for_mount(self.config, mount)
-        dataset_paths = tuple(str(item.task_root) for item in resolved_datasets)
-        task_index = read_harbor_task_index(
-            dataset_paths,
-            dataset_formats=(item.format for item in resolved_datasets),
-        )
         candidates = self._harbor_trial_candidates(
             mount,
             job_name,
             trial_name,
             trial_dir,
             root,
-            task_index,
-            dataset_paths,
+            context["task_index"],
+            context["dataset_paths"],
             include_evaluation_report=include_evaluation_report,
         )
         if len(parts) == 4:
@@ -572,11 +825,17 @@ class WorkspaceSources:
                 return [candidate]
         raise ValueError(f"unknown source reference: {source_ref}")
 
-    def _local_candidate_for_ref(self, source_ref: str) -> SourceCandidate:
+    def _local_candidate_for_ref(
+        self,
+        source_ref: str,
+        *,
+        include_evaluation_report: bool = False,
+    ) -> SourceCandidate:
         path = self.annotation_dir(source_ref)
         parts = Path(source_ref).parts
         if (
-            parts[1] != self.config.analysis_eval_slug
+            len(parts) < 2
+            or parts[1] != self.config.analysis_eval_slug
             or not path.is_dir()
             or _path_has_symlink(path)
         ):
@@ -590,11 +849,16 @@ class WorkspaceSources:
             _regular_file(state_path) or _regular_file(path / HARBOR_ANALYSIS_MD_FILE)
         ):
             raise ValueError(f"unknown source reference: {source_ref}")
+        files = (
+            LOCAL_FINGERPRINT_FILES
+            if include_evaluation_report
+            else _LOCAL_SOURCE_FILES_WITHOUT_REPORT
+        )
         return SourceCandidate(
             source_ref=source_ref,
             kind="artifact-cell",
             path=path,
-            fingerprint=_fingerprint(path, _LOCAL_SOURCE_FILES_WITHOUT_REPORT),
+            fingerprint=_fingerprint(path, files),
         )
 
     @staticmethod
