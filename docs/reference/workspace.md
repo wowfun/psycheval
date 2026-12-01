@@ -272,7 +272,10 @@ configuration invalidate affected entries. Publication is atomic and older scans
 cannot overwrite newer changes. Failed scans retain the last valid snapshot and
 report an error. Workbench mutations invalidate in-flight observations and request
 one background publication after the complete operation, including partial batch
-failures. Task discovery never runs synchronously under the catalog writer lease.
+failures; Task-scoped mutations update only the affected Task projections in an
+existing Dataset snapshot without discovering newly written external sibling
+Task directories until an explicit Refresh or Dataset registration change.
+Task discovery never runs synchronously under the catalog writer lease.
 Unchanged Dataset snapshots remain available when another registration changes.
 Inventory rows carry resource counts; resource lists load with selected Task detail.
 Projection hits are read-only. Publication prunes cached projections to the count

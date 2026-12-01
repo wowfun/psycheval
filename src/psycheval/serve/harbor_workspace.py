@@ -9,9 +9,10 @@ import re
 import shutil
 import stat
 import tempfile
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable
+from typing import Any
 from uuid import uuid4
 
 from harbor.models.dataset.manifest import DatasetInfo, DatasetManifest, DatasetTaskRef
@@ -350,7 +351,7 @@ class HarborWorkspace:
     ) -> dict[str, Any]:
         dataset = self._dataset(dataset_id)
         root = self._mutable_dataset_root(dataset)
-        self._expect_revision(root, expected_revision)
+        self._expect_dataset_revision(root, expected_revision)
         task_name = self._task_directory(directory)
         target = root / task_name
         if target.exists():
@@ -524,7 +525,7 @@ class HarborWorkspace:
                 ScoringCommentStore(self.config_path.parent).delete_task_comments(
                     dataset_key, original_dir
                 )
-        return self.task_inventory(dataset_id)
+        return {"dataset_id": dataset_id, "entry_id": entry_id}
 
     def delete_task(
         self,
@@ -595,7 +596,8 @@ class HarborWorkspace:
         dataset_key = self._dataset_comment_key(dataset, source_root=dataset_root)
         valid_keys: set[str] = set()
         if include_scoring_keys:
-            scoring = self._task_scoring(dataset, task_dir)
+            with self.task_catalog.session():
+                scoring = self._task_scoring(dataset, task_dir)
             valid_keys = {
                 str(item.get("key") or "")
                 for item in scoring.get("scoring_items", [])
@@ -613,11 +615,12 @@ class HarborWorkspace:
         }
 
     def task_detail(self, dataset_id: str, task: str) -> dict[str, Any]:
-        dataset = self._dataset(dataset_id)
-        resolved = self._resolved_dataset(dataset)
-        root = resolved.task_root
-        task_dir = self._task_path(root, task)
-        summary = self._task_projection(dataset, task_dir, resolved)
+        with self.task_catalog.session():
+            dataset = self._dataset(dataset_id)
+            resolved = self._resolved_dataset(dataset)
+            root = resolved.task_root
+            task_dir = self._task_path(root, task)
+            summary = self._task_projection(dataset, task_dir, resolved)
         from psycheval.state.comments import (
             ScoringCommentStore,
             attach_task_scoring_comments,
@@ -776,7 +779,7 @@ class HarborWorkspace:
     ) -> dict[str, Any]:
         dataset = self._dataset(dataset_id)
         root = self._mutable_dataset_root(dataset)
-        self._expect_revision(root, expected_revision)
+        self._expect_dataset_revision(root, expected_revision)
         manifest_path = root / "dataset.toml"
         try:
             manifest = DatasetManifest.from_toml_file(manifest_path)
@@ -803,7 +806,7 @@ class HarborWorkspace:
                 order.append(item.name)
             by_name[item.name] = item
         manifest.tasks = [by_name[name] for name in order]
-        self._expect_revision(root, expected_revision)
+        self._expect_dataset_revision(root, expected_revision)
         _atomic_write(manifest_path, manifest.to_toml().encode("utf-8"))
         return self._dataset_summary(dataset)
 
@@ -829,7 +832,6 @@ class HarborWorkspace:
                 for path in self._task_dirs(root)
             ]
             self._mark_duplicate_tasks(tasks)
-            revision = _directory_revision(root, cache=self.task_catalog)
             trash_root = root / TRASH_DIRNAME
             trash = []
             if trash_root.exists():
@@ -838,6 +840,9 @@ class HarborWorkspace:
                     self._trash_summary(dataset, entry)
                     for entry in _child_dirs(trash_root)
                 ]
+            revision = _mutable_dataset_revision(
+                root, tasks, trash, cache=self.task_catalog
+            )
         if resolved.read_only:
             tasks = [
                 self._task_projection(
@@ -861,6 +866,100 @@ class HarborWorkspace:
             **task_totals(tasks),
             "trash": trash,
         }
+
+    def refresh_dataset_tasks_snapshot(
+        self,
+        dataset_id: str,
+        previous: dict[str, Any],
+        *,
+        dirty_tasks: Iterable[str] = (),
+        touched_tasks: Iterable[str] = (),
+        removed_tasks: Iterable[str] = (),
+        refresh_trash: bool = False,
+    ) -> dict[str, Any]:
+        """Update specific Tasks in a cached Dataset snapshot without scanning new siblings."""
+        with self.task_catalog.session():
+            dataset = self._dataset(dataset_id)
+            resolved = self._resolved_dataset(dataset)
+            root = resolved.task_root
+            dirty = {
+                self._task_directory(str(name))
+                for name in (*dirty_tasks, *touched_tasks, *removed_tasks)
+                if str(name).strip()
+            }
+            prior_list = [
+                dict(task)
+                for task in previous.get("tasks", [])
+                if isinstance(task, dict) and task.get("directory")
+            ]
+            if resolved.read_only:
+                tasks = []
+                for item in prior_list:
+                    name = str(item["directory"])
+                    if name in dirty:
+                        task_dir = self._task_path(root, name)
+                        item = {**item, **self._task_scoring(dataset, task_dir)}
+                    tasks.append(item)
+                revision = _registered_dataset_revision(resolved, tasks)
+                trash: list[dict[str, Any]] = []
+            else:
+                for item in prior_list:
+                    if any(
+                        str(diag).startswith("Duplicate Task package identity:")
+                        for diag in item.get("diagnostics") or ()
+                    ):
+                        dirty.add(self._task_directory(str(item["directory"])))
+                by_dir = {
+                    str(item["directory"]): item
+                    for item in prior_list
+                    if str(item["directory"]) not in dirty
+                }
+                for name in sorted(dirty):
+                    task_dir = root / name
+                    if task_dir.is_symlink() or task_dir.is_junction():
+                        raise HarborWorkspaceError(
+                            f"Task content is a symbolic link: {name}"
+                        )
+                    if not task_dir.exists():
+                        by_dir.pop(name, None)
+                        continue
+                    _assert_safe_directory(root, task_dir)
+                    by_dir[name] = self._task_projection(dataset, task_dir, resolved)
+                tasks = [
+                    by_dir[name]
+                    for name in sorted(by_dir, key=lambda value: value.casefold())
+                ]
+                self._mark_duplicate_tasks(tasks)
+                if refresh_trash:
+                    trash_root = root / TRASH_DIRNAME
+                    trash = []
+                    if trash_root.exists():
+                        _assert_safe_directory(root, trash_root)
+                        trash = [
+                            self._trash_summary(dataset, entry)
+                            for entry in _child_dirs(trash_root)
+                        ]
+                else:
+                    trash = list(previous.get("trash", []))
+                revision = _mutable_dataset_revision(
+                    root, tasks, trash, cache=self.task_catalog
+                )
+            return {
+                "id": dataset.id,
+                "path": dataset.path,
+                "format": resolved.format,
+                "allow_partial": dataset.allow_partial,
+                "read_only": resolved.read_only,
+                "manifest": dict(resolved.manifest),
+                "revision": revision,
+                "root_files": {
+                    name: _regular_path(root / name)
+                    for name in ("dataset.toml", "README.md", "metric.py")
+                },
+                "tasks": tasks,
+                **task_totals(tasks),
+                "trash": trash,
+            }
 
     def _task_projection(self, dataset, task_dir, resolved, *, registered=None):
         def load():
@@ -1214,6 +1313,34 @@ class HarborWorkspace:
         if not expected or expected != actual:
             raise HarborConflictError("Content changed; refresh before saving")
 
+    def _expect_dataset_revision(self, root: Path, expected: str) -> None:
+        if not expected:
+            raise HarborConflictError("Content changed; refresh before saving")
+        with self.task_catalog.session():
+            tasks = [
+                {
+                    "directory": path.name,
+                    "revision": _directory_revision(path, cache=self.task_catalog),
+                }
+                for path in self._task_dirs(root)
+            ]
+            trash_root = root / TRASH_DIRNAME
+            trash = []
+            if trash_root.exists():
+                _assert_safe_directory(root, trash_root)
+                trash = [
+                    {
+                        "entry_id": entry.name,
+                        "revision": _directory_revision(entry, cache=self.task_catalog),
+                    }
+                    for entry in _child_dirs(trash_root)
+                ]
+            actual = _mutable_dataset_revision(
+                root, tasks, trash, cache=self.task_catalog
+            )
+        if expected != actual:
+            raise HarborConflictError("Content changed; refresh before saving")
+
     def _ensure_unique_dataset_path(
         self, path: Path, *, excluding: str | None = None
     ) -> None:
@@ -1513,6 +1640,65 @@ def _registered_dataset_revision(
             default=str,
         ).encode("utf-8")
     ).hexdigest()
+
+
+def _mutable_dataset_revision(
+    root: Path,
+    tasks: Sequence[dict[str, Any]],
+    trash: Sequence[dict[str, Any]],
+    *,
+    cache: TaskCatalog | None = None,
+) -> str:
+    _assert_safe_directory(root, root)
+    digest = hashlib.sha256(b"mutable-dataset-v1\0")
+    with os.scandir(root) as entries:
+        for entry in sorted(entries, key=lambda item: item.name.casefold()):
+            path = Path(entry.path)
+            if entry.is_symlink() or path.is_junction():
+                raise HarborWorkspaceError(
+                    f"Task content is a symbolic link: {entry.name}"
+                )
+            if entry.is_dir(follow_symlinks=False):
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                raise HarborWorkspaceError(
+                    f"Task path must be a regular file or directory: {entry.name}"
+                )
+            st = entry.stat(follow_symlinks=False)
+            digest.update(f"rf\0{entry.name}\0{st.st_size}\0".encode())
+            if cache is None:
+                file_hash = _regular_file_hash(path)
+            else:
+
+                def signature(target: Path = path):
+                    _assert_safe_child(root, target, allow_missing=False)
+                    val = target.stat(follow_symlinks=False)
+                    return (
+                        val.st_dev,
+                        val.st_ino,
+                        val.st_mode,
+                        val.st_size,
+                        val.st_mtime_ns,
+                        val.st_ctime_ns,
+                    )
+
+                file_hash = cache.project(
+                    ("digest", str(path)),
+                    signature=signature,
+                    load=lambda target=path: _regular_file_hash(target),
+                )
+            digest.update(file_hash.encode("ascii"))
+            digest.update(b"\0")
+
+    for item in sorted(tasks, key=lambda row: str(row.get("directory") or "")):
+        digest.update(
+            f"t\0{item.get('directory') or ''}\0{item.get('revision') or ''}\0".encode()
+        )
+    for item in sorted(trash, key=lambda row: str(row.get("entry_id") or "")):
+        digest.update(
+            f"x\0{item.get('entry_id') or ''}\0{item.get('revision') or ''}\0".encode()
+        )
+    return digest.hexdigest()
 
 
 def _directory_revision(root: Path, *, cache: TaskCatalog | None = None) -> str:

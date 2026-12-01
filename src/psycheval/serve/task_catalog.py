@@ -20,6 +20,9 @@ class TaskInventory:
         self._thread = None
         self._epoch = 0
         self._pending = False
+        self._full_pending = False
+        self._active_full = False
+        self._pending_targets = {}
         self._closed = False
         self._error = None
         self._mutations = 0
@@ -30,6 +33,38 @@ class TaskInventory:
         return {
             item.id: json.dumps(item.model_dump(mode="json"), sort_keys=True)
             for item in config.harbor_datasets
+        }
+
+    @staticmethod
+    def _registration_identity_from_signature(signature: str):
+        try:
+            parsed = json.loads(signature)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        return (
+            parsed.get("id"),
+            parsed.get("path"),
+            parsed.get("format"),
+            parsed.get("allow_partial"),
+        )
+
+    @staticmethod
+    def _registration_identities(config):
+        return [
+            (item.id, item.path, item.format, item.allow_partial)
+            for item in config.harbor_datasets
+        ]
+
+    @staticmethod
+    def _strip_resources(value):
+        return {
+            **value,
+            "tasks": [
+                {name: item for name, item in task.items() if name != "resources"}
+                for task in value.get("tasks", [])
+            ],
         }
 
     def status(self):
@@ -60,11 +95,50 @@ class TaskInventory:
     def configure(self, config):
         with self._lock:
             changed = config.harbor_datasets != self.config.harbor_datasets
+            registrations_changed = self._registration_identities(
+                config
+            ) != self._registration_identities(self.config)
+            previous = {item.id: item for item in self.config.harbor_datasets}
             self.config = config
             if changed:
                 self._configs = self._config_keys(config)
+                if registrations_changed:
+                    self._full_pending = True
+                    self._pending_targets.clear()
+                else:
+                    for item in config.harbor_datasets:
+                        old = previous.get(item.id)
+                        if old and old.task_rule_counts != item.task_rule_counts:
+                            diff_tasks = set(old.task_rule_counts) ^ set(
+                                item.task_rule_counts
+                            ) | {
+                                k
+                                for k, v in item.task_rule_counts.items()
+                                if old.task_rule_counts.get(k) != v
+                            }
+                            self.record_target(item.id, dirty=diff_tasks)
                 self.invalidate()
-                self.refresh()
+                self._start_worker()
+
+    def record_target(
+        self,
+        dataset_id,
+        *,
+        dirty=(),
+        touched=(),
+        removed=(),
+        refresh_trash=False,
+    ):
+        with self._lock:
+            entry = self._pending_targets.setdefault(
+                str(dataset_id),
+                {"dirty": set(), "refresh_trash": False},
+            )
+            entry["dirty"].update(
+                str(name) for name in (*dirty, *touched, *removed) if str(name).strip()
+            )
+            if refresh_trash:
+                entry["refresh_trash"] = True
 
     def invalidate(self):
         with self._lock:
@@ -76,18 +150,32 @@ class TaskInventory:
             self._mutations += 1
             self.invalidate()
 
-    def end_mutation(self):
+    def end_mutation(self, *, changed=True):
         with self._lock:
             self._mutations -= 1
             self.invalidate()
             if not self._mutations:
-                self.refresh()
+                if self._pending_targets and not self._full_pending:
+                    self._start_worker()
+                elif self._full_pending or changed:
+                    self.refresh()
+                else:
+                    self._pending = False
 
     def refresh(self):
         with self._lock:
             if self._closed:
                 return self.status()
-            if self._thread is not None or self._mutations:
+            if self._thread is not None and self._active_full and not self._mutations:
+                return self.status()
+            self._full_pending = True
+            if self._mutations or self._thread is not None:
+                return self.status()
+            return self._start_worker()
+
+    def _start_worker(self):
+        with self._lock:
+            if self._closed or self._thread is not None or self._mutations:
                 return self.status()
             self._pending = False
             self._error = None
@@ -100,33 +188,113 @@ class TaskInventory:
             if self._mutations or self._closed:
                 return
             config, key, epoch = self.config, self._configs, self._epoch
-        service = HarborWorkspace(self.config_path, config, task_catalog=self.cache)
-        previous = {item["id"]: item for item in self.cache.snapshot(key)["datasets"]}
-        datasets = []
-        for dataset in config.harbor_datasets:
-            try:
-                value = service.task_inventory(dataset.id)["datasets"][0]
-            except (OSError, ValueError) as exc:
-                value = previous.get(
-                    dataset.id,
-                    {
-                        "id": dataset.id,
-                        "path": dataset.path,
-                        "format": dataset.format,
-                        "tasks": [],
-                        "trash": [],
-                        "task_count": None,
-                    },
+            self._full_pending = False
+            self._active_full = True
+            self._pending_targets.clear()
+        try:
+            with self.cache.session():
+                service = HarborWorkspace(
+                    self.config_path, config, task_catalog=self.cache
                 )
-                value = {**value, "error": str(exc)}
-            value = {
-                **value,
-                "tasks": [
-                    {name: item for name, item in task.items() if name != "resources"}
-                    for task in value["tasks"]
-                ],
-            }
-            datasets.append(value)
+                previous = {
+                    item["id"]: item for item in self.cache.snapshot(key)["datasets"]
+                }
+                datasets = []
+                for dataset in config.harbor_datasets:
+                    try:
+                        value = service.task_inventory(dataset.id)["datasets"][0]
+                    except (OSError, ValueError) as exc:
+                        value = previous.get(
+                            dataset.id,
+                            {
+                                "id": dataset.id,
+                                "path": dataset.path,
+                                "format": dataset.format,
+                                "tasks": [],
+                                "trash": [],
+                                "task_count": None,
+                            },
+                        )
+                        value = {**value, "error": str(exc)}
+                    datasets.append(self._strip_resources(value))
+                if not self._commit_datasets(epoch, key, datasets):
+                    with self._lock:
+                        if not self._closed:
+                            self._full_pending = True
+        finally:
+            with self._lock:
+                self._active_full = False
+
+    def _reconcile_targets(self):
+        with self.cache.session():
+            raw_cached = self.cache.raw_datasets()
+            need_full = False
+            with self._lock:
+                if self._mutations or self._closed:
+                    return
+                if self._full_pending or not self._pending_targets:
+                    need_full = True
+                else:
+                    for item in self.config.harbor_datasets:
+                        cached_entry = raw_cached.get(item.id)
+                        if cached_entry is None:
+                            need_full = True
+                            break
+                        cached_sig, prior_val = cached_entry
+                        if (
+                            self._registration_identity_from_signature(cached_sig)
+                            != (item.id, item.path, item.format, item.allow_partial)
+                            or prior_val.get("error")
+                            or prior_val.get("task_count") is None
+                        ):
+                            need_full = True
+                            break
+                if not need_full:
+                    config, key, epoch = self.config, self._configs, self._epoch
+                    identities = self._registration_identities(config)
+                    targets = {
+                        dataset_id: {
+                            "dirty": set(spec["dirty"]),
+                            "refresh_trash": bool(spec["refresh_trash"]),
+                        }
+                        for dataset_id, spec in self._pending_targets.items()
+                    }
+                    self._pending_targets.clear()
+            if need_full:
+                return self.reconcile()
+            service = HarborWorkspace(self.config_path, config, task_catalog=self.cache)
+            datasets = []
+            for dataset in config.harbor_datasets:
+                _, prior = raw_cached[dataset.id]
+                spec = targets.get(dataset.id)
+                if spec is None:
+                    datasets.append(self._strip_resources(prior))
+                    continue
+                try:
+                    value = service.refresh_dataset_tasks_snapshot(
+                        dataset.id,
+                        prior,
+                        dirty_tasks=spec["dirty"],
+                        refresh_trash=spec["refresh_trash"],
+                    )
+                except (OSError, ValueError) as exc:
+                    value = {**prior, "error": str(exc)}
+                datasets.append(self._strip_resources(value))
+            if not self._commit_datasets(epoch, key, datasets):
+                with self._lock:
+                    if (
+                        not self._closed
+                        and self._registration_identities(self.config) == identities
+                        and not self._full_pending
+                    ):
+                        for dataset_id, spec in targets.items():
+                            self.record_target(
+                                dataset_id,
+                                dirty=spec["dirty"],
+                                refresh_trash=spec["refresh_trash"],
+                            )
+
+    def _commit_datasets(self, epoch, key, datasets) -> bool:
         with self._lock:
             if (
                 not self._closed
@@ -144,16 +312,27 @@ class TaskInventory:
                 self._error = next(
                     (item["error"] for item in datasets if item.get("error")), None
                 )
+                return True
+            return False
 
     def _run(self):
         while True:
             try:
-                self.reconcile()
+                with self._lock:
+                    full = self._full_pending or not self._pending_targets
+                if full:
+                    self.reconcile()
+                else:
+                    self._reconcile_targets()
             except Exception as exc:  # noqa: BLE001 - retain the last good generation.
                 with self._lock:
                     self._error = str(exc)
             with self._lock:
-                if self._pending and not self._closed and not self._mutations:
+                if (
+                    (self._pending or self._full_pending or self._pending_targets)
+                    and not self._closed
+                    and not self._mutations
+                ):
                     self._pending = False
                     continue
                 self._thread = None

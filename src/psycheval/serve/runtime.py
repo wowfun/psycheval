@@ -541,8 +541,15 @@ class ServeRuntime:
         action: Callable[[], Any],
         *,
         reconcile_scope: ReconcileScope | None = None,
+        task_targets: Sequence[dict[str, Any]] | None = None,
+        targeted: bool = False,
     ) -> dict[str, Any]:
-        run, finished = self._task_mutation(change_type, action)
+        run, finished = self._task_mutation(
+            change_type,
+            action,
+            task_targets=task_targets,
+            targeted=targeted or task_targets is not None,
+        )
         try:
             result, operation = self.catalog.mutate_with_background_reconcile(
                 change_type, run, reconcile_scope=reconcile_scope
@@ -562,8 +569,15 @@ class ServeRuntime:
         action: Callable[[Any], Any],
         *,
         reconcile_scope: ReconcileScope | None = None,
+        task_targets: Sequence[dict[str, Any]] | None = None,
+        targeted: bool = False,
     ) -> OperationStatus:
-        run, finished = self._task_mutation(operation_type, action)
+        run, finished = self._task_mutation(
+            operation_type,
+            action,
+            task_targets=task_targets,
+            targeted=targeted or task_targets is not None,
+        )
         return self.catalog.start_operation(
             operation_type,
             items,
@@ -572,22 +586,38 @@ class ServeRuntime:
             reconcile_scope=reconcile_scope,
         )
 
-    def _task_mutation(self, kind, action):
-        if "harbor" not in kind and "task" not in kind and "dataset" not in kind:
+    def _task_mutation(
+        self, kind, action, *, task_targets=None, targeted: bool = False
+    ):
+        if "task" not in kind and "dataset" not in kind:
             return action, lambda: None
 
         started = False
+        succeeded = False
 
         def run(*args, **kwargs):
-            nonlocal started
+            nonlocal started, succeeded
             if not started:
                 self.task_inventory.begin_mutation()
                 started = True
-            return action(*args, **kwargs)
+            result = action(*args, **kwargs)
+            succeeded = True
+            return result
 
         def finished():
             if started:
-                self.task_inventory.end_mutation()
+                if succeeded:
+                    for target in task_targets or ():
+                        self.task_inventory.record_target(
+                            target["dataset_id"],
+                            dirty=(
+                                *target.get("dirty", ()),
+                                *target.get("touched", ()),
+                                *target.get("removed", ()),
+                            ),
+                            refresh_trash=bool(target.get("refresh_trash", False)),
+                        )
+                self.task_inventory.end_mutation(changed=succeeded and not targeted)
 
         return run, finished
 

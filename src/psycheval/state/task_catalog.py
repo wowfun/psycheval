@@ -162,6 +162,15 @@ class TaskCatalog:
                 "generation": self.generation(config),
             }
 
+    def raw_datasets(self) -> dict[str, tuple[str, dict]]:
+        with self._connection() as db:
+            return {
+                str(key): (str(signature), json.loads(value))
+                for key, signature, value in db.execute(
+                    "SELECT id, config, value FROM dataset_inventory"
+                ).fetchall()
+            }
+
     def conflict(self, dataset_id, task, config, revision):
         with self._connection() as db:
             row = db.execute(

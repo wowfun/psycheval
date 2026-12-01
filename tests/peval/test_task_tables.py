@@ -842,3 +842,244 @@ def test_http_custom_metadata_single_batch_exports_and_summary(tmp_path):
     finally:
         runtime.close()
         store.close()
+
+
+def test_targeted_task_mutations_do_not_discover_new_external_tasks(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+    from psycheval.serve.runtime import ServeRuntime
+    from psycheval.state import open_workspace_state
+    from tests.harbor.test_task_scoring import task as write_harbor_task
+    from tests.peval.serve_state_support import wait_catalog_operation
+
+    native_root = tmp_path / "native"
+    for name in ("alpha", "beta"):
+        write_harbor_task(native_root / name)
+    config_path = tmp_path / "peval.toml"
+    config_path.write_text("", encoding="utf-8")
+    write_workspace_harbor_config(
+        config_path,
+        (HarborDataset(id="native", path=str(native_root)),),
+        (),
+    )
+    store = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(store, load_config(workspace_root=tmp_path))
+    try:
+        admin = TestClient(create_app(runtime, ServeAccess(None)))
+        initial = admin.get("/api/collections/datasets").json()
+        assert [t["directory"] for t in initial["datasets"][0]["tasks"]] == [
+            "alpha",
+            "beta",
+        ]
+        alpha_rev = initial["datasets"][0]["tasks"][0]["revision"]
+
+        # External process writes a new sibling Task directory while serve is running.
+        write_harbor_task(native_root / "external-gamma")
+
+        # 1. Single-Task metadata edit only updates alpha without discovering external-gamma.
+        patched = admin.patch(
+            "/api/harbor/datasets/native/tasks/alpha/metadata",
+            json={"key": "qa_status", "value": "OK"},
+            headers={"If-Match": f'"{alpha_rev}"'},
+        )
+        assert patched.status_code == 202, patched.text
+        wait_catalog_operation(runtime.catalog, patched.json()["id"])
+        _wait_task_inventory(runtime)
+
+        after_meta = admin.get("/api/collections/datasets").json()["datasets"][0]
+        assert [t["directory"] for t in after_meta["tasks"]] == ["alpha", "beta"]
+        assert after_meta["task_count"] == 2
+        assert after_meta["tasks"][0]["custom_metadata"]["qa_status"] == "OK"
+
+        # 2. Single-Task file save also updates only alpha without discovering external-gamma.
+        file_read = admin.get(
+            "/api/harbor/datasets/native/tasks/alpha/files/instruction.md"
+        )
+        assert file_read.status_code == 200
+        saved = admin.put(
+            "/api/harbor/datasets/native/tasks/alpha/files/instruction.md",
+            json={"content": "Updated instruction without scanning siblings\n"},
+            headers={"If-Match": file_read.headers["ETag"]},
+        )
+        assert saved.status_code == 202, saved.text
+        wait_catalog_operation(runtime.catalog, saved.json()["id"])
+        _wait_task_inventory(runtime)
+
+        after_file = admin.get("/api/collections/datasets").json()["datasets"][0]
+        assert [t["directory"] for t in after_file["tasks"]] == ["alpha", "beta"]
+        assert after_file["task_count"] == 2
+
+        # 3. Explicit Refresh discovers external-gamma.
+        refreshed = admin.post("/api/collections/datasets/refresh", json={})
+        assert refreshed.status_code == 200
+        _wait_task_inventory(runtime)
+        after_refresh = admin.get("/api/collections/datasets").json()["datasets"][0]
+        assert [t["directory"] for t in after_refresh["tasks"]] == [
+            "alpha",
+            "beta",
+            "external-gamma",
+        ]
+        assert after_refresh["task_count"] == 3
+    finally:
+        runtime.close()
+        store.close()
+
+
+def test_targeted_task_mutation_never_walks_siblings_and_recovers_errored_or_coalesced_state(
+    tmp_path,
+):
+    import os
+
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+    from psycheval.serve.harbor_workspace import _regular_file_hash
+    from psycheval.serve.runtime import ServeRuntime
+    from psycheval.state import open_workspace_state
+    from tests.harbor.test_task_scoring import task as write_harbor_task
+    from tests.peval.serve_state_support import wait_catalog_operation
+
+    native_root = tmp_path / "native"
+    for name in ("alpha", "beta"):
+        write_harbor_task(native_root / name)
+    bundle = _write_workbuddy_bundle(tmp_path / "office-bundle")
+    config_path = tmp_path / "peval.toml"
+    config_path.write_text("", encoding="utf-8")
+    write_workspace_harbor_config(
+        config_path,
+        (
+            HarborDataset(id="native", path=str(native_root)),
+            HarborDataset(id="office", path=str(bundle), format="workbuddy.v1"),
+        ),
+        (),
+    )
+    store = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(store, load_config(workspace_root=tmp_path))
+    try:
+        admin = TestClient(create_app(runtime, ServeAccess(None)))
+        initial = admin.get("/api/collections/datasets").json()
+        native_ds = next(d for d in initial["datasets"] if d["id"] == "native")
+        alpha_rev = native_ds["tasks"][0]["revision"]
+
+        # External process writes external-gamma (plus an unresolvable symlink inside it on POSIX).
+        write_harbor_task(native_root / "external-gamma")
+        if os.name != "nt":
+            (native_root / "external-gamma" / "dangling-link").symlink_to(
+                tmp_path / "nonexistent-target"
+            )
+
+        hashed_paths: list[Path] = []
+
+        def spy_hash(path: Path, **kwargs):
+            hashed_paths.append(Path(path))
+            return _regular_file_hash(path, **kwargs)
+
+        import sqlite3 as std_sqlite3
+
+        task_cache = runtime.task_inventory.cache
+        original_sqlite_connect = std_sqlite3.connect
+
+        with patch("psycheval.serve.harbor_workspace._regular_file_hash", spy_hash):
+            patched = admin.patch(
+                "/api/harbor/datasets/native/tasks/alpha/metadata",
+                json={"key": "qa_status", "value": "PASS"},
+                headers={"If-Match": f'"{alpha_rev}"'},
+            )
+            assert patched.status_code == 202, patched.text
+            wait_catalog_operation(runtime.catalog, patched.json()["id"])
+            _wait_task_inventory(runtime)
+
+        # Sibling directories beta and external-gamma were NEVER walked or hashed!
+        for hashed in hashed_paths:
+            assert not hashed.is_relative_to(native_root / "beta"), hashed
+            assert not hashed.is_relative_to(native_root / "external-gamma"), hashed
+
+        # Targeted TaskInventory reconcile opens the SQLite task cache strictly once per pass.
+        connect_count = 0
+
+        def spy_connect(*args, **kwargs):
+            nonlocal connect_count
+            if args and Path(str(args[0])) == task_cache.path:
+                connect_count += 1
+            return original_sqlite_connect(*args, **kwargs)
+
+        with patch("psycheval.state.task_catalog.sqlite3.connect", spy_connect):
+            runtime.task_inventory.record_target("native", dirty=("alpha",))
+            runtime.task_inventory._reconcile_targets()
+        assert connect_count == 1
+
+        # Read-only rule-count mutation on office updates office-one without scanning native's external-gamma.
+        cfg_rev = config_revision(config_path)
+        rule_resp = admin.put(
+            "/api/harbor/datasets/office/tasks/office-one/rule-count",
+            json={"count": 5},
+            headers={"If-Match": f'"{cfg_rev}"'},
+        )
+        assert rule_resp.status_code == 202, rule_resp.text
+        wait_catalog_operation(runtime.catalog, rule_resp.json()["id"])
+        _wait_task_inventory(runtime)
+        after_rule = admin.get("/api/collections/datasets").json()["datasets"]
+        office_after = next(d for d in after_rule if d["id"] == "office")
+        native_after = next(d for d in after_rule if d["id"] == "native")
+        assert office_after["tasks"][0]["rule_count"] == 5
+        assert [t["directory"] for t in native_after["tasks"]] == ["alpha", "beta"]
+
+        # Coalesced delete-then-recreate on disk keeps recreated task via unified dirty set.
+        import shutil
+
+        runtime.task_inventory.begin_mutation()
+        shutil.rmtree(native_root / "alpha")
+        runtime.task_inventory.record_target("native", dirty=("alpha",))
+        write_harbor_task(native_root / "alpha")
+        runtime.task_inventory.record_target("native", dirty=("alpha",))
+        runtime.task_inventory.end_mutation()
+        _wait_task_inventory(runtime)
+        after_recreate = next(
+            d
+            for d in admin.get("/api/collections/datasets").json()["datasets"]
+            if d["id"] == "native"
+        )
+        assert [t["directory"] for t in after_recreate["tasks"]] == ["alpha", "beta"]
+
+        # Errored cached Dataset stub forces a full rescan instead of patching onto tasks: [].
+        if os.name != "nt":
+            (native_root / "external-gamma" / "dangling-link").unlink(missing_ok=True)
+        with task_cache._connection() as db:
+            db.execute(
+                "UPDATE dataset_inventory SET value = ? WHERE id = 'native'",
+                (
+                    json.dumps(
+                        {
+                            "id": "native",
+                            "path": str(native_root),
+                            "format": "harbor",
+                            "allow_partial": False,
+                            "error": "Simulated transient read failure",
+                            "task_count": None,
+                            "tasks": [],
+                            "trash": [],
+                        }
+                    ),
+                ),
+            )
+        runtime.task_inventory.begin_mutation()
+        runtime.task_inventory.record_target("native", dirty=("alpha",))
+        runtime.task_inventory.end_mutation()
+        _wait_task_inventory(runtime)
+        recovered = next(
+            d
+            for d in admin.get("/api/collections/datasets").json()["datasets"]
+            if d["id"] == "native"
+        )
+        assert recovered.get("error") is None
+        assert [t["directory"] for t in recovered["tasks"]] == [
+            "alpha",
+            "beta",
+            "external-gamma",
+        ]
+    finally:
+        runtime.close()
+        store.close()

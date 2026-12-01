@@ -1386,6 +1386,7 @@ def _register_harbor_routes(app: FastAPI) -> None:
         result = runtime.mutate_with_background_reconcile(
             "harbor-dataset-config",
             lambda: mutate_harbor_dataset(runtime.store, runtime, "update", payload),
+            targeted=True,
         )
         return _config_operation_response(
             runtime, runtime.operation(result["operation"]["operation_id"])
@@ -1452,6 +1453,13 @@ def _register_harbor_routes(app: FastAPI) -> None:
             lambda: mutate_harbor_task(
                 harbor_workspace(runtime.store, runtime), payload
             ),
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[
+                {
+                    "dataset_id": dataset_id,
+                    "dirty": (body.directory.strip(),),
+                }
+            ],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])
@@ -1494,11 +1502,19 @@ def _register_harbor_routes(app: FastAPI) -> None:
             "new_directory": body.new_directory,
             "expected_revision": _if_match_value(if_match),
         }
+        new_dir = body.new_directory.strip()
         result = runtime.mutate_with_background_reconcile(
             "harbor-task-reconcile",
             lambda: mutate_harbor_task(
                 harbor_workspace(runtime.store, runtime), payload
             ),
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[
+                {
+                    "dataset_id": dataset_id,
+                    "dirty": (new_dir, task),
+                }
+            ],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])
@@ -1529,6 +1545,8 @@ def _register_harbor_routes(app: FastAPI) -> None:
             lambda: mutate_harbor_task(
                 harbor_workspace(runtime.store, runtime), payload
             ),
+            reconcile_scope=ReconcileScope.none(),
+            task_targets=[{"dataset_id": dataset_id, "refresh_trash": True}],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])
@@ -1569,14 +1587,28 @@ def _register_harbor_routes(app: FastAPI) -> None:
             }
             for item in body.items
         ]
-        operation = runtime.start_operation(
-            "harbor-task-archive" if body.archived else "harbor-task-restore",
-            items,
-            lambda item: mutate_harbor_task_state(
+
+        def state_action(item: dict[str, str]) -> dict[str, Any]:
+            res = mutate_harbor_task_state(
                 harbor_workspace(runtime.store, runtime),
                 item,
                 archived=body.archived,
+            )
+            runtime.task_inventory.record_target(
+                item["dataset_id"],
+                dirty=(res["task"],),
+                refresh_trash=True,
+            )
+            return res
+
+        operation = runtime.start_operation(
+            "harbor-task-archive" if body.archived else "harbor-task-restore",
+            items,
+            state_action,
+            reconcile_scope=ReconcileScope.datasets(
+                dict.fromkeys(item["dataset_id"] for item in items)
             ),
+            targeted=True,
         )
         return _operation_response(operation)
 
@@ -1596,12 +1628,29 @@ def _register_harbor_routes(app: FastAPI) -> None:
             }
             for item in body.items
         ]
+
+        def delete_action(item: dict[str, str]) -> dict[str, Any]:
+            res = delete_harbor_task(harbor_workspace(runtime.store, runtime), item)
+            runtime.task_inventory.record_target(
+                item["dataset_id"],
+                dirty=(item["task"],) if item.get("task") else (),
+                refresh_trash=bool(item.get("entry_id")),
+            )
+            return res
+
+        active_dataset_ids = list(
+            dict.fromkeys(item["dataset_id"] for item in items if item.get("task"))
+        )
         operation = runtime.start_operation(
             "harbor-task-delete",
             items,
-            lambda item: delete_harbor_task(
-                harbor_workspace(runtime.store, runtime), item
+            delete_action,
+            reconcile_scope=(
+                ReconcileScope.datasets(active_dataset_ids)
+                if active_dataset_ids
+                else ReconcileScope.none()
             ),
+            targeted=True,
         )
         return _operation_response(operation)
 
@@ -1674,6 +1723,8 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
                     "expected_revision": current["task_revision"],
                 },
             ),
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])
@@ -1702,6 +1753,8 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
                     "expected_revision": _if_match_value(if_match),
                 },
             ),
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])
@@ -1728,6 +1781,8 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
                     "expected_revision": _if_match_value(if_match),
                 },
             ),
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])
@@ -1763,6 +1818,8 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
             lambda: harbor_workspace(runtime.store, runtime).mutate_file(
                 action, payload
             ),
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
         )
         return _operation_response(
             runtime.operation(result["operation"]["operation_id"])

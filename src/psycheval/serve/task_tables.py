@@ -44,6 +44,7 @@ from psycheval.serve.visibility import (
     project_harbor_inventory,
     project_harbor_text_file,
 )
+from psycheval.state.catalog import ReconcileScope
 
 BUILTIN_SUMMARY_GROUPINGS = frozenset(
     ("overall", "dataset", "category", "difficulty", "tags")
@@ -429,7 +430,10 @@ def register_task_table_routes(app: FastAPI) -> None:
             )
 
         result = runtime.mutate_with_background_reconcile(
-            "harbor-task-rule-count", update
+            "harbor-task-rule-count",
+            update,
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
         )
         operation = runtime.operation(result["operation"]["operation_id"])
         return json_response(
@@ -472,7 +476,10 @@ def register_task_table_routes(app: FastAPI) -> None:
             )
 
         result = runtime.mutate_with_background_reconcile(
-            "harbor-task-metadata", update
+            "harbor-task-metadata",
+            update,
+            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
+            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
         )
         operation = runtime.operation(result["operation"]["operation_id"])
         updated_task = result["result"]
@@ -512,13 +519,24 @@ def register_task_table_routes(app: FastAPI) -> None:
                 expected_revision=item["expected_revision"],
                 overwrite=body.overwrite,
             )
+            runtime.task_inventory.record_target(
+                item["dataset_id"], dirty=(item["task"],)
+            )
             return {
                 "dataset_id": item["dataset_id"],
                 "task": item["task"],
                 "revision": updated["revision"],
             }
 
-        operation = runtime.start_operation("harbor-task-metadata", items, action)
+        operation = runtime.start_operation(
+            "harbor-task-metadata",
+            items,
+            action,
+            reconcile_scope=ReconcileScope.datasets(
+                dict.fromkeys(item["dataset_id"] for item in items)
+            ),
+            targeted=True,
+        )
         return operation_response(
             operation,
             headers={"X-Peval-Invalidations": "tasks,dataset-registry"},
