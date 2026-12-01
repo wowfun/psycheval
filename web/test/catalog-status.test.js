@@ -223,3 +223,298 @@ test("a checking page restarts an idle observer, retries one failed status read,
     catalog.stopCatalogStatusObservation(); globalThis.fetch = originalFetch; globalThis.setTimeout = originalTimeout;
   }
 });
+
+test("generation updates preserve an unchanged Trial sidebar across pages, keep summary visible while refreshing, and defer active overlays", async () => {
+  const { openDetailSidebar, closeDetailSidebar } = await import("../../src/psycheval/assets/web/modules/detail-sidebar.js");
+  const { render } = await import("../../src/psycheval/assets/web/modules/runtime.js");
+  const previousFetch = globalThis.fetch;
+  const host = document.createElement("div");
+  host.innerHTML = `
+    <section id="report-notes"></section>
+    <section id="comparison"></section>
+    <aside id="detail-sidebar" hidden></aside>
+  `;
+  document.body.append(host);
+  const previousLeaderboard = document.getElementById("leaderboard");
+  previousLeaderboard?.remove();
+
+  let generation = 7;
+  let detailFetches = 0;
+  let resolveSummaryGen8;
+  const summaryEnvelope = (gen, count) => ({
+    generation: gen,
+    checking: false,
+    stale: false,
+    summary: {
+      name: "Leaderboard Summary",
+      group_by: "overall",
+      matched_count: count,
+      groups: [{ key: "overall", label: "Overall", count, metrics: [{ key: "score", count, mean: 0.8 }] }],
+    },
+  });
+
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.startsWith("/api/sources/")) {
+      detailFetches += 1;
+      return Response.json({
+        artifact_revision: "rev-1",
+        report: {
+          schema_version: 19,
+          includes: ["core"],
+          trajectory: [{ trajectory_id: "t-1", steps: [{ step_id: "1", source: "user", message: "Prompt" }] }],
+          trajectory_meta: [{ trial_key: "trial-1", adapter: "psychevo" }],
+          annotations: { notes: [], analysis: [], report_notes: [] },
+        },
+      });
+    }
+    if (path === "/api/source-key-resolutions") {
+      return Response.json({
+        generation,
+        source_keys: ["source-1"],
+        revisions: { "source-1": "rev-1" },
+      });
+    }
+    if (path === "/api/catalog-summaries") {
+      if (generation === 8) {
+        return new Promise(resolve => {
+          resolveSummaryGen8 = () => resolve(Response.json(summaryEnvelope(8, 105)));
+        });
+      }
+      return Response.json(summaryEnvelope(7, 1));
+    }
+    if (path === "/api/source-categories") return Response.json({ categories: [] });
+    if (path.startsWith("/api/catalog")) {
+      // Generation 8 simulates external Trials pushing source-1 off page 1.
+      const items = generation === 7
+        ? [{ source_key: "source-1", trial_key: "trial-1", artifact_revision: "rev-1", readable: true, score: 0.8 }]
+        : [{ source_key: "source-new", trial_key: "trial-new", artifact_revision: "rev-new", readable: true, score: 0.9 }];
+      return Response.json({
+        generation,
+        checking: false,
+        stale: false,
+        total: generation === 7 ? 1 : 105,
+        page: 1,
+        page_size: 100,
+        items,
+        facets: {},
+        column_presence: {},
+      });
+    }
+    return Response.json({});
+  };
+
+  try {
+    state.workspaceViewsLoaded = true;
+    state.leaderboardSummaryScopeKey = null;
+    state.leaderboardSummary = null;
+    state.leaderboardSummaryCache.clear();
+    render({ schema_version: 19, includes: ["core"], trajectory: [], trajectory_meta: [], annotations: {} });
+    await catalog.loadCatalogPage({}, { force: true });
+    await catalog.selectServeDetail("source-1", { openSidebar: true, tab: "trajectory" });
+    assert.equal(detailFetches, 1);
+
+    const sidebarPanel = document.querySelector("#detail-sidebar .detail-sidebar-panel");
+    assert.ok(sidebarPanel);
+
+    // Keep an export menu open in #leaderboard while background generation 8 arrives.
+    const exportMenu = document.querySelector("#leaderboard details.export-menu");
+    assert.ok(exportMenu);
+    exportMenu.open = true;
+
+    generation = 8;
+    await catalog.loadCatalogPage({}, { force: true, preserveInteractive: true });
+
+    // 1. Right sidebar was NOT re-fetched or remounted even though source-1 moved off page 1.
+    assert.equal(detailFetches, 1);
+    assert.equal(document.querySelector("#detail-sidebar .detail-sidebar-panel"), sidebarPanel);
+
+    // 2. Leaderboard Summary retains generation 7 content without blanking while generation 8 summary is pending.
+    assert.equal(state.leaderboardSummary.generation, 7);
+    assert.doesNotMatch(document.getElementById("leaderboard-summary").textContent, /Calculating/i);
+
+    // 3. Leaderboard deferred replacing DOM while exportMenu was open, then flushes when closed.
+    assert.match(document.getElementById("leaderboard").textContent, /trial-1|source-1|1-1 \/ 1/);
+    exportMenu.open = false;
+    exportMenu.dispatchEvent(new window.Event("toggle"));
+    await new Promise(resolve => queueMicrotask(resolve));
+    assert.match(document.getElementById("leaderboard").textContent, /1-100 \/ 105/);
+
+    // 4.Focused search input stays mounted across refreshes.
+    const searchInput = document.querySelector("[data-leaderboard-search-input]");
+    assert.ok(searchInput);
+    searchInput.focus();
+    resolveSummaryGen8?.();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(document.activeElement, searchInput);
+    assert.equal(state.leaderboardSummary.generation, 8);
+  } finally {
+    resolveSummaryGen8?.();
+    closeDetailSidebar({ render: false });
+    state.selectedSourceKey = null;
+    state.selectedArtifactRevision = null;
+    state.selectedTrial = null;
+    host.remove();
+    if (previousLeaderboard) document.body.prepend(previousLeaderboard);
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("summary loading toggles skip remount, retained generation mismatch suppresses alert flash, scroll sync avoids listener leaks, and selection loss clears context", async () => {
+  const { closeDetailSidebar } = await import("../../src/psycheval/assets/web/modules/detail-sidebar.js");
+  const { render, renderComparisonPanels } = await import("../../src/psycheval/assets/web/modules/runtime.js");
+  const { renderLeaderboardSummary, setLeaderboardSummaryStatistic } = await import("../../src/psycheval/assets/web/modules/leaderboard-summary.js");
+  const previousFetch = globalThis.fetch;
+  const host = document.createElement("div");
+  host.innerHTML = `
+    <section id="report-notes"><p>Existing notes</p></section>
+    <section id="comparison"></section>
+    <aside id="detail-sidebar" hidden></aside>
+  `;
+  document.body.append(host);
+  const previousLeaderboard = document.getElementById("leaderboard");
+  previousLeaderboard?.remove();
+
+  let generation = 7;
+  let summaryGenOverride = null;
+  let resolveExist = true;
+  const contextEvents = [];
+  const onWorkspaceContext = event => contextEvents.push(event.detail);
+  window.addEventListener("peval:workspace-context", onWorkspaceContext);
+
+  const summaryEnvelope = (gen, count) => ({
+    generation: gen,
+    checking: false,
+    stale: false,
+    summary: {
+      name: "Leaderboard Summary",
+      group_by: "overall",
+      matched_count: count,
+      groups: [{ key: "overall", label: "Overall", count, metrics: [{ key: "score", count, mean: 0.8 }] }],
+    },
+  });
+
+  globalThis.fetch = async url => {
+    const path = String(url);
+    if (path.startsWith("/api/sources/")) {
+      return Response.json({
+        artifact_revision: "rev-1",
+        report: {
+          schema_version: 19,
+          includes: ["core"],
+          trajectory: [{ trajectory_id: "t-1", steps: [{ step_id: "1", source: "user", message: "Prompt" }] }],
+          trajectory_meta: [{ trial_key: "trial-1", adapter: "psychevo" }],
+          annotations: { notes: [], analysis: [], report_notes: ["Note body"] },
+        },
+      });
+    }
+    if (path === "/api/source-key-resolutions") {
+      return Response.json({
+        generation,
+        source_keys: resolveExist ? ["source-1"] : [],
+        revisions: resolveExist ? { "source-1": "rev-1" } : {},
+      });
+    }
+    if (path === "/api/catalog-summaries") {
+      const targetGen = summaryGenOverride ?? generation;
+      summaryGenOverride = null;
+      return Response.json(summaryEnvelope(targetGen, targetGen * 2));
+    }
+    if (path === "/api/source-categories") return Response.json({ categories: [] });
+    if (path.startsWith("/api/catalog")) {
+      return Response.json({
+        generation,
+        checking: false,
+        stale: false,
+        total: 1,
+        page: 1,
+        page_size: 100,
+        items: resolveExist
+          ? [{ source_key: "source-1", trial_key: "trial-1", artifact_revision: "rev-1", readable: true, score: 0.8 }]
+          : [{ source_key: "source-2", trial_key: "trial-2", artifact_revision: "rev-2", readable: true, score: 0.9 }],
+        facets: {},
+        column_presence: {},
+      });
+    }
+    return Response.json({});
+  };
+
+  const originalAddEventListener = window.HTMLElement.prototype.addEventListener;
+  let tableWrapScrollAdds = 0;
+  window.HTMLElement.prototype.addEventListener = function patchedAdd(type, listener, options) {
+    if (type === "scroll" && this.matches?.("#leaderboard .table-wrap")) {
+      tableWrapScrollAdds += 1;
+    }
+    return originalAddEventListener.call(this, type, listener, options);
+  };
+
+  try {
+    state.workspaceViewsLoaded = true;
+    state.leaderboardSummaryScopeKey = null;
+    state.leaderboardSummary = null;
+    state.leaderboardSummaryError = "";
+    state.leaderboardSummaryCache.clear();
+    render({ schema_version: 19, includes: ["core"], trajectory: [], trajectory_meta: [], annotations: {} });
+    await catalog.loadCatalogPage({}, { force: true });
+    await catalog.selectServeDetail("source-1", { openSidebar: true, tab: "trajectory" });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // 1. H4: Toggling leaderboardSummaryLoading false -> true -> false does not remount summary DOM.
+    const summaryContainer = document.getElementById("leaderboard-summary");
+    const summaryFirstChild = summaryContainer.firstElementChild;
+    assert.ok(summaryFirstChild);
+    state.leaderboardSummaryLoading = true;
+    renderLeaderboardSummary({ allowDefer: true, ifChanged: true });
+    state.leaderboardSummaryLoading = false;
+    renderLeaderboardSummary({ allowDefer: true, ifChanged: true });
+    assert.equal(summaryContainer.firstElementChild, summaryFirstChild);
+
+    // Presentation change invalidates renderedSummary so subsequent ifChanged updates cleanly.
+    const previousStat = state.leaderboardSummaryStatistic;
+    const panelBefore = summaryContainer.querySelector(".leaderboard-summary-chart-panel");
+    setLeaderboardSummaryStatistic(previousStat === "p50" ? "mean" : "p50");
+    assert.notEqual(summaryContainer.querySelector(".leaderboard-summary-chart-panel"), panelBefore);
+    setLeaderboardSummaryStatistic(previousStat || "mean");
+
+    // 2. H5: Repeated renderComparisonPanels({ preserveInteractive: true, ifChanged: true }) binds scroll once.
+    tableWrapScrollAdds = 0;
+    for (let i = 0; i < 5; i += 1) {
+      renderComparisonPanels({ preserveInteractive: true, ifChanged: true });
+    }
+    assert.equal(tableWrapScrollAdds, 0);
+
+    // 3. M5: Retained summary generation mismatch never flashes role="alert" and retries with preserveInteractive.
+    const exportMenu = document.querySelector("#leaderboard details.export-menu");
+    exportMenu.open = true;
+    generation = 8;
+    summaryGenOverride = 9;
+    await catalog.loadCatalogPage({}, { force: true, preserveInteractive: true });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(!state.leaderboardSummaryError);
+    assert.equal(summaryContainer.querySelector('.leaderboard-summary-empty[role="alert"]'), null);
+    assert.equal(exportMenu.isConnected, true);
+    exportMenu.open = false;
+    exportMenu.dispatchEvent(new window.Event("toggle"));
+    await new Promise(resolve => queueMicrotask(resolve));
+
+    // 4. M6: Losing selected Trial clears #report-notes and dispatches peval:workspace-context.
+    document.getElementById("report-notes").innerHTML = "<p>Stale note</p>";
+    contextEvents.length = 0;
+    generation = 10;
+    resolveExist = false;
+    await catalog.loadCatalogPage({}, { force: true, preserveInteractive: true });
+    assert.equal(state.selectedSourceKey, null);
+    assert.equal(document.getElementById("report-notes").innerHTML, "");
+    assert.equal(contextEvents.length >= 1, true);
+  } finally {
+    window.HTMLElement.prototype.addEventListener = originalAddEventListener;
+    window.removeEventListener("peval:workspace-context", onWorkspaceContext);
+    closeDetailSidebar({ render: false });
+    state.selectedSourceKey = null;
+    state.selectedArtifactRevision = null;
+    state.selectedTrial = null;
+    host.remove();
+    if (previousLeaderboard) document.body.prepend(previousLeaderboard);
+    globalThis.fetch = previousFetch;
+  }
+});

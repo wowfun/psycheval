@@ -286,8 +286,13 @@ opening the connection, and Task paths are revalidated on every projection looku
 Guests may request the same cache-only Refresh as administrators; concurrent
 requests share the active scan and cannot queue redundant scans. Source writes
 and Sync manifest remain administrator-only.
-The page observes lightweight progress only while active and checking, and retains
-filters, selection, scroll and dirty drafts when results arrive. Task detail reads
+The page observes lightweight progress only while active and checking, retains
+filters, selection, scroll and dirty drafts when results arrive, keeps an open
+Task detail sidebar undisturbed while the selected Task's revision and
+workspace-derived scoring or conflict state are unchanged (syncing scoring-item
+comments in place, or retaining unsaved edits), skips unchanged table updates,
+preserves focused search inputs in place, and defers DOM replacement while
+menus, filter popups, or inline editors are active. Task detail reads
 only the selected Task. File reads, exports, and writes revalidate current paths
 and revisions; the cache is never a write precondition authority.
 Checking and stale snapshots remain visibly identified. A transient status-read
@@ -607,7 +612,12 @@ Entering Home without an explicit source location leaves all rows unselected and
 does not load a Trial's detail. Catalog refreshes, filtering, and pagination do
 not choose a row automatically. User selection and explicit source links load
 the requested Trial; refreshes preserve an existing selection while it remains
-available.
+available, keep an open Trial detail sidebar undisturbed while the selected
+Trial's `artifact_revision` is unchanged across pages, keep the current
+Leaderboard Summary visible without blanking while a new generation's summary
+loads for the same query scope, skip unchanged renders, preserve focused search
+inputs in place, and defer table, overview, or summary DOM replacement while
+menus, filter popups, or inline editors are active.
 A separate progress region reports discovery counts, checked root
 Trials against the discovered total, and index publication. A multi-step Trial
 counts once, after all its entries have been processed. Unknown totals are not

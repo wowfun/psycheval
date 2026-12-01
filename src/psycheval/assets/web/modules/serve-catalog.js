@@ -3,12 +3,12 @@ import { metricDefinitions, selectedMetricIds } from "./metric-presentation.js";
 import { preflightHomeChange } from "./home-location.js";
 import { beginFeedback } from "./action-feedback.js";
 import { watchOperation } from "./operation-feedback.js";
-import { adminMode, esc, hasMetricValue, homeDetail, isAnalysisArtifactPath, listValue, lower, normalizeServeSourceMode, render, renderComparison, renderComparisonPanels, selectedIndex, selectedKey, state, synthesizedReportRow, t } from "./runtime.js";
+import { adminMode, currentServeSourceMode, esc, hasMetricValue, homeDetail, isAnalysisArtifactPath, listValue, lower, normalizeServeSourceMode, render, renderComparison, renderComparisonPanels, renderReportNotes, renderSummaryPanel, selectedIndex, selectedKey, state, syncViewMetaOverlay, synthesizedReportRow, t } from "./runtime.js";
 import { filterValues, tableControls } from "./data-tables.js";
 import { renderLeaderboardColumnControls, renderLeaderboardExportControls } from "./leaderboard-table.js";
 import { firstUserStepSelection } from "./export.js";
 import { downloadBlob } from "./download.js";
-import { closeDetailSidebar, openDetailSidebar, requestDetailSidebarLocation } from "./detail-sidebar.js";
+import { closeDetailSidebar, openDetailSidebar, renderDetailSidebar, requestDetailSidebarLocation } from "./detail-sidebar.js";
 import { renderSourceStateActions, renderSourceStateToggle } from "./source-state-controls.js";
 import { emptyServeReport, reloadExpiredAdminSession, serveApi, setServeStatus } from "./serve-effects.js";
 import { refreshWorkspaceReports, renderAttachWorkspaceReportAction } from "./workspace-reports.js";
@@ -390,9 +390,12 @@ function cacheLeaderboardSummary(key, response) {
   state.leaderboardSummaryCache.set(key, { response: numericResponse, byteSize });
 }
 
+let summaryMismatchRetries = 0;
+
 function prepareLeaderboardSummaryScope(payload = leaderboardSummaryQueryPayload()) {
   const scopeKey = leaderboardSummaryScopeKey(payload);
   if (scopeKey === state.leaderboardSummaryScopeKey) return false;
+  summaryMismatchRetries = 0;
   state.leaderboardSummaryRequestVersion += 1;
   state.leaderboardSummaryScopeKey = scopeKey;
   state.leaderboardSummaryRequestKey = null;
@@ -403,15 +406,22 @@ function prepareLeaderboardSummaryScope(payload = leaderboardSummaryQueryPayload
   return true;
 }
 
-function renderCatalogComparison() {
+function renderCatalogComparison({ preserveInteractive = false } = {}) {
   if (!document.getElementById("comparison")) return;
-  if (document.getElementById("leaderboard-summary")) renderComparisonPanels({ refreshDetail: false });
-  else renderComparison();
+  if (document.getElementById("leaderboard-summary")) {
+    renderComparisonPanels({
+      refreshDetail: false,
+      preserveInteractive,
+      ifChanged: preserveInteractive,
+    });
+  } else {
+    renderComparison();
+  }
 }
 
 async function loadLeaderboardSummary() {
   const payload = leaderboardSummaryQueryPayload();
-  prepareLeaderboardSummaryScope(payload);
+  const scopeChanged = prepareLeaderboardSummaryScope(payload);
   const expectedGeneration = Number(state.catalogPage?.generation || 0);
   const key = leaderboardSummaryCacheKey(payload, expectedGeneration);
   const cached = state.leaderboardSummaryCache.get(key);
@@ -432,7 +442,12 @@ async function loadLeaderboardSummary() {
   const revision = state.leaderboardSummaryRequestVersion + 1;
   state.leaderboardSummaryRequestVersion = revision;
   state.leaderboardSummaryRequestKey = key;
-  state.leaderboardSummary = null;
+  const retainPreviousSummary = !scopeChanged
+    && Boolean(state.leaderboardSummary?.summary)
+    && Number(state.leaderboardSummary?.generation || 0) > 0;
+  if (!retainPreviousSummary) {
+    state.leaderboardSummary = null;
+  }
   state.leaderboardSummaryError = null;
   state.leaderboardSummaryLoading = true;
   const request = (async () => {
@@ -451,10 +466,16 @@ async function loadLeaderboardSummary() {
         || key !== currentKey
       ) return null;
       if (Number(response?.generation || 0) !== expectedGeneration) {
-        state.leaderboardSummaryError = "Catalog generation changed while loading the summary";
-        setTimeout(() => loadCatalogPage({}, { force: true }), 0);
+        if (!retainPreviousSummary) {
+          state.leaderboardSummaryError = "Catalog generation changed while loading the summary";
+        }
+        if (summaryMismatchRetries < 2) {
+          summaryMismatchRetries += 1;
+          setTimeout(() => loadCatalogPage({}, { force: true, preserveInteractive: true }), 0);
+        }
         return null;
       }
+      summaryMismatchRetries = 0;
       cacheLeaderboardSummary(key, response);
       state.leaderboardSummary = response;
       state.leaderboardSummaryError = null;
@@ -608,7 +629,8 @@ async function loadCatalogPage(changes = {}, options = {}) {
     const previousGeneration = Number(state.catalogPage?.generation || 0);
     const applied = workspaceViewQueryPayload();
     state.catalogQuery.views = applied.views;
-    if (prepareLeaderboardSummaryScope()) renderCatalogComparison();
+    const preserveInteractive = Boolean(options.preserveInteractive);
+    if (prepareLeaderboardSummaryScope()) renderCatalogComparison({ preserveInteractive });
     const queryString = catalogQueryString(options.surface || "leaderboard");
     const page = applied.browser_views.length || listValue(applied.inline_views).length || queryString.length > 7000
       ? await serveApi("/api/catalog-queries", {
@@ -648,24 +670,38 @@ async function loadCatalogPage(changes = {}, options = {}) {
     state.serveSourceMode = normalizeServeSourceMode(state.catalogQuery.state);
     state.serveSources = listValue(page.items);
     state.catalogRows = listValue(page.items).filter(row => row?.readable !== false).map(normalizeCatalogRow);
-    if (page.generation && page.generation !== previousGeneration) await resolveCatalogSelections(controller.signal);
+    const pageGen = Number(page.generation || 0);
+    if (pageGen && pageGen !== previousGeneration) pendingResolutionGeneration = pageGen;
+    let resolvedRevisions = new Map();
+    if (pageGen && pendingResolutionGeneration === pageGen) {
+      resolvedRevisions = await resolveCatalogSelections(controller.signal);
+      if (isStale()) return;
+      pendingResolutionGeneration = 0;
+    }
     if (isStale()) return;
     const summaryRequest = document.getElementById("comparison")
       ? loadLeaderboardSummary()
       : Promise.resolve(null);
-    void summaryRequest.then(renderCatalogComparison);
-    renderCatalogComparison();
+    void summaryRequest.then(() => {
+      if (isStale()) return;
+      if (document.getElementById("leaderboard-summary")) {
+        renderSummaryPanel({ preserveInteractive, ifChanged: preserveInteractive });
+      } else {
+        renderCatalogComparison({ preserveInteractive });
+      }
+    });
+    renderCatalogComparison({ preserveInteractive });
     catalogChecking = Boolean(page.checking || (catalogStatusActive && latestCatalogStatus?.checking));
     syncCatalogWriteControls();
     if (page.checking && catalogStatusActive && !catalogStatusController && !busyCatalogOperations.has(manualCatalogOperationId)) void startCatalogStatusObservation(true);
     if (!page.checking) {
       setServeStatus("");
-      if (wasChecking || (previousGeneration && previousGeneration !== Number(page.generation || 0))) {
+      if (wasChecking || (previousGeneration && previousGeneration !== pageGen)) {
         await refreshSourceCategoryOptions();
       }
     }
     if (isStale()) return;
-    if (!options.skipDetail) await ensureCatalogDetail(previousGeneration !== Number(page.generation || 0), controller.signal);
+    if (!options.skipDetail) await ensureCatalogDetail(previousGeneration !== pageGen, controller.signal, resolvedRevisions);
     if (isStale()) return;
     if (
       !state.workspaceViewsLoaded
@@ -699,11 +735,18 @@ async function loadCatalogPage(changes = {}, options = {}) {
   }
 }
 
+let pendingResolutionGeneration = 0;
+
 async function resolveCatalogSelections(signal) {
+  const revisionsMap = new Map();
   const selected = Array.from(new Set([...state.rowSelection, state.selectedSourceKey].filter(Boolean)));
-  if (!selected.length) return;
+  if (!selected.length) return revisionsMap;
   const payload = await serveApi("/api/source-key-resolutions", { method: "POST", signal, body: { source_keys: selected } });
-  if (signal?.aborted) return;
+  if (signal?.aborted) return revisionsMap;
+  const revisions = payload?.revisions && typeof payload.revisions === "object" ? payload.revisions : {};
+  Object.entries(revisions).forEach(([key, rev]) => {
+    if (rev) revisionsMap.set(String(key), String(rev));
+  });
   const present = new Set(listValue(payload?.source_keys));
   selected.forEach(key => { if (!present.has(key)) state.rowSelection.delete(key); });
   if (state.selectedSourceKey && selected.includes(state.selectedSourceKey) && !present.has(state.selectedSourceKey)) {
@@ -712,20 +755,40 @@ async function resolveCatalogSelections(signal) {
     state.selectedArtifactRevision = null;
     state.selectedTrial = null;
   }
+  return revisionsMap;
 }
 
-async function ensureCatalogDetail(generationChanged = false, signal) {
+async function ensureCatalogDetail(generationChanged = false, signal, resolvedRevisions = new Map()) {
   if (state.homeLocationTarget.report) return;
   const sourceKey = state.homeLocationTarget.source || state.selectedSourceKey;
   const selectedRow = state.catalogRows.find(row => row.source_key === sourceKey);
   if (!sourceKey) {
     state.view = emptyServeReport();
     state.selectedTrial = null;
-    render(state.view);
+    if (document.getElementById("leaderboard") && document.getElementById("leaderboard-summary")) {
+      state.serveReportCache[currentServeSourceMode()] = state.view;
+      if (document.getElementById("report-notes")) renderReportNotes([]);
+      renderDetailSidebar({ ifChanged: true });
+      window.dispatchEvent(new window.Event("peval:workspace-context"));
+    } else {
+      render(state.view);
+    }
     return;
   }
-  if (!generationChanged && sourceKey === state.selectedSourceKey && state.view?.trajectory_meta?.length) return;
-  if (generationChanged && selectedRow && selectedRow.artifact_revision === state.selectedArtifactRevision) return;
+  const detailLoaded = listValue(state.view?.trajectory_meta).length > 0
+    && !state.view.trajectory_meta[0]?.detail_unavailable;
+  if (!generationChanged && sourceKey === state.selectedSourceKey && detailLoaded) return;
+  const latestRevision = selectedRow?.artifact_revision || resolvedRevisions.get(sourceKey) || null;
+  if (
+    sourceKey === state.selectedSourceKey
+    && detailLoaded
+    && latestRevision
+    && latestRevision === state.selectedArtifactRevision
+  ) {
+    if (selectedRow) syncViewMetaOverlay(sourceKey, selectedRow);
+    renderDetailSidebar({ ifChanged: true });
+    return;
+  }
   await loadServeSourceReport(sourceKey, { signal });
 }
 
@@ -879,7 +942,11 @@ function applyServeMutationPayload(payload, options = {}) {
   if (payload?.id) {
     return pollCatalogOperation(payload.id, options);
   }
-  return loadCatalogPage({}, { force: true, throwOnError: options.throwOnError });
+  return loadCatalogPage({}, {
+    force: true,
+    preserveInteractive: Boolean(options.preserveInteractive),
+    throwOnError: options.throwOnError,
+  });
 }
 
 async function pollCatalogOperation(operationId, options = {}) {

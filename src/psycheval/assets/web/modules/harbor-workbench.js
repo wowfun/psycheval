@@ -1,4 +1,5 @@
 import { createColumnControl } from "./column-control.js";
+import { createDeferredRenderRegion } from "./deferred-render.js";
 import { loadColumnLayout, normalizeColumnLayout, presenceForColumns, resolveColumns, saveColumnLayout } from "./table-columns.js";
 import { bindToolbarMenus } from "./toolbar-menu.js";
 import { noteColumn, reportsColumn, createCollectionSidebar } from "./collection-ui.js";
@@ -26,11 +27,22 @@ import { createTaskBrowser } from "./harbor-task-browser.js";
 
 const HARBOR_TABLE_ID = "harbor-datasets";
 const UNCHANGED_METADATA_SENTINEL = "\u0001peval-unchanged";
-const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-columns-control] details[open]";
+const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-columns-control] details[open], [data-task-summary] details[open], [data-task-scoring-actions] details[open], [data-harbor-overview] [popover]:popover-open, [data-task-summary] [popover]:popover-open";
+const REGISTRY_OVERLAY_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
 const trackedWorkbenchOperations = new Set();
-const watchedDeferredOverlays = new WeakSet();
 let workbenchMutationBusy = false;
-let pendingInventoryRender = false;
+let renderedRegistry = null;
+let renderedOverview = null;
+const deferredRegistry = createDeferredRenderRegion({
+  root: () => workbenchRoot()?.querySelector("[data-dataset-collections]") || null,
+  selector: REGISTRY_OVERLAY_SELECTOR,
+  onFlush: () => renderDatasetRegistry(false, { ifChanged: true }),
+});
+const deferredInventory = createDeferredRenderRegion({
+  root: () => workbenchRoot(),
+  selector: OVERVIEW_OVERLAY_SELECTOR,
+  onFlush: () => renderHarborWorkbench({ preserveEditors: true }),
+});
 let customColumnsCache = { inventory: null, schemas: null, version: -1, value: [] };
 let taskBrowser = null;
 let taskSidebar = null, registryManager = null;
@@ -70,11 +82,47 @@ function workbenchRoot() {
 
 function resumeTaskSidebar() { taskSidebar?.resume(); }
 
-function renderDatasetRegistry(force = false) {
+function bindDatasetRegistryControls(root, { columns, rows, columnControl, bindSearch = true }) {
+  bindDataTableControls(root, { tableId: "harbor-dataset-registry", columns, rows, rowKey: row => row.id, onChange: () => renderDatasetRegistry(true), onSelectionChange: renderDatasetRegistry });
+  columnControl.bind(root);
+  root.querySelector("[data-harbor-refresh]").addEventListener("click", () => refreshHarborInventory({
+    check: true,
+    preserveTaskDetail: true,
+    skipTaskReload: isHarborDirty() || !workbenchState.taskDetail,
+  }));
+  async function selectDataset(id) {
+    if (!confirmDiscard()) return;
+    workbenchState.datasetFilter = id;
+    taskSidebar?.close({ restoreFocus: false });
+    setOverviewSelection(null);
+    renderDatasetRegistry(); renderHarborWorkbench();
+  }
+  root.querySelectorAll("[data-dataset-row]").forEach(node => bindTableRowActivation(node, () => selectDataset(node.dataset.datasetRow)));
+  root.querySelector("[data-dataset-clear]")?.addEventListener("click", () => selectDataset(null));
+  if (bindSearch) {
+    root.querySelector("[data-dataset-search]")?.addEventListener("input", event => {
+      const position = event.target.selectionStart;
+      workbenchState.registrySearch = event.target.value;
+      renderDatasetRegistry();
+      const input = root.querySelector("[data-dataset-search]"); input.focus(); input.setSelectionRange?.(position, position);
+    });
+  }
+  const action = run => async () => { try { await run(); } catch (error) { beginFeedback(root, { page: "datasets" }).error(error); } };
+  root.querySelector("[data-harbor-add-dataset]")?.addEventListener("click", action(() => registryManager.createDataset(false)));
+  root.querySelector("[data-harbor-register-dataset]")?.addEventListener("click", action(() => registryManager.createDataset(true)));
+  root.querySelector("[data-harbor-unregister-datasets]")?.addEventListener("click", action(() => registryManager.removeDatasets()));
+}
+
+function renderDatasetRegistry(force = false, { ifChanged = false } = {}) {
   const root = workbenchRoot()?.querySelector("[data-dataset-collections]");
-  if (!root || !registryManager) return;
-  // Keep a live note editor mounted while another view is invalidated.
-  if (!force && root.querySelector("[data-table-cell-editor]")) return;
+  if (!root || !registryManager) {
+    renderedRegistry = null;
+    deferredRegistry.clear();
+    return;
+  }
+  // Keep a live note editor or open menu mounted while another view is invalidated.
+  if (!force && deferredRegistry.defer()) return;
+  deferredRegistry.clear();
   const datasets = listValue(workbenchState.inventory?.datasets);
   const registryColumns = registryManager.datasetColumns();
   const publicStart = registryColumns.findIndex(column => column.key === "id") + 1;
@@ -103,30 +151,25 @@ function renderDatasetRegistry(force = false) {
     conditionText: column => { const controls = tableControls("harbor-dataset-registry"); return [controls.sort === column.key ? controls.direction : "", controls.filters?.[column.key]?.length ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · "); },
     onRender: () => { renderDatasetRegistry(true); return root; },
   });
-  root.innerHTML = `<header class="table-region-head"><div class="table-region-title-stack"><h2>${esc(t("harbor_datasets", "Datasets"))}</h2><input type="search" data-dataset-search aria-label="${esc(t("collection_search_datasets", "Search Datasets"))}" placeholder="${esc(t("collection_search_datasets", "Search Datasets"))}" value="${esc(workbenchState.registrySearch)}"></div><div class="table-region-actions"><button class="action-button" type="button" data-harbor-refresh>${esc(t("serve_refresh", "Refresh"))}</button>${columnControl.render()}${workbenchState.datasetFilter ? `<button class="action-button" data-dataset-clear>${esc(t("clear_filters", "Clear filters"))}: ${esc(workbenchState.datasetFilter)}</button>` : ""}${adminMode() && registryManager.ready ? `<button class="action-button" data-harbor-add-dataset>${esc(t("harbor_add_dataset", "New Dataset"))}</button><button class="action-button" data-harbor-register-dataset>${esc(t("harbor_register_dataset", "Register existing"))}</button><button class="action-button danger" data-harbor-unregister-datasets ${registryManager.selectedDatasets.size ? "" : "disabled"}>${esc(t("harbor_unregister_selected", "Unregister selected"))}</button>` : ""}</div></header><div data-harbor-dataset-registry>${renderDataTable({ tableId: "harbor-dataset-registry", columns, rows, rowKey: row => row.id,
+  const actionsHtml = `<div class="table-region-actions"><button class="action-button" type="button" data-harbor-refresh>${esc(t("serve_refresh", "Refresh"))}</button>${columnControl.render()}${workbenchState.datasetFilter ? `<button class="action-button" data-dataset-clear>${esc(t("clear_filters", "Clear filters"))}: ${esc(workbenchState.datasetFilter)}</button>` : ""}${adminMode() && registryManager.ready ? `<button class="action-button" data-harbor-add-dataset>${esc(t("harbor_add_dataset", "New Dataset"))}</button><button class="action-button" data-harbor-register-dataset>${esc(t("harbor_register_dataset", "Register existing"))}</button><button class="action-button danger" data-harbor-unregister-datasets ${registryManager.selectedDatasets.size ? "" : "disabled"}>${esc(t("harbor_unregister_selected", "Unregister selected"))}</button>` : ""}</div>`;
+  const tableRegionHtml = `<div data-harbor-dataset-registry>${renderDataTable({ tableId: "harbor-dataset-registry", columns, rows, rowKey: row => row.id,
     rowClass: row => row.id === workbenchState.datasetFilter ? "selected-row" : "", rowAttrs: row => `tabindex="0" data-dataset-row="${esc(row.id)}"`, emptyText: t("harbor_dataset_empty", "No Datasets registered") })}</div>`;
-  bindDataTableControls(root, { tableId: "harbor-dataset-registry", columns, rows, rowKey: row => row.id, onChange: () => renderDatasetRegistry(true), onSelectionChange: renderDatasetRegistry });
-  columnControl.bind(root);
-  root.querySelector("[data-harbor-refresh]").addEventListener("click", () => refreshHarborInventory({ check: true }));
-  async function selectDataset(id) {
-    if (!confirmDiscard()) return;
-    workbenchState.datasetFilter = id;
-    taskSidebar?.close({ restoreFocus: false });
-    setOverviewSelection(null);
-    renderDatasetRegistry(); renderHarborWorkbench();
+  const nextHtml = `<header class="table-region-head"><div class="table-region-title-stack"><h2>${esc(t("harbor_datasets", "Datasets"))}</h2><input type="search" data-dataset-search aria-label="${esc(t("collection_search_datasets", "Search Datasets"))}" placeholder="${esc(t("collection_search_datasets", "Search Datasets"))}" value="${esc(workbenchState.registrySearch)}"></div>${actionsHtml}</header>${tableRegionHtml}`;
+  if (!force && ifChanged && renderedRegistry?.node === root.firstElementChild && renderedRegistry.html === nextHtml) return;
+  const searchInput = root.querySelector("[data-dataset-search]");
+  const actionsNode = root.querySelector(".table-region-head > .table-region-actions");
+  const tableRegionNode = root.querySelector(":scope > [data-harbor-dataset-registry]");
+  if (!force && searchInput && document.activeElement === searchInput && actionsNode && tableRegionNode) {
+    if (searchInput.value !== workbenchState.registrySearch) searchInput.value = workbenchState.registrySearch;
+    actionsNode.outerHTML = actionsHtml;
+    tableRegionNode.outerHTML = tableRegionHtml;
+    bindDatasetRegistryControls(root, { columns, rows, columnControl, bindSearch: false });
+    renderedRegistry = { node: root.firstElementChild, html: nextHtml };
+    return;
   }
-  root.querySelectorAll("[data-dataset-row]").forEach(node => bindTableRowActivation(node, () => selectDataset(node.dataset.datasetRow)));
-  root.querySelector("[data-dataset-clear]")?.addEventListener("click", () => selectDataset(null));
-  root.querySelector("[data-dataset-search]").addEventListener("input", event => {
-    const position = event.target.selectionStart;
-    workbenchState.registrySearch = event.target.value;
-    renderDatasetRegistry();
-    const input = root.querySelector("[data-dataset-search]"); input.focus(); input.setSelectionRange?.(position, position);
-  });
-  const action = run => async () => { try { await run(); } catch (error) { beginFeedback(root, { page: "datasets" }).error(error); } };
-  root.querySelector("[data-harbor-add-dataset]")?.addEventListener("click", action(() => registryManager.createDataset(false)));
-  root.querySelector("[data-harbor-register-dataset]")?.addEventListener("click", action(() => registryManager.createDataset(true)));
-  root.querySelector("[data-harbor-unregister-datasets]")?.addEventListener("click", action(() => registryManager.removeDatasets()));
+  root.innerHTML = nextHtml;
+  renderedRegistry = { node: root.firstElementChild, html: nextHtml };
+  bindDatasetRegistryControls(root, { columns, rows, columnControl, bindSearch: true });
 }
 
 function selectedDataset() {
@@ -778,11 +821,15 @@ function renderTaskColumnControl(surface, resolved) {
   control.bind(host);
 }
 
-function renderHarborOverview(surface, { allRows, columns, rows }) {
+function renderHarborOverview(surface, { allRows, columns, rows }, { ifChanged = false } = {}) {
   const container = surface.querySelector("[data-harbor-overview]");
-  if (!container) return;
+  if (!container) {
+    renderedOverview = null;
+    return;
+  }
   const loading = workbenchState.inventory?.checking && !workbenchState.inventory?.generation;
   if (loading) {
+    renderedOverview = null;
     container.innerHTML = `<p role="status">${esc(t("loading", "Loading…"))}</p>`;
     surface.querySelector("[data-task-summary]")?.setAttribute("hidden", "");
     return;
@@ -792,6 +839,32 @@ function renderHarborOverview(surface, { allRows, columns, rows }) {
   const resolved = resolveTaskTableColumns(columns, displayRows);
   workbenchState.displayRows = displayRows;
   workbenchState.visibleColumns = resolved.columns;
+  const overviewKey = JSON.stringify({
+    selectedKey: selectedOverviewKey(),
+    showTrash: workbenchState.showTrash,
+    flattened,
+    busy: workbenchState.busy,
+    search: workbenchState.search,
+    datasetFilter: workbenchState.datasetFilter,
+    controls: tableControls(HARBOR_TABLE_ID),
+    selection: Array.from(workbenchState.taskSelection),
+    columns: resolved.columns.map(col => col.key),
+    rows: displayRows.map(row => ({
+      key: row.key,
+      rev: row.task?.revision || row.entry?.revision || null,
+      status: row.task?.status || null,
+      rules: row.task?.rule_count ?? null,
+      rubrics: row.task?.rubric_count ?? null,
+      items: row.task?.scoring_item_count ?? null,
+      comments: row.task?.scoring_comment_count ?? null,
+      itemComments: row.scoringItem ? (row.task?.scoring_comments?.[row.scoringItem.key] || []).map(c => c.revision) : null,
+      meta: row.task?.custom_metadata || null,
+    })),
+    totalAll: allRows.length,
+  });
+  if (ifChanged && renderedOverview?.node === container.firstElementChild && renderedOverview.key === overviewKey) {
+    return;
+  }
   renderTaskColumnControl(surface, resolved);
   renderTaskTable({ root: container, tableId: HARBOR_TABLE_ID, allRows, columns: resolved.columns, rows: displayRows,
     selectedKey: selectedOverviewKey(), rowAttribute: "data-harbor-overview-row",
@@ -812,6 +885,7 @@ function renderHarborOverview(surface, { allRows, columns, rows }) {
   const count = surface.querySelector("[data-harbor-overview-count]");
   if (count) count.textContent = `${new Set(rows.map(taskRowIdentity)).size} / ${allRows.length}`;
   renderScoringControls(surface, rows);
+  renderedOverview = { node: container.firstElementChild, key: overviewKey };
 }
 
 function scoringPath(row, column) {
@@ -891,39 +965,13 @@ async function downloadTaskTable(kind, summary = false) {
   finally { if (summary) { settings.exporting = false; renderScoringControls(surface, visibleOverviewRows()); } }
 }
 
-function flushDeferredInventoryRender() {
-  if (!pendingInventoryRender) return;
+function renderHarborWorkbench({ preserveEditors = false, ifChanged = false, table } = {}) {
   const surface = workbenchRoot();
   if (!surface) {
-    pendingInventoryRender = false;
-    return;
+    renderedOverview = null;
+    deferredInventory.clear();
+    return { row: null, changed: false };
   }
-  if (surface.querySelector(OVERVIEW_OVERLAY_SELECTOR)) return;
-  pendingInventoryRender = false;
-  renderHarborWorkbench({ preserveEditors: true });
-}
-
-function scheduleDeferredInventoryRender(surface) {
-  pendingInventoryRender = true;
-  surface.querySelectorAll("[data-harbor-overview] details[open], [data-task-columns-control] details[open]").forEach(menu => {
-    if (watchedDeferredOverlays.has(menu)) return;
-    watchedDeferredOverlays.add(menu);
-    menu.addEventListener("toggle", () => {
-      if (!menu.open) queueMicrotask(flushDeferredInventoryRender);
-    });
-  });
-  surface.querySelectorAll("[data-harbor-overview] [data-table-cell-editor]").forEach(editor => {
-    if (watchedDeferredOverlays.has(editor)) return;
-    watchedDeferredOverlays.add(editor);
-    editor.addEventListener("keydown", event => {
-      if (event.key === "Escape") queueMicrotask(flushDeferredInventoryRender);
-    });
-  });
-}
-
-function renderHarborWorkbench({ preserveEditors = false, table } = {}) {
-  const surface = workbenchRoot();
-  if (!surface) return { row: null, changed: false };
   const overview = table ?? overviewTable();
   const { allRows, rows } = overview;
   const availableKeys = new Set(allRows
@@ -932,13 +980,11 @@ function renderHarborWorkbench({ preserveEditors = false, table } = {}) {
   Array.from(workbenchState.taskSelection).forEach(key => {
     if (!availableKeys.has(key)) workbenchState.taskSelection.delete(key);
   });
-  const editing = preserveEditors && Boolean(surface.querySelector(OVERVIEW_OVERLAY_SELECTOR));
+  const editing = preserveEditors && deferredInventory.defer();
   const selection = editing ? { row: rows.find(row => overviewRowKey(row) === selectedOverviewKey()), changed: false } : reconcileOverviewSelection(rows);
-  if (editing) {
-    scheduleDeferredInventoryRender(surface);
-  } else {
-    pendingInventoryRender = false;
-    renderHarborOverview(surface, overview);
+  if (!editing) {
+    deferredInventory.clear();
+    renderHarborOverview(surface, overview, { ifChanged });
   }
   renderContextControls(surface);
   renderSelectedTaskHeading(taskDetailRoot());
@@ -1171,6 +1217,8 @@ function renderTaskInventoryStatus(error = null) {
 function pauseTaskInventory() {
   inventoryObserver?.abort(); inventoryObserver = null;
   window.clearTimeout(inventoryTimer); inventoryTimer = null;
+  deferredRegistry.clear();
+  deferredInventory.clear();
 }
 function resumeTaskInventory() {
   if (inventoryObserver) return;
@@ -1187,7 +1235,13 @@ function scheduleTaskInventory() {
       const status = await serveApi("/api/collections/datasets/status", { signal: observer.signal });
       if (observer !== inventoryObserver) return;
       if (status.generation !== workbenchState.inventory?.generation) {
-        const payload = await refreshHarborInventory({ quiet: true, skipGuard: true, skipTaskReload: true, signal: observer.signal });
+        const payload = await refreshHarborInventory({
+          quiet: true,
+          skipGuard: true,
+          preserveTaskDetail: true,
+          skipTaskReload: isHarborDirty() || !workbenchState.taskDetail,
+          signal: observer.signal,
+        });
         if (!payload && !observer.signal.aborted) throw new Error(t("feedback_refresh_failed", "Workspace refresh failed"));
       }
       else if (workbenchState.inventory) {
@@ -1205,6 +1259,31 @@ function scheduleTaskInventory() {
     }
   }, 500);
 }
+function loadedTaskDetailIsCurrent() {
+  const detail = workbenchState.taskDetail;
+  if (!detail || workbenchState.showTrash || !workbenchState.datasetId || !workbenchState.taskName) return false;
+  if (detail.dataset_id !== workbenchState.datasetId || detail.task?.directory !== workbenchState.taskName) return false;
+  const current = selectedTask();
+  if (!current?.revision || !detail.task?.revision || current.revision !== detail.task.revision) return false;
+  Object.assign(detail.task, {
+    status: current.status,
+    diagnostics: listValue(current.diagnostics),
+    scoring_diagnostics: listValue(current.scoring_diagnostics),
+    metadata_diagnostics: listValue(current.metadata_diagnostics),
+    resource_diagnostics: listValue(current.resource_diagnostics),
+    rule_count: current.rule_count,
+    rule_count_source: current.rule_count_source,
+    rubric_count: current.rubric_count,
+    scoring_item_count: current.scoring_item_count,
+    scoring_comments: current.scoring_comments || {},
+    scoring_comment_count: current.scoring_comment_count ?? 0,
+  });
+  workbenchTaskBrowser()?.syncTaskOverlay(current);
+  renderSelectedTaskHeading(taskDetailRoot());
+  renderDiagnostics(taskDetailRoot());
+  return true;
+}
+
 async function refreshHarborInventory(options = {}) {
   if (!options.skipGuard && !confirmDiscard()) return null;
   const feedback = options.quiet ? null : pageFeedback("[data-harbor-workbench-status]");
@@ -1217,10 +1296,12 @@ async function refreshHarborInventory(options = {}) {
     const positions = Array.from(workbenchRoot()?.querySelectorAll("[data-workspace-scroll]") || []).map(node => [node.scrollLeft, node.scrollTop]);
     workbenchState.inventory = payload;
     if (!payload.datasets.some(row => row.id === workbenchState.datasetFilter)) workbenchState.datasetFilter = null;
-    renderDatasetRegistry();
-    const selection = renderHarborWorkbench({ preserveEditors: true });
+    const skipUnchanged = Boolean(options.quiet || options.preserveTaskDetail) && !options.check;
+    renderDatasetRegistry(Boolean(options.check), { ifChanged: skipUnchanged });
+    const selection = renderHarborWorkbench({ preserveEditors: true, ifChanged: skipUnchanged });
     Array.from(workbenchRoot()?.querySelectorAll("[data-workspace-scroll]") || []).forEach((node, index) => { if (positions[index]) [node.scrollLeft, node.scrollTop] = positions[index]; });
-    if (selection.row?.kind === "task" && !options.skipTaskReload) await loadSelectedTask();
+    const keepCurrentDetail = Boolean(options.preserveTaskDetail) && loadedTaskDetailIsCurrent();
+    if (selection.row?.kind === "task" && !options.skipTaskReload && !keepCurrentDetail) await loadSelectedTask();
     feedback?.clear();
     inventoryFailures = 0;
     renderTaskInventoryStatus();
@@ -1236,7 +1317,13 @@ async function initializeHarborWorkbench() {
   if (!taskSidebar) {
     taskSidebar = createCollectionSidebar({ id: "dataset-task", pageRoot: workbenchRoot(), content: workbenchRoot().querySelector(".harbor-task-detail"), title: t("task", "Task") });
     registryManager = createRegistryManager({ root: workbenchRoot().querySelector("[data-dataset-collections]"), page: "datasets",
-      onRefresh: async () => { if (!await refreshHarborInventory({ skipGuard: true, skipTaskReload: isHarborDirty() })) throw new Error(t("feedback_refresh_failed", "Saved, but workspace refresh failed")); } });
+      onRefresh: async () => {
+        if (!await refreshHarborInventory({
+          skipGuard: true,
+          preserveTaskDetail: true,
+          skipTaskReload: isHarborDirty() || !workbenchState.taskDetail,
+        })) throw new Error(t("feedback_refresh_failed", "Saved, but workspace refresh failed"));
+      } });
   }
   let configurationError;
   try { await registryManager.refresh(); } catch (error) { configurationError = error; }

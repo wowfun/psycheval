@@ -1519,3 +1519,207 @@ test("flattened table scoring_comments column opens modal, creates comments, fil
     globalThis.fetch = previousFetch;
   }
 });
+
+test("background inventory publication with new external Tasks does not reload a clean selected Task whose revision is unchanged", async () => {
+  const previousFetch = globalThis.fetch;
+  const timers = inventoryTimers();
+  let generation = 1;
+  let detailReads = 0;
+  const externalTask = task("external-added-task", "valid", "task-ext-r1");
+
+  globalThis.fetch = async url => {
+    const path = String(url);
+    if (path === "/api/collections/datasets/status") {
+      return new Response(JSON.stringify({ generation: 2, checking: false }));
+    }
+    if (path === "/api/collections/datasets") {
+      return new Response(JSON.stringify({
+        ...inventory,
+        generation,
+        checking: false,
+        datasets: inventory.datasets.map(ds => ({
+          ...ds,
+          tasks: generation === 1 ? ds.tasks : [...ds.tasks, externalTask],
+          task_count: generation === 1 ? ds.tasks.length : ds.tasks.length + 1,
+        })),
+      }));
+    }
+    if (path === "/api/harbor/datasets/pbench/tasks/valid-task") {
+      detailReads += 1;
+      return new Response(JSON.stringify(detail));
+    }
+    if (path.includes("/files/")) {
+      return new Response(JSON.stringify({ path: "instruction.md", content: "Stable clean preview", revision: "file-r1" }));
+    }
+    return new Response(JSON.stringify({}));
+  };
+
+  try {
+    harbor.workbenchState.showTrash = false;
+    harbor.workbenchState.search = "";
+    harbor.workbenchState.datasetFilter = null;
+    await harbor.refreshHarborInventory({ skipGuard: true });
+    assert.equal(detailReads, 1);
+    assert.equal(harbor.isHarborDirty(), false);
+    const loadedDetailRef = harbor.workbenchState.taskDetail;
+    const editor = document.querySelector("[data-harbor-editor]");
+    assert.equal(editor.value, "Stable clean preview");
+
+    generation = 2;
+    harbor.resumeTaskInventory();
+    await timers.tick();
+
+    assert.equal(harbor.workbenchState.inventory.generation, 2);
+    assert.equal(detailReads, 1);
+    assert.equal(harbor.workbenchState.taskDetail, loadedDetailRef);
+    assert.equal(editor.value, "Stable clean preview");
+    assert.match(document.querySelector("[data-harbor-overview]").textContent, /external-added-task/);
+  } finally {
+    harbor.pauseTaskInventory();
+    timers.restore();
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("canceling inline editors flushes deferred updates, focused dataset search stays mounted, and open Task detail tracks scoring overlays and conflicts", async () => {
+  const { encodeCustomColumnKey, saveCustomColumnSchemas } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
+  const previousFetch = globalThis.fetch;
+  const itemKey = JSON.stringify(["", "rule", "accuracy"]);
+  const baseTask = {
+    ...task("valid-task", "valid", "task-r1"),
+    rule_count: 1,
+    rubric_count: 0,
+    scoring_item_count: 1,
+    scoring_comment_count: 0,
+    scoring_comments: {},
+    scoring_items: [{ key: itemKey, step: "", type: "rule", id: "accuracy", title: "Accuracy" }],
+    custom_metadata: { qa_status: "OK" },
+  };
+  let detailReads = 0;
+  let currentDatasets = [
+    {
+      id: "pbench",
+      path: "/datasets/pbench",
+      format: "harbor",
+      read_only: false,
+      note: "Initial note",
+      collection_revision: "col-r1",
+      revision: "ds-r1",
+      tasks: [baseTask],
+      trash: [],
+    },
+  ];
+
+  globalThis.fetch = async url => {
+    const path = String(url);
+    if (path === "/api/config") {
+      return new Response(JSON.stringify({ datasets: currentDatasets, mounts: [] }), { headers: { ETag: '"cfg-r1"' } });
+    }
+    if (path === "/api/collections/datasets") {
+      return new Response(JSON.stringify({ revision: "cfg-r1", generation: currentDatasets.length, checking: false, datasets: currentDatasets }));
+    }
+    if (path === "/api/harbor/datasets/pbench/tasks/valid-task") {
+      detailReads += 1;
+      return new Response(JSON.stringify({
+        ...detail,
+        task: structuredClone(baseTask),
+      }));
+    }
+    if (path.includes("/files/")) {
+      return new Response(JSON.stringify({ path: "instruction.md", content: "Clean preview", revision: "file-r1" }));
+    }
+    return new Response(JSON.stringify({}));
+  };
+
+  try {
+    saveCustomColumnSchemas([{ key: "qa_status", type: "enum", options: ["OK", "NOK"] }]);
+    harbor.workbenchState.customColumnSchemas = null;
+    harbor.workbenchState.showTrash = false;
+    harbor.workbenchState.flattened = true;
+    harbor.workbenchState.search = "";
+    harbor.workbenchState.registrySearch = "";
+    harbor.workbenchState.datasetFilter = null;
+    await harbor.openHarborWorkbench();
+    assert.equal(detailReads, 1);
+
+    // 1. Focused [data-dataset-search] stays mounted in place across background inventory refreshes.
+    const dsSearch = document.querySelector("[data-dataset-search]");
+    assert.ok(dsSearch);
+    dsSearch.focus();
+    currentDatasets = [
+      ...currentDatasets,
+      { id: "ds-added", path: "/datasets/added", format: "harbor", read_only: false, note: "", collection_revision: "col-r2", revision: "ds-r2", tasks: [], trash: [] },
+    ];
+    await harbor.refreshHarborInventory({ quiet: true, skipGuard: true, preserveTaskDetail: true, skipTaskReload: true });
+    assert.equal(document.activeElement, dsSearch);
+    assert.match(document.querySelector("[data-dataset-collections]").textContent, /ds-added/);
+
+    // 2. Active Dataset note editor defers table replacement until Escape cancels it.
+    const notesCell = document.querySelector('[data-dataset-collections] td[data-table-column-key="note"]');
+    assert.ok(notesCell);
+    notesCell.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    const noteEditorInput = notesCell.querySelector(".table-cell-editor-control");
+    assert.ok(noteEditorInput);
+    currentDatasets = [
+      ...currentDatasets,
+      { id: "ds-while-editing", path: "/datasets/later", format: "harbor", read_only: false, note: "", collection_revision: "col-r3", revision: "ds-r3", tasks: [], trash: [] },
+    ];
+    await harbor.refreshHarborInventory({ quiet: true, skipGuard: true, preserveTaskDetail: true, skipTaskReload: true });
+    assert.doesNotMatch(document.querySelector("[data-dataset-collections]").textContent, /ds-while-editing/);
+
+    noteEditorInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await new Promise(resolve => queueMicrotask(resolve));
+    assert.match(document.querySelector("[data-dataset-collections]").textContent, /ds-while-editing/);
+
+    // 3. Active Task inline cell editor defers overview replacement until canceled, then flushes immediately.
+    harbor.workbenchState.flattened = false;
+    harbor.renderHarborWorkbench();
+    const qaColKey = encodeCustomColumnKey("qa_status");
+    const qaCell = document.querySelector(`[data-harbor-overview] td[data-table-column-key="${qaColKey}"]`);
+    assert.ok(qaCell);
+    qaCell.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    const qaControl = qaCell.querySelector(".table-cell-editor-control");
+    assert.ok(qaControl);
+
+    const lateTask = task("task-during-edit", "valid", "late-r1");
+    currentDatasets = [
+      { ...currentDatasets[0], tasks: [baseTask, lateTask] },
+      ...currentDatasets.slice(1),
+    ];
+    await harbor.refreshHarborInventory({ quiet: true, skipGuard: true, preserveTaskDetail: true, skipTaskReload: true });
+    assert.doesNotMatch(document.querySelector("[data-harbor-overview]").textContent, /task-during-edit/);
+
+    qaControl.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await new Promise(resolve => queueMicrotask(resolve));
+    assert.match(document.querySelector("[data-harbor-overview]").textContent, /task-during-edit/);
+
+    // 4. H7: Workspace-derived scoring comments & conflict status update an open clean Task detail without reloading task.revision.
+    const overlaidTask = {
+      ...baseTask,
+      revision: "task-r1",
+      status: "conflict",
+      diagnostics: ["Duplicate package local/valid-task across Datasets"],
+      scoring_comment_count: 1,
+      scoring_comments: {
+        [itemKey]: [{ id: "sc-1", body: "External scoring note", author_id: "bob", revision: "sc-r1" }],
+      },
+    };
+    currentDatasets = [
+      { ...currentDatasets[0], tasks: [overlaidTask, lateTask] },
+      ...currentDatasets.slice(1),
+    ];
+    await harbor.refreshHarborInventory({
+      preserveTaskDetail: true,
+      skipTaskReload: true,
+    });
+    assert.equal(detailReads, 1);
+    assert.equal(harbor.workbenchState.taskDetail.task.status, "conflict");
+    assert.equal(harbor.workbenchState.taskDetail.task.scoring_comment_count, 1);
+    assert.match(document.querySelector("[data-harbor-diagnostics]").textContent, /Duplicate package local\/valid-task/);
+  } finally {
+    window.localStorage.clear();
+    harbor.workbenchState.customColumnSchemas = null;
+    harbor.workbenchState.flattened = false;
+    globalThis.fetch = previousFetch;
+  }
+});

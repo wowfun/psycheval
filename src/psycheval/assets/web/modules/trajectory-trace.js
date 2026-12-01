@@ -5,19 +5,41 @@ import { renderRowSelection, leaderboardSelectionColumn } from "./leaderboard-ta
 import { bindServeSourceStateControls } from "./source-state-controls.js";
 import { catalogStepOutline, leaderboardRows, selectServeDetail } from "./serve-catalog.js";
 import { maxPositiveMetric, timeTitle, timingRatio, trajectoryDurationHeatClass } from "./analysis-metrics.js";
+import { createDeferredRenderRegion } from "./deferred-render.js";
 import { valuePreview } from "./steps.js";
 
-function renderTrajectoryOverview(rows = leaderboardRows()) {
+const OVERVIEW_BLOCKING_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
+let renderedOverview = null;
+const deferredOverview = createDeferredRenderRegion({
+  root: () => $("leaderboard") || $("trajectory-overview"),
+  selector: OVERVIEW_BLOCKING_SELECTOR,
+  onFlush: () => renderTrajectoryOverview(leaderboardRows(), { allowDefer: true, ifChanged: true }),
+});
+
+function clearTrajectoryOverviewCache() {
+  renderedOverview = null;
+  deferredOverview.clear();
+}
+
+function renderTrajectoryOverview(rows = leaderboardRows(), { allowDefer = false, ifChanged = false } = {}) {
   const target = $("trajectory-overview");
-  if (!target) return;
+  if (!target) {
+    clearTrajectoryOverviewCache();
+    return;
+  }
+  if (allowDefer && deferredOverview.defer()) return;
+  deferredOverview.clear();
   const body = rows.length
     ? rows.map(row => renderTrajectoryOverviewRow(row)).join("")
     : `<div class="trajectory-empty">${esc(t("no_matching_rows", "No matching rows"))}</div>`;
-  target.innerHTML = `
+  const nextHtml = `
     <div class="panel-head"><h2 id="trajectory-overview-title">${esc(t("trajectory_overview", "Trajectory Overview"))}</h2></div>
     <div class="trajectory-overview-list">${body}</div>
   `;
-  bindTrajectoryControls(target);
+  if (ifChanged && renderedOverview?.node === target.firstElementChild && renderedOverview.html === nextHtml) return;
+  target.innerHTML = nextHtml;
+  bindTrajectoryControls(target, rows);
+  renderedOverview = { node: target.firstElementChild, html: nextHtml };
 }
 function renderTrajectoryOverviewRow(row) {
   const catalogSourceKey = row.source_key;
@@ -115,6 +137,7 @@ function stepPreviewText(step) {
 }
 export {
   bindTrajectoryControls,
+  clearTrajectoryOverviewCache,
   firstToolName,
   overviewStepMeta,
   renderTrajectoryNode,

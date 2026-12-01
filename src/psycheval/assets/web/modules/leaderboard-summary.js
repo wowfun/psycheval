@@ -1,4 +1,5 @@
 import { bindToolbarMenus } from "./toolbar-menu.js";
+import { createDeferredRenderRegion } from "./deferred-render.js";
 import { renderSummarySegments, renderSummaryHeader, renderSummaryDisclosure, renderSummaryExportMenu, summaryBarData, renderSummaryBarChart } from "./summary-ui.js";
 import { metricDefinitions, selectedMetricDefinitions, formatMetric, metricProvenanceHint, metricSelectionHint, metricSearchText } from "./metric-presentation.js";
 import { METRIC_SELECTION_LIMIT } from "../app/metric-contract.js";
@@ -42,10 +43,30 @@ function validateSummaryGroups(keys) {
 }
 
 
-function renderLeaderboardSummary() {
-  disposeLeaderboardRadar();
+const SUMMARY_OVERLAY_SELECTOR = "details[open], [popover]:popover-open";
+let renderedSummary = null;
+const deferredSummary = createDeferredRenderRegion({
+  root: () => $("leaderboard-summary"),
+  selector: SUMMARY_OVERLAY_SELECTOR,
+  onFlush: () => renderLeaderboardSummary({ allowDefer: true, ifChanged: true }),
+});
+
+function clearSummaryRenderCache() {
+  renderedSummary = null;
+  deferredSummary.clear();
+}
+
+function renderLeaderboardSummary({ allowDefer = false, ifChanged = false } = {}) {
   const target = $("leaderboard-summary");
-  if (!target) return;
+  if (!target) {
+    clearSummaryRenderCache();
+    disposeLeaderboardRadar();
+    return;
+  }
+  if (allowDefer && deferredSummary.defer()) {
+    return;
+  }
+  deferredSummary.clear();
   const summary = state.leaderboardSummary?.summary || null;
   const allGroups = leaderboardSummaryGroups();
   const matchedCount = Number(summary?.matched_count ?? state.catalogPage?.total ?? 0);
@@ -55,40 +76,41 @@ function renderLeaderboardSummary() {
   );
   const heading = renderSummaryHeader({ id: "leaderboard-summary", title: t("leaderboard_summary", "Leaderboard Summary"),
     scope: initialChecking ? "" : leaderboardSummaryScopeText(matchedCount), actions: renderLeaderboardSummaryActions(allGroups) });
-  if (state.leaderboardSummaryLoading || state.leaderboardSummary?.checking) {
-    target.innerHTML = `
+  let nextHtml;
+  let radar = null;
+  if ((state.leaderboardSummaryLoading && !state.leaderboardSummary) || initialChecking) {
+    nextHtml = `
       ${heading}
       <p class="leaderboard-summary-empty" aria-live="polite">${esc(t("leaderboard_summary_loading", "Calculating the complete-query summary…"))}</p>
     `;
-    bindLeaderboardSummaryControls(target, null, allGroups);
-    return;
-  }
-  if (state.leaderboardSummaryError) {
+  } else if (state.leaderboardSummaryError) {
     const detail = String(state.leaderboardSummaryError);
-    target.innerHTML = `
+    nextHtml = `
       ${heading}
       <p class="leaderboard-summary-empty" role="alert">${esc(t("leaderboard_summary_error", "The complete-query summary is unavailable."))} ${esc(detail)}</p>
     `;
-    bindLeaderboardSummaryControls(target, null, allGroups);
-    return;
-  }
-  if (!summary || matchedCount < 1) {
-    target.innerHTML = `
+  } else if (!summary || matchedCount < 1) {
+    nextHtml = `
       ${heading}
       <p class="leaderboard-summary-empty">${esc(t("leaderboard_summary_empty", "No Trials match the current conditions."))}</p>
     `;
-    bindLeaderboardSummaryControls(target, null, allGroups);
+  } else {
+    const groups = comparisonGroups(allGroups, state.leaderboardSummaryComparisonGroups);
+    radar = leaderboardRadarContext(allGroups);
+    nextHtml = `
+      ${heading}
+      ${!groups.length ? `<p class="leaderboard-summary-empty">${esc(t("summary_group_select", "Select at least one comparison group."))}</p>` : visibleLeaderboardSummaryDefinitions(groups).length ? renderLeaderboardSummaryTableDisclosure(groups) : `<p class="leaderboard-summary-empty">${esc(t("metric_select", "Select at least one available metric with data."))}</p>`}
+      ${state.leaderboardSummaryGroupBy === "overall" || !groups.length ? "" : renderLeaderboardSummaryCharts(groups, radar)}
+    `;
+  }
+  if (ifChanged && renderedSummary?.node === target.firstElementChild && renderedSummary.signature === nextHtml) {
+    updateSummaryExportControls(target);
     return;
   }
-
-  const groups = comparisonGroups(allGroups, state.leaderboardSummaryComparisonGroups);
-  const radar = leaderboardRadarContext(allGroups);
-  target.innerHTML = `
-    ${heading}
-    ${!groups.length ? `<p class="leaderboard-summary-empty">${esc(t("summary_group_select", "Select at least one comparison group."))}</p>` : visibleLeaderboardSummaryDefinitions(groups).length ? renderLeaderboardSummaryTableDisclosure(groups) : `<p class="leaderboard-summary-empty">${esc(t("metric_select", "Select at least one available metric with data."))}</p>`}
-    ${state.leaderboardSummaryGroupBy === "overall" || !groups.length ? "" : renderLeaderboardSummaryCharts(groups, radar)}
-  `;
+  disposeLeaderboardRadar();
+  target.innerHTML = nextHtml;
   bindLeaderboardSummaryControls(target, radar, allGroups);
+  renderedSummary = { node: target.firstElementChild, signature: nextHtml };
 }
 
 function leaderboardSummaryGroups() {
@@ -219,6 +241,7 @@ function summaryPresentationChanged(selector) {
   target.querySelectorAll("[data-summary-stat-heading],[data-summary-stat]").forEach(cell => {
     cell.classList.toggle("summary-selected-stat", (cell.dataset.summaryStatHeading || cell.dataset.summaryStat) === state.leaderboardSummaryStatistic);
   });
+  renderedSummary = null;
   target.querySelector(selector)?.focus({ preventScroll: true });
 }
 
@@ -392,6 +415,7 @@ function summaryNumber(value) {
 }
 export {
   bindLeaderboardSummaryControls,
+  clearSummaryRenderCache,
   leaderboardSummaryDefinitions,
   leaderboardSummaryChartData,
   leaderboardSummaryImageSnapshot,

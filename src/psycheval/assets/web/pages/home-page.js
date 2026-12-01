@@ -11,6 +11,10 @@ import {
 } from "../modules/serve-catalog.js";
 import { closeWorkspaceReportReader, openWorkspaceReportRef, refreshWorkspaceReports } from "../modules/workspace-reports.js";
 import { captureHomeLocation, restoreHomeLocation } from "../modules/home-location.js";
+import { invalidateDetailSidebarTask } from "../modules/detail-sidebar.js";
+import { clearLeaderboardRenderCache } from "../modules/leaderboard-table.js";
+import { clearSummaryRenderCache } from "../modules/leaderboard-summary.js";
+import { clearTrajectoryOverviewCache } from "../modules/trajectory-trace.js";
 import { setServeStatus } from "../modules/serve-effects.js";
 import { notesDraftChanged } from "../modules/analysis-notes.js";
 import { disposeLeaderboardRadar } from "../modules/summary-radar.js";
@@ -69,19 +73,20 @@ function createHomePage(_context) {
       const requests = [];
       if (changes.has("catalog")) {
         state.serveReportCache = {};
-        state.selectedArtifactRevision = null;
       }
       if (changes.has("catalog") || changes.has("dataset-registry")) {
-        requests.push(loadCatalogPage({}, { force: true, signal }));
+        requests.push(loadCatalogPage({}, { force: true, preserveInteractive: true, signal }));
       }
       if (changes.has("reports")) requests.push(refreshWorkspaceReports({ signal }));
       if (changes.has("tasks")) {
         state.serveReportCache = {};
-        state.selectedArtifactRevision = null;
       }
       const results = await Promise.all(requests);
       if (signal.aborted) return;
       if (results.some(result => result === null)) throw new Error("Workspace data is stale");
+      if (changes.has("tasks")) {
+        invalidateDetailSidebarTask();
+      }
       if (changes.has("reports") && state.homeLocationTarget.report && !state.reportReader.openRef) {
         try { await openWorkspaceReportRef(state.homeLocationTarget.report, { locationKind: "replace", signal }); }
         catch (error) {
@@ -107,7 +112,13 @@ function createHomePage(_context) {
         dirty: notesDraftChanged(),
       };
     },
-    destroy() { stopCatalogStatusObservation(); disposeLeaderboardRadar(); },
+    destroy() {
+      stopCatalogStatusObservation();
+      disposeLeaderboardRadar();
+      clearLeaderboardRenderCache();
+      clearSummaryRenderCache();
+      clearTrajectoryOverviewCache();
+    },
   };
 }
 

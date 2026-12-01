@@ -744,6 +744,27 @@ function createTaskBrowser(options = {}) {
       applyScoringCommentsToTask(browser.detail.task, itemKey, comments);
       if (browser.previewStatus === "ready" && isScoringFile()) renderPreview();
     },
+    syncTaskOverlay(taskSummary) {
+      if (!browser.detail?.task || typeof browser.detail.task !== "object" || !taskSummary) return;
+      const prevComments = JSON.stringify(browser.detail.task.scoring_comments || {});
+      Object.assign(browser.detail.task, {
+        status: taskSummary.status,
+        diagnostics: listValue(taskSummary.diagnostics),
+        scoring_diagnostics: listValue(taskSummary.scoring_diagnostics),
+        metadata_diagnostics: listValue(taskSummary.metadata_diagnostics),
+        resource_diagnostics: listValue(taskSummary.resource_diagnostics),
+        rule_count: taskSummary.rule_count,
+        rule_count_source: taskSummary.rule_count_source,
+        rubric_count: taskSummary.rubric_count,
+        scoring_item_count: taskSummary.scoring_item_count,
+        scoring_comments: taskSummary.scoring_comments || {},
+        scoring_comment_count: taskSummary.scoring_comment_count ?? 0,
+      });
+      const nextComments = JSON.stringify(browser.detail.task.scoring_comments || {});
+      if (prevComments !== nextComments && browser.previewStatus === "ready" && isScoringFile()) {
+        renderPreview();
+      }
+    },
     attach,
     clear,
     currentFile,

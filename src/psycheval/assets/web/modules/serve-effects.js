@@ -1,6 +1,6 @@
 import { beginFeedback, pageFeedback } from "./action-feedback.js";
 import { offerRefresh } from "./operation-feedback.js";
-import { currentServeSourceMode, normalizeServeSourceMode, readableServeSources, renderComparisonPanels, selectedKey, sourceTagsFromValue, state } from "./runtime.js";
+import { currentServeSourceMode, normalizeServeSourceMode, readableServeSources, renderComparisonPanels, selectedKey, sourceTagsFromValue, state, syncViewMetaOverlay } from "./runtime.js";
 import { applyLeaderboardSearchMode, applyServeMutationPayload, refreshSourceCategoryOptions } from "./serve-catalog.js";
 import { reloadExpiredAdminSession, serveApi, serveEtag } from "./http.js";
 import { adminMode, canAnnotate, listValue, t } from "./shared.js";
@@ -80,20 +80,42 @@ async function commitSourceCellEdit(row, field, value) {
         [action]: action === "tags" ? listValue(value) : String(value || "").trim()
       };
   let committed = false;
-  let updated;
+  let updated = null;
   const refresh = async () => {
-    const payload = await serveApi("/api/sources");
-    updated = listValue(payload?.sources).find(source => source?.source_key === sourceKey);
+    const prevGen = Number(state.catalogPage?.generation || 0);
+    await applyServeMutationPayload({}, {
+      preserveInteractive: true,
+      preserveTrial: row?.trial_key || selectedKey(),
+      selectedSourceKey: sourceKey,
+      throwOnError: true,
+    });
+    updated = listValue(state.catalogRows).find(item => item?.source_key === sourceKey) || null;
     if (updated) Object.assign(row, updated);
     else if (action === "category") row.source_category = body.category || null;
-    await applyServeMutationPayload(payload, { preserveTrial: row?.trial_key || selectedKey(), selectedSourceKey: sourceKey, throwOnError: true });
-    if (action === "category") await refreshSourceCategoryOptions();
+    const nextGen = Number(state.catalogPage?.generation || 0);
+    if (action === "category" && (!prevGen || prevGen === nextGen || Boolean(state.catalogPage?.checking))) {
+      await refreshSourceCategoryOptions();
+    }
   };
   try {
-    await serveApi(`/api/sources/${encodeURIComponent(sourceKey)}`, {
+    const detailPayload = await serveApi(`/api/sources/${encodeURIComponent(sourceKey)}`, {
       method: "PATCH",
       body
     });
+    const nextMeta = detailPayload?.report?.trajectory_meta?.[0];
+    if (nextMeta) {
+      Object.assign(row, {
+        source_alias: nextMeta.source_alias,
+        display_alias: nextMeta.display_alias,
+        source_category: nextMeta.source_category,
+        source_tags: nextMeta.source_tags,
+        display_tags: nextMeta.display_tags,
+      });
+    }
+    if (sourceKey === state.selectedSourceKey && detailPayload?.artifact_revision) {
+      state.selectedArtifactRevision = String(detailPayload.artifact_revision);
+      if (nextMeta) syncViewMetaOverlay(sourceKey, nextMeta);
+    }
     committed = true;
     await refresh();
     return { rowKey: sourceKey, source: updated || row };
@@ -150,7 +172,7 @@ function clearServeReportCacheExcept(mode) {
 function reportHasTrialKey(report, trialKey) {
   return Boolean(trialKey) && listValue(report?.trajectory_meta).some(meta => meta?.trial_key === trialKey);
 }
-function applySourceCommentsUpdate(sourceKey, comments) {
+function applySourceCommentsUpdate(sourceKey, comments, artifactRevision = null) {
   const next = listValue(comments);
   const rows = listValue(state.catalogRows);
   let delta = 0;
@@ -162,6 +184,15 @@ function applySourceCommentsUpdate(sourceKey, comments) {
       row.review_comments = next;
       row.review_comment_count = next.length;
       row.review_comments_present = has;
+      if (artifactRevision) row.artifact_revision = String(artifactRevision);
+    }
+  }
+  if (artifactRevision) {
+    for (const source of listValue(state.serveSources)) {
+      if (source?.source_key === sourceKey) source.artifact_revision = String(artifactRevision);
+    }
+    if (sourceKey === state.selectedSourceKey) {
+      state.selectedArtifactRevision = String(artifactRevision);
     }
   }
   if (state.catalogPage?.column_presence && delta !== 0) {
@@ -189,7 +220,7 @@ async function createSourceComment(sourceKey, body) {
     body: { body },
   });
   const next = listValue(payload?.comments);
-  applySourceCommentsUpdate(sourceKey, next);
+  applySourceCommentsUpdate(sourceKey, next, payload?.artifact_revision || null);
   return next;
 }
 
@@ -199,7 +230,7 @@ async function updateSourceComment(sourceKey, comment, body) {
     { method: "PATCH", body: { body }, ifMatch: comment.revision },
   );
   const next = listValue(payload?.comments);
-  applySourceCommentsUpdate(sourceKey, next);
+  applySourceCommentsUpdate(sourceKey, next, payload?.artifact_revision || null);
   return next;
 }
 
@@ -209,7 +240,7 @@ async function deleteSourceComment(sourceKey, comment) {
     { method: "DELETE", ifMatch: comment.revision },
   );
   const next = listValue(payload?.comments);
-  applySourceCommentsUpdate(sourceKey, next);
+  applySourceCommentsUpdate(sourceKey, next, payload?.artifact_revision || null);
   return next;
 }
 

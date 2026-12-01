@@ -25,7 +25,8 @@ function createDatasetsPage(_context) {
       if (changes.has("dataset-registry") || changes.has("tasks") || changes.has("reports") || changes.has("collections")) {
         const loaded = await refreshHarborInventory({
           skipGuard: true,
-          skipTaskReload: isHarborDirty(),
+          preserveTaskDetail: true,
+          skipTaskReload: isHarborDirty() || !workbenchState.taskDetail,
         });
         if (loaded === null) throw new Error("Dataset inventory is stale");
       }

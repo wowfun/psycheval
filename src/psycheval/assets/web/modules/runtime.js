@@ -3,7 +3,7 @@ import { SUMMARY_DEFAULTS } from "../app/workspace-view-contract.js";
 import { configureLeaderboardDataTables, renderLeaderboard } from "./leaderboard-table.js";
 import { bindServeExportControls, bindTrialSelection } from "./export.js";
 import { renderLeaderboardSummary } from "./leaderboard-summary.js";
-import { renderTrajectoryOverview } from "./trajectory-trace.js";
+import { clearTrajectoryOverviewCache, renderTrajectoryOverview } from "./trajectory-trace.js";
 import { renderDetailSidebar } from "./detail-sidebar.js";
 import { bindHomeControls } from "./home-controls.js";
 import { bindLeaderboardCatalogControls, catalogSortKey, filterOptions, leaderboardRows, metaFor, renderLeaderboardPanelControls, renderLeaderboardSearchControls, reportRows, requestCatalogFacets, requestCatalogSort, rowAnalysisCount, sourceForTrialIndex, sourceForTrialKey, syncSelectionWithVisibleRows, trajectoryFor } from "./serve-catalog.js";
@@ -179,14 +179,25 @@ function renderReportNotes(notes) {
 }
 function renderComparison() {
   const scrollState = comparisonScrollState();
-  const rows = reportRows();
   const leaderboardRegion = $("leaderboard-region");
-  if (leaderboardRegion) leaderboardRegion.innerHTML = `<section class="leaderboard panel" aria-labelledby="leaderboard-title" id="leaderboard"></section>`;
-  $("comparison").innerHTML = `
-    ${leaderboardRegion ? "" : `<section class="leaderboard panel" aria-labelledby="leaderboard-title" id="leaderboard"></section>`}
-    <section class="leaderboard-summary panel" aria-labelledby="leaderboard-summary-title" id="leaderboard-summary"></section>
-    <section class="trajectory-overview panel" aria-labelledby="trajectory-overview-title" id="trajectory-overview"></section>
-  `;
+  const comparison = $("comparison");
+  if (leaderboardRegion && !leaderboardRegion.querySelector("#leaderboard")) {
+    leaderboardRegion.innerHTML = `<section class="leaderboard panel" aria-labelledby="leaderboard-title" id="leaderboard"></section>`;
+  }
+  if (
+    comparison
+    && (
+      !comparison.querySelector("#leaderboard-summary")
+      || !comparison.querySelector("#trajectory-overview")
+      || (!leaderboardRegion && !comparison.querySelector("#leaderboard"))
+    )
+  ) {
+    comparison.innerHTML = `
+      ${leaderboardRegion ? "" : `<section class="leaderboard panel" aria-labelledby="leaderboard-title" id="leaderboard"></section>`}
+      <section class="leaderboard-summary panel" aria-labelledby="leaderboard-summary-title" id="leaderboard-summary"></section>
+      <section class="trajectory-overview panel" aria-labelledby="trajectory-overview-title" id="trajectory-overview"></section>
+    `;
+  }
   renderComparisonPanels({ scrollState });
 }
 function notesFor(trialKey) {
@@ -361,12 +372,38 @@ function searchJson(value) {
     return String(value || "");
   }
 }
-function renderComparisonPanels({ scrollState = comparisonScrollState(), refreshDetail = true } = {}) {
+const boundScrollNodes = new WeakSet();
+
+function syncViewMetaOverlay(sourceKey, overlaySource) {
+  if (!sourceKey || sourceKey !== state.selectedSourceKey || !overlaySource) return false;
+  const currentMeta = state.view?.trajectory_meta?.[0];
+  if (!currentMeta) return false;
+  const nextFields = {
+    source_alias: overlaySource.source_alias,
+    display_alias: overlaySource.display_alias,
+    source_category: overlaySource.source_category,
+    source_tags: overlaySource.source_tags,
+    display_tags: overlaySource.display_tags,
+  };
+  const changed = Object.entries(nextFields).some(
+    ([key, val]) => JSON.stringify(currentMeta[key] ?? null) !== JSON.stringify(val ?? null),
+  );
+  if (!changed) return false;
+  const nextMetas = [...state.view.trajectory_meta];
+  nextMetas[0] = { ...currentMeta, ...nextFields };
+  state.view = { ...state.view, trajectory_meta: nextMetas };
+  return true;
+}
+
+function renderSummaryPanel({ preserveInteractive = false, ifChanged = false } = {}) {
+  if ($("leaderboard-summary")) renderLeaderboardSummary({ allowDefer: preserveInteractive, ifChanged });
+}
+function renderComparisonPanels({ scrollState = comparisonScrollState(), refreshDetail = true, preserveInteractive = false, ifChanged = false } = {}) {
   const rows = leaderboardRows();
   syncSelectionWithVisibleRows();
-  renderLeaderboard(rows);
-  if ($("leaderboard-summary")) renderLeaderboardSummary();
-  renderTrajectoryOverview(rows);
+  renderLeaderboard(rows, { allowDefer: preserveInteractive, ifChanged });
+  if ($("leaderboard-summary")) renderLeaderboardSummary({ allowDefer: preserveInteractive, ifChanged });
+  renderTrajectoryOverview(rows, { allowDefer: preserveInteractive, ifChanged });
   restoreComparisonScrollState(scrollState);
   bindComparisonScrollSync();
   renderDetailSidebar({ ifChanged: !refreshDetail });
@@ -402,8 +439,20 @@ function bindComparisonScrollSync() {
   const leaderboard = document.querySelector("#leaderboard .table-wrap");
   const overview = document.querySelector("#trajectory-overview .trajectory-overview-list");
   if (!leaderboard || !overview) return;
-  leaderboard.addEventListener("scroll", () => syncComparisonScroll(leaderboard, overview), { passive: true });
-  overview.addEventListener("scroll", () => syncComparisonScroll(overview, leaderboard), { passive: true });
+  if (!boundScrollNodes.has(leaderboard)) {
+    boundScrollNodes.add(leaderboard);
+    leaderboard.addEventListener("scroll", () => {
+      const target = document.querySelector("#trajectory-overview .trajectory-overview-list");
+      if (target) syncComparisonScroll(leaderboard, target);
+    }, { passive: true });
+  }
+  if (!boundScrollNodes.has(overview)) {
+    boundScrollNodes.add(overview);
+    overview.addEventListener("scroll", () => {
+      const target = document.querySelector("#leaderboard .table-wrap");
+      if (target) syncComparisonScroll(overview, target);
+    }, { passive: true });
+  }
 }
 function syncComparisonScroll(source, target) {
   if (state.comparisonScrollSyncing) return;
@@ -448,6 +497,7 @@ export {
   bindComparisonScrollSync,
   cellNoteFor,
   closeOpenSubmenus,
+  clearTrajectoryOverviewCache,
   comparisonScrollState,
   currentServeSourceMode,
   editableNotesSource,
@@ -473,6 +523,7 @@ export {
   render,
   renderComparison,
   renderComparisonPanels,
+  renderSummaryPanel,
   renderReadOnlySourceCategory,
   renderReadOnlySourceTags,
   renderWorkspaceDescription,
@@ -512,6 +563,7 @@ export {
   stepMeta,
   syncComparisonScroll,
   syncSelectedSourceFromView,
+  syncViewMetaOverlay,
   synthesizedReportRow,
   t,
   trialIndexForView,

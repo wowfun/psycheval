@@ -377,10 +377,23 @@ function focusSelectedStep(target, stepId) {
   });
 }
 
+function invalidateDetailSidebarTask() {
+  const sidebar = state.detailSidebar;
+  if (!sidebar?.taskBrowser) return;
+  sidebar.taskBrowser.clear();
+  const target = $("detail-sidebar");
+  if (!target || !sidebar.open || sidebar.tab !== "task") return;
+  const metas = listValue(state.view?.trajectory_meta);
+  const index = metas.findIndex(meta => meta?.trial_key === state.selectedTrial);
+  const rootMeta = index >= 0 ? metas[index] : null;
+  if (rootMeta) bindDetailSidebarTaskBrowser(target, rootMeta);
+}
+
 export {
   requestDetailSidebarLocation,
   closeDetailSidebar,
   detailSidebarState,
+  invalidateDetailSidebarTask,
   openDetailSidebar,
   renderDetailSidebar,
   renderDetailSidebarTask,

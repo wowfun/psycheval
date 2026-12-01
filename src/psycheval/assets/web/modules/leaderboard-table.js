@@ -1,4 +1,5 @@
 import { createColumnControl } from "./column-control.js";
+import { createDeferredRenderRegion } from "./deferred-render.js";
 import { validMetricId } from "../app/metric-contract.js";
 import { metricDefinitions, formatMetric, metricSortKey, metricSearchText, metricProvenanceHint, hasPartialMetricCoverage } from "./metric-presentation.js";
 import { renderDateTime } from "./date-time.js";
@@ -197,31 +198,70 @@ const columnControl = createColumnControl({
 });
 function renderLeaderboardColumnControls(rows = deps.leaderboardRows()) { return columnControl.render(rows); }
 function bindLeaderboardColumnControls(target) { columnControl.bind(target); }
-function renderLeaderboard(rows = deps.leaderboardRows()) {
+const LEADERBOARD_OVERLAY_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
+let renderedLeaderboard = null;
+const deferredLeaderboard = createDeferredRenderRegion({
+  root: () => $("leaderboard"),
+  selector: LEADERBOARD_OVERLAY_SELECTOR,
+  onFlush: () => renderLeaderboard(deps.leaderboardRows(), { allowDefer: true, ifChanged: true }),
+});
+
+function clearLeaderboardRenderCache() {
+  renderedLeaderboard = null;
+  deferredLeaderboard.clear();
+}
+
+function renderLeaderboard(rows = deps.leaderboardRows(), { allowDefer = false, ifChanged = false } = {}) {
   const target = $("leaderboard");
-  if (!target) return;
+  if (!target) {
+    clearLeaderboardRenderCache();
+    return;
+  }
+  if (allowDefer && deferredLeaderboard.defer()) {
+    return;
+  }
+  deferredLeaderboard.clear();
   const activeMenu = target.contains(document.activeElement) ? document.activeElement.closest(".toolbar-menu") : null;
   const focusSelector = activeMenu ? `.${activeMenu.classList.contains("toolbar-view-menu") ? "toolbar-view-menu" : "toolbar-actions-menu"} > summary` : null;
   const columns = displayLeaderboardColumns(rows);
-  target.innerHTML = `
+  const actionsHtml = deps.renderLeaderboardPanelControls(rows);
+  const tableHtml = renderDataTable({
+    tableId: "leaderboard",
+    columns,
+    rows,
+    rowKey: row => row.source_key || row.trial_key,
+    rowClass: row => `clickable-row ${row.source_key === deps.state.selectedSourceKey ? "selected-row" : ""}`,
+    rowAttrs: row => `data-source-key="${esc(row.source_key)}"`,
+    rowTitle: row => row.artifact_trial_key || row.trial_key,
+  });
+  const nextHtml = `
     <div class="panel-head leaderboard-panel-head">
       <div class="leaderboard-title-stack">
         <div class="leaderboard-heading"><h2 id="leaderboard-title">${esc(t("leaderboard", "Leaderboard"))}</h2><div data-leaderboard-status></div></div>
         ${deps.renderLeaderboardSearchControls()}
       </div>
-      ${deps.renderLeaderboardPanelControls(rows)}
+      ${actionsHtml}
     </div>
-    ${renderDataTable({
-      tableId: "leaderboard",
-      columns,
-      rows,
-      rowKey: row => row.source_key || row.trial_key,
-      rowClass: row => `clickable-row ${row.source_key === deps.state.selectedSourceKey ? "selected-row" : ""}`,
-      rowAttrs: row => `data-source-key="${esc(row.source_key)}"`,
-      rowTitle: row => row.artifact_trial_key || row.trial_key,
-    })}
+    ${tableHtml}
 `;
+  if (ifChanged && renderedLeaderboard?.node === target.firstElementChild && renderedLeaderboard.html === nextHtml) {
+    return;
+  }
+  const searchInput = target.querySelector("[data-leaderboard-search-input]");
+  const actionsNode = target.querySelector(".leaderboard-panel-head > .leaderboard-actions");
+  const shellNode = target.querySelector(":scope > .table-shell");
+  if (searchInput && document.activeElement === searchInput && actionsNode && shellNode) {
+    const desiredQuery = String(deps.state.search?.query || "");
+    if (searchInput.value !== desiredQuery) searchInput.value = desiredQuery;
+    actionsNode.outerHTML = actionsHtml;
+    shellNode.outerHTML = tableHtml;
+    bindLeaderboardControls({ bindSearch: false });
+    renderedLeaderboard = { node: target.firstElementChild, html: nextHtml };
+    return;
+  }
+  target.innerHTML = nextHtml;
   bindLeaderboardControls();
+  renderedLeaderboard = { node: target.firstElementChild, html: nextHtml };
   if (focusSelector) target.querySelector(focusSelector)?.focus({ preventScroll: true });
 }
 function renderLeaderboardExportControls() {
@@ -238,7 +278,7 @@ function renderLeaderboardExportControls() {
 function renderRowSelection(row) {
   return renderDataSelection(row, leaderboardSelectionColumn());
 }
-function bindLeaderboardControls() {
+function bindLeaderboardControls({ bindSearch = true } = {}) {
   const target = $("leaderboard");
   if (!target) return;
   const rows = deps.leaderboardRows();
@@ -252,7 +292,7 @@ function bindLeaderboardControls() {
   });
   deps.bindServeSourceStateControls(target);
   deps.bindServeExportControls(target);
-  deps.bindLeaderboardSearchControls(target);
+  if (bindSearch) deps.bindLeaderboardSearchControls(target);
   deps.bindWorkspaceReportLeaderboardControls(target);
   deps.bindTrialSelection(target);
   deps.bindLeaderboardCatalogControls(target);
@@ -267,4 +307,4 @@ function bindLeaderboardControls() {
     });
   });
 }
-export { bindLeaderboardControls, bindLeaderboardColumnControls, configureLeaderboardDataTables, currentLeaderboardColumnLayout, displayLeaderboardColumns, leaderboardColumns, renderLeaderboard, renderLeaderboardColumnControls, renderLeaderboardExportControls, renderRowSelection, leaderboardSelectionColumn };
+export { bindLeaderboardControls, bindLeaderboardColumnControls, clearLeaderboardRenderCache, configureLeaderboardDataTables, currentLeaderboardColumnLayout, displayLeaderboardColumns, leaderboardColumns, renderLeaderboard, renderLeaderboardColumnControls, renderLeaderboardExportControls, renderRowSelection, leaderboardSelectionColumn };
