@@ -161,9 +161,6 @@ body.acp-drawer-open .workspace {
     max-width:none;
     margin:0 auto;
   }
-  .workspace-utilities .serve-role-badge {
-    display:none;
-  }
 }
 @media (max-width:560px) {
   .acp-controls {

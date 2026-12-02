@@ -765,7 +765,9 @@ network failures remain errors and do not fabricate missing evidence.
 
 Serve has anonymous `guest`, authenticated `annotator`, and authenticated `admin`
 roles using one process-local `peval_session` HttpOnly `SameSite=Strict` cookie.
-Sign-in and sign-out controls become enabled after the workspace binds their actions.
+Guests can open the login dialog from the header. For a signed-in session the
+header displays the session's user ID, which opens a menu containing Log out.
+Sign-in and sign-out actions become enabled after the workspace binds them.
 Without authentication passwords, only a local listener is allowed and requests
 act as `admin` (`user_id = "admin"`). A non-local bind requires
 `PEVAL_ADMIN_PASSWORD`, read first from the process and then from a regular
@@ -773,7 +775,7 @@ non-symlink workspace `.env` file. Optional `PEVAL_ANNOTATOR_PASSWORD` (read wit
 the same precedence) enables annotator password login; annotators must supply a
 non-empty single-line `user_id` (at most 64 UTF-8 bytes without control
 characters; `"admin"` is reserved case-insensitively), which is bound to the
-session, shown in the header role badge, and stamped on every comment they
+session and stamped on every comment they
 author. Because annotators share one workspace password, `user_id` is
 self-asserted attribution rather than per-user cryptographic authentication.
 

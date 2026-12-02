@@ -30,49 +30,28 @@ def render_serve_header(
         f"{' aria-current="page"' if key == page else ''}>{escape(label)}</a>"
         for key, href, label in pages
     )
-    if role == "admin":
+    auth_control = ""
+    if role == "guest" and authentication_enabled:
         auth_control = (
-            '<span class="serve-role-badge admin">'
-            + escape(messages["serve_admin_role"])
-            + "</span>"
+            '<button class="action-button primary" type="button" data-admin-login-open disabled>'
+            f"{escape(messages['serve_login'])}</button>"
         )
-        if authentication_enabled:
-            auth_control += (
-                '<button class="action-button" type="button" data-admin-logout disabled>'
-                + escape(messages["serve_logout"])
-                + "</button>"
-            )
+    elif authentication_enabled and user_id:
+        auth_control = f"""
+      <details class="toolbar-menu session-menu">
+        <summary class="action-button" title="{escape(user_id, quote=True)}"><span>{escape(user_id)}</span></summary>
+        <div class="toolbar-menu-panel">
+          <button type="button" data-admin-logout disabled>{escape(messages["serve_logout"])}</button>
+        </div>
+      </details>"""
+    language = ""
+    if role == "admin":
         language = (
             '<button class="action-button acp-launch" type="button" data-acp-open '
             f'aria-haspopup="dialog" disabled>{escape(messages["acp_client"])}'
             '<span class="acp-launch-mark" aria-hidden="true"></span></button>'
             + render_language_control(messages, locale)
         )
-    elif role == "annotator":
-        badge_label = escape(messages["serve_annotator_role"])
-        if user_id:
-            escaped_user = escape(str(user_id))
-            badge_label += (
-                f' · <span class="serve-role-user" title="{escaped_user}">'
-                f"{escaped_user}</span>"
-            )
-        auth_control = (
-            f'<span class="serve-role-badge annotator" data-session-role-badge>{badge_label}</span>'
-            + '<button class="action-button" type="button" data-admin-logout disabled>'
-            + escape(messages["serve_logout"])
-            + "</button>"
-        )
-        language = ""
-    else:
-        auth_control = (
-            '<span class="serve-role-badge guest">'
-            + escape(messages["serve_guest_role"])
-            + "</span>"
-            + '<button class="action-button primary" type="button" data-admin-login-open disabled>'
-            + escape(messages["serve_login"])
-            + "</button>"
-        )
-        language = ""
     return f"""
   <header class="workspace-header">
     <div class="workspace-header-left">

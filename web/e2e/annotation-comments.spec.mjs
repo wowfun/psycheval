@@ -30,6 +30,7 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     await page.goto(`${fixture.origin}/`);
     const login = page.locator("[data-admin-login-open]");
     await expect(login).toBeVisible();
+    await expect(login).toHaveText("Log in");
     await expect(login).toBeDisabled();
     await expect(page.locator('a[href="/config"]')).toHaveCount(0);
     releaseShell();
@@ -46,7 +47,8 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
       page.waitForNavigation(),
       dialog.locator('button[type="submit"]').click(),
     ]);
-    await expect(page.locator("[data-session-role-badge]")).toContainText("Annotator · alice");
+    await expect(page.locator(".session-menu summary")).toHaveText("alice");
+    await expect(page.locator("[data-admin-logout]")).toBeHidden();
     await expect(page.locator('a[href="/config"]')).toHaveCount(0);
     await expect(page.locator("[data-locale-select]")).toHaveCount(0);
 
@@ -117,6 +119,12 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
 
     // 6. Logout and log in as Admin -> can edit/delete every comment.
     await bobModal.locator("[data-comments-modal-close]").click();
+    const account = otherPage.locator(".session-menu summary");
+    await expect(account).toHaveText("bob");
+    await account.press("Enter");
+    await otherPage.locator("[data-admin-logout]").press("Escape");
+    await expect(account).toBeFocused();
+    await account.click();
     await Promise.all([
       otherPage.waitForNavigation(),
       otherPage.locator("[data-admin-logout]").click(),
@@ -129,6 +137,8 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
       otherPage.waitForNavigation(),
       adminDialog.locator('button[type="submit"]').click(),
     ]);
+    await expect(account).toHaveText("admin");
+    await expect(otherPage.locator("[data-admin-logout]")).toBeHidden();
     await otherPage.locator("#leaderboard [data-review-comments-open]").first().click();
     const adminModal = otherPage.locator("[data-comments-modal]");
     await expect(adminModal.locator("[data-comment-edit]")).toHaveCount(2);

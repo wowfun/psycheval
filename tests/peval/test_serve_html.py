@@ -168,15 +168,31 @@ class PevalServeHtmlTests(unittest.TestCase):
         self.assertNotIn("data-config-page aria-label", annotator_html)
         self.assertNotIn('class="acp-drawer"', annotator_html)
         self.assertNotIn("data-locale-select", annotator_html)
-        self.assertIn("data-session-role-badge", annotator_html)
-        self.assertIn("Annotator · ", annotator_html)
         self.assertIn(
-            '<span class="serve-role-user" title="alice">alice</span>', annotator_html
+            '<summary class="action-button" title="alice"><span>alice</span>',
+            annotator_html,
         )
         self.assertIn("data-admin-logout", annotator_html)
         self.assertEqual(
             script_json(annotator_html, "peval-render-options")["user_id"], "alice"
         )
+
+    def test_header_preserves_the_literal_session_id(self) -> None:
+        html = render_serve_html(
+            role="annotator",
+            authentication_enabled=True,
+            user_id="<我>__TITLE__",
+            workspace_description="__SERVE_HEADER__",
+        )
+        self.assertIn('"workspace_description": "__SERVE_HEADER__"', html)
+        self.assertIn("<span>&lt;我&gt;__TITLE__</span></summary>", html)
+        guest = render_serve_html(
+            locale="zh-CN", role="guest", authentication_enabled=True
+        )
+        header = guest.split("</header>", 1)[0]
+        self.assertIn("disabled>登录</button>", header)
+        self.assertNotIn("访客", header)
+        self.assertNotIn("session-menu", render_serve_html().split("</header>", 1)[0])
 
     def test_admin_acp_drawer_starts_with_compact_agent_controls(self) -> None:
         html = render_serve_html(role="admin")

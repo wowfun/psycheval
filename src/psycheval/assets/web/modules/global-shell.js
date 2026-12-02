@@ -5,6 +5,7 @@ import { closeAcpDrawer, initializeAcp } from "./acp-client.js";
 import { serveApi } from "./http.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { adminMode, t } from "./shared.js";
+import { bindToolbarMenus } from "./toolbar-menu.js";
 
 let bound = false;
 
@@ -19,6 +20,8 @@ function initializeGlobalShell() {
     closeAdminLogin({ restoreFocus: false });
   });
   bindAuthenticationControls();
+  const header = document.querySelector(".workspace-header");
+  if (header) bindToolbarMenus(header);
   document.querySelectorAll("[data-locale-select]").forEach(select => {
     const localeSelect = /** @type {HTMLSelectElement} */ (select);
     localeSelect.dataset.currentLocale = localeSelect.value;

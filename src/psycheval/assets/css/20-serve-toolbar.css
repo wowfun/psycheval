@@ -28,49 +28,20 @@
   margin:0 0 14px auto;
   text-align:right;
 }
-.serve-role-badge {
-  display:inline-flex;
-  align-items:center;
-  min-height:30px;
-  border:1px solid var(--rule);
-  border-radius:999px;
-  background:var(--surface-2);
-  color:var(--muted);
-  padding:0 10px;
-  font:700 12px/1 var(--mono);
-  letter-spacing:.06em;
-  text-transform:uppercase;
-}
-.serve-role-badge::before {
+.session-menu summary::after {
   content:"";
-  width:6px;
-  height:6px;
-  flex:0 0 6px;
-  margin-right:7px;
-  background:currentColor;
-  transform:rotate(45deg);
+  display:inline-block;
+  margin-inline-start:.45em;
+  border:.3em solid transparent;
+  border-bottom:0;
+  border-top-color:currentColor;
 }
-.serve-role-badge.admin {
-  border-color:color-mix(in oklch,var(--focus),var(--rule) 54%);
-  background:color-mix(in oklch,var(--focus),var(--surface) 92%);
-  color:var(--focus);
-}
-.serve-role-badge.annotator {
-  border-color:color-mix(in oklch,var(--pass),var(--rule) 50%);
-  background:color-mix(in oklch,var(--pass),var(--surface) 92%);
-  color:var(--pass);
-  max-width:240px;
+.session-menu summary span {
+  max-width:min(24ch,50vw);
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap;
-}
-.serve-role-badge .serve-role-user {
   text-transform:none;
-  letter-spacing:0;
-  font-weight:600;
-}
-.serve-role-badge.guest {
-  color:var(--muted);
 }
 .serve-language-select {
   display:inline-flex;
