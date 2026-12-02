@@ -570,6 +570,8 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "copied": "已复制",
     "shared_link_reset": "打开默认视图",
     "shared_link_invalid": "工作台链接无效或版本不受支持",
+    "dataset_archive_admin": "归档任务需要管理员权限",
+    "dataset_group_unavailable": "分组 {group} 不可用，已按数据集分组。",
     "shared_link_too_large": "工作台链接超过 64 KiB 限制",
     "shared_link_trajectory_unavailable": "请求的轨迹不可用",
     "shared_link_step_unavailable": "请求的步骤不可用",

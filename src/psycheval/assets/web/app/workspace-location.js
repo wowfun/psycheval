@@ -3,10 +3,18 @@ import { validMetricId, validMetricSelection } from "./metric-contract.js";
 import { SORT_KEYS as SORTS } from "./catalog-sort.js";
 import { BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, VIEW_GROUPS as GROUPS, SUMMARY_DEFAULTS } from "./workspace-view-contract.js";
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
 const MAX_LOCATION_BYTES = 64 * 1024;
 const FACETS = ["categories", "tags", "agents", "models", "tasks", "jobs", "providers", "datasets", "results", "review_comments"];
 const HOME_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 100, sort: "last_turn_end", direction: "desc", metric_scope: "family", ...Object.fromEntries(FACETS.map(key => [key, []])) });
 const REPORT_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 50, kinds: [], datasets: [], jobs: [] });
+const TABLE_QUERY = Object.freeze({ sort: null, direction: "asc", filters: {} });
+const DATASET_QUERY = Object.freeze({ scope: null, registry_search: "", search: "", registry: TABLE_QUERY, tasks: TABLE_QUERY, archived: false, flattened: false });
+const DATASET_SUMMARY = Object.freeze({ group_by: "dataset", chart_type: "bar", table_open: false, metrics: ["task_count", "rule_count", "rubric_count", "scoring_item_count"], comparison_groups: null });
+const QUERIES = { home: HOME_QUERY, reports: REPORT_QUERY, datasets: DATASET_QUERY };
+const DATASET_TARGET = ["dataset", "task", "entry", "file", "resource", "step", "item"];
+const READER_TARGET = ["source", "report", "trajectory", "step", "tab"];
 const SUMMARY = SUMMARY_DEFAULTS;
 const STATS = new Set(["mean", "min", "q1", "p50", "q3", "p95", "max"]);
 
@@ -24,7 +32,8 @@ function strings(value) {
   return [...new Set(value.map(item => item.trim()))].sort();
 }
 function queryState(page, value = {}) {
-  const defaults = page === "home" ? HOME_QUERY : REPORT_QUERY;
+  if (page === "datasets") return datasetQuery(value);
+  const defaults = QUERIES[page];
   object(value, Object.keys(defaults));
   const result = /** @type {Record<string, any>} */ (Object.fromEntries(Object.entries(defaults).map(([key, item]) => [key, Array.isArray(item) ? [...item] : item])));
   for (const [key, item] of Object.entries(value)) {
@@ -40,6 +49,41 @@ function queryState(page, value = {}) {
   if (page === "reports" && result.kinds.some(key => !["session", "dataset", "job", "unassociated"].includes(key))) invalid();
   return result;
 }
+function identifier(value) { return typeof value === "string" && Boolean(value) && !/[\x00-\x1f\x7f]/.test(value); }
+function pathSegment(value) { return identifier(value) && !/[\\/]/.test(value) && value !== "." && value !== ".."; }
+function columnKey(value) { return identifier(value) && /^(?:[a-z][a-z0-9_]*|meta:.+)$/.test(value) && !Object.hasOwn(Object.prototype, value); }
+function datasetTable(value) {
+  object(value, Object.keys(TABLE_QUERY));
+  const { sort, direction, filters } = { ...TABLE_QUERY, ...value };
+  if (sort !== null && !columnKey(sort) || !["asc", "desc"].includes(direction)) invalid();
+  if (!filters || typeof filters !== "object" || Array.isArray(filters)) invalid();
+  const pairs = Object.entries(filters).map(([key, list]) => {
+    if (!columnKey(key) || !Array.isArray(list) || list.some(item => typeof item !== "string" || item.includes("\0"))) invalid();
+    return [key, [...new Set(list)].sort()];
+  });
+  return { sort, direction, filters: Object.fromEntries(pairs) };
+}
+function datasetQuery(value) {
+  object(value, Object.keys(DATASET_QUERY));
+  const query = { ...DATASET_QUERY, ...value };
+  if (query.scope !== null && !pathSegment(query.scope)) invalid();
+  for (const key of ["search", "registry_search"]) if (typeof query[key] !== "string" || query[key].includes("\0")) invalid();
+  if (typeof query.archived !== "boolean" || typeof query.flattened !== "boolean") invalid();
+  return { ...query, tasks: datasetTable(query.tasks), registry: datasetTable(query.registry) };
+}
+function comparisonGroups(value) {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.some(key => key !== null && (typeof key !== "string" || !key || key.includes("\0")))) invalid();
+  return [...new Set(value)].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0);
+}
+function datasetSummary(value = {}) {
+  object(value, Object.keys(DATASET_SUMMARY));
+  const summary = { ...DATASET_SUMMARY, ...value };
+  if (!columnKey(summary.group_by) || !["overall", "dataset", "category", "difficulty", "tags"].includes(summary.group_by) && !summary.group_by.startsWith("meta:")) invalid();
+  if (!["bar", "pie"].includes(summary.chart_type) || typeof summary.table_open !== "boolean") invalid();
+  if (!Array.isArray(summary.metrics) || !summary.metrics.every(key => DATASET_SUMMARY.metrics.includes(key)) || new Set(summary.metrics).size !== summary.metrics.length) invalid();
+  return { ...summary, metrics: [...summary.metrics], comparison_groups: comparisonGroups(summary.comparison_groups) };
+}
 function summaryState(value = {}) {
   object(value, Object.keys(SUMMARY));
   const result = { ...SUMMARY, ...value };
@@ -47,10 +91,7 @@ function summaryState(value = {}) {
   if (!["bar", "radar"].includes(result.chart_type)) invalid();
   if (result.metrics !== null && !validMetricSelection(result.metrics)) invalid();
   if (result.metrics !== null) result.metrics = [...result.metrics];
-  if (result.comparison_groups !== null) {
-    if (!Array.isArray(result.comparison_groups) || result.comparison_groups.some(key => key !== null && (typeof key !== "string" || !key || key.includes("\0")))) invalid();
-    result.comparison_groups = [...new Set(result.comparison_groups)].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0);
-  }
+  result.comparison_groups = comparisonGroups(result.comparison_groups);
   return result;
 }
 function viewSnapshots(values = []) {
@@ -74,6 +115,10 @@ function differences(value, defaults) {
   return Object.fromEntries(Object.entries(value).filter(([key, item]) => stable(item) !== stable(defaults[key])));
 }
 function normalizeLocationState(page, value = {}) {
+  if (page === "datasets") {
+    object(value, ["query", "summary"]);
+    return { query: queryState(page, value.query), summary: datasetSummary(value.summary) };
+  }
   object(value, ["query", "views", "summary"]);
   if (page !== "home" && (value.views !== undefined || value.summary !== undefined)) invalid();
   return {
@@ -83,27 +128,41 @@ function normalizeLocationState(page, value = {}) {
 }
 function encodePayload(page, value) {
   const state = normalizeLocationState(page, value);
-  const query = differences(state.query, page === "home" ? HOME_QUERY : REPORT_QUERY);
+  const query = differences(state.query, QUERIES[page]);
+  if (page === "datasets") {
+    for (const table of ["tasks", "registry"]) {
+      if (query[table]) query[table] = differences(query[table], TABLE_QUERY);
+    }
+  }
   const payload = { v: 4 };
   if (Object.keys(query).length) payload.query = query;
-  if (page === "home") {
-    if (state.views.length) payload.views = state.views.map(view => ({ ...view, filters: differences(view.filters, HOME_QUERY) }));
-    const summary = differences(state.summary, SUMMARY);
+  if (page === "home" && state.views.length) payload.views = state.views.map(view => ({ ...view, filters: differences(view.filters, HOME_QUERY) }));
+  if (state.summary) {
+    const summary = differences(state.summary, page === "datasets" ? DATASET_SUMMARY : SUMMARY);
     if (Object.keys(summary).length) payload.summary = summary;
   }
   if (Object.keys(payload).length === 1) return "";
-  const bytes = new TextEncoder().encode(stable(payload));
+  const bytes = encoder.encode(stable(payload));
   if (bytes.length > MAX_LOCATION_BYTES) oversized();
   const chunks = [];
   for (let start = 0; start < bytes.length; start += 8192) chunks.push(String.fromCharCode(...bytes.subarray(start, start + 8192)));
   return "#view=" + btoa(chunks.join("")).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 function normalizeLocationObject(page, value = {}) {
-  object(value, ["source", "report", "trajectory", "step", "tab"]);
+  object(value, page === "datasets" ? DATASET_TARGET : READER_TARGET);
   const result = {};
   for (const [key, item] of Object.entries(value)) {
     if (typeof item !== "string" || !item || item.includes("\0")) invalid();
     result[key] = item;
+  }
+  if (page === "datasets") {
+    for (const key of ["dataset", "task", "entry"]) if (result[key] && !pathSegment(result[key])) invalid();
+    if ((result.task || result.entry) && !result.dataset || result.task && result.entry) invalid();
+    if ((result.file || result.resource) && !result.task || result.file && result.resource) invalid();
+    if ((result.step || result.item) && !result.file) invalid();
+    if (result.file && (!result.file.split("/").every(pathSegment) || /^[a-z]:/i.test(result.file))) invalid();
+    if (result.resource && !["skills", "files", "prepare"].includes(result.resource)) invalid();
+    return result;
   }
   if (result.source && result.report || page === "reports" && (result.source || result.trajectory || result.step)) invalid();
   if ((result.trajectory || result.step) && !result.source) invalid();
@@ -114,15 +173,16 @@ function normalizeLocationObject(page, value = {}) {
 function encodeWorkspaceLocation(page, value = {}, origin = "") {
   const target = normalizeLocationObject(page, value.object);
   const params = new URLSearchParams(Object.entries(target).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-  const href = `${page === "reports" ? "/reports" : "/"}${params.size ? "?" + params : ""}${encodePayload(page, value.state || {})}`;
-  if (new TextEncoder().encode(origin + href).length > MAX_LOCATION_BYTES) oversized();
+  const href = `${page === "home" ? "/" : "/" + page}${params.size ? "?" + params : ""}${encodePayload(page, value.state || {})}`;
+  if (encoder.encode(origin + href).length > MAX_LOCATION_BYTES) oversized();
   return origin + href;
 }
 function decodeWorkspaceLocation(page, location) {
-  if (new TextEncoder().encode(location.href || `${location.search || ""}${location.hash || ""}`).length > MAX_LOCATION_BYTES) oversized();
+  if (encoder.encode(location.href || `${location.search || ""}${location.hash || ""}`).length > MAX_LOCATION_BYTES) oversized();
   const params = new URLSearchParams(location.search || "");
+  if (page === "datasets" && [...params.keys()].some(key => !DATASET_TARGET.includes(key))) invalid();
   const target = {};
-  for (const key of ["source", "report", "trajectory", "step", "tab"]) {
+  for (const key of page === "datasets" ? DATASET_TARGET : READER_TARGET) {
     if (params.getAll(key).length > 1) invalid();
     if (params.has(key)) target[key] = params.get(key);
   }
@@ -133,7 +193,7 @@ function decodeWorkspaceLocation(page, location) {
     if (!/^[A-Za-z0-9_-]+$/.test(encoded)) invalid();
     try {
       const bytes = Uint8Array.from(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")), char => char.charCodeAt(0));
-      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      payload = JSON.parse(decoder.decode(bytes));
     } catch { invalid(); }
     object(payload, ["v", "query", "views", "summary"]);
     if (payload.v !== 4) invalid();
@@ -142,4 +202,4 @@ function decodeWorkspaceLocation(page, location) {
   return { object: normalizeLocationObject(page, target), state: normalizeLocationState(page, state) };
 }
 
-export { MAX_LOCATION_BYTES, HOME_QUERY, REPORT_QUERY, SUMMARY, normalizeLocationObject, normalizeLocationState, encodeWorkspaceLocation, decodeWorkspaceLocation };
+export { MAX_LOCATION_BYTES, HOME_QUERY, REPORT_QUERY, DATASET_SUMMARY, SUMMARY, normalizeLocationObject, normalizeLocationState, encodeWorkspaceLocation, decodeWorkspaceLocation };

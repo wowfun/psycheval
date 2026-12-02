@@ -721,6 +721,15 @@ of list membership. Home uses `?source=<source_key>` for a Trial, with optional
 `?report=<report_ref>` on Home or Reports, with an optional Reports `tab`. Identities are stable keys, not aliases
 or list positions. A closed detail leaves the page's list location.
 
+On Datasets, `?dataset=<id>` scopes the task list. With `task=<directory>`
+or `entry=<archive-entry-id>`, the dataset identifies the open detail and the
+view snapshot carries any independent list scope. A Task can specify a
+task-relative `file`, optionally with its scoring `step` and `item` key, or a
+`resource` list (skills, files, prepare). Archive views require administrator
+access. The Datasets snapshot records both tables' searches, filters and sort
+orders, archived visibility, scoring-item flattening and the summary's
+grouping, metrics, comparison groups, chart type and table disclosure.
+
 `#view=<base64url>` contains a versioned UTF-8 JSON snapshot of that page's
 query and presentation state. It preserves search, facets, ordering, pagination
 and page size, plus Home's applied View conditions and aggregate grouping,
@@ -751,14 +760,16 @@ conditions; excess conditions report an error for lists, summaries and exports
 instead of truncating the query. Search and empty predicates keep their normal
 query semantics.
 
-Initial loads and browser history restoration apply the complete snapshot before
-loading a list and its independently requested detail. Invalid, oversized or
+Initial loads and browser history restoration validate the complete snapshot
+before issuing location-dependent reads. Datasets applies the list and detail
+selection after its inventory loads, so a failed inventory read preserves the
+current editor. Invalid, oversized or
 unknown-version locations report an error rather than dropping conditions.
-On Home and Reports, the fragment is reserved for `#view=` snapshots; plain
+On Home, Datasets and Reports, the fragment is reserved for `#view=` snapshots; plain
 anchors and legacy `#source=` fragments are unsupported and show the same explicit
 link error. Trial identity belongs in the `source` query parameter.
 Complete links are limited to 64 KiB after encoding. Metric application, sorting
-and sharing preflight that budget; failure preserves previous state and URL.
+and Datasets list or detail changes preflight that budget; failure preserves previous state and URL.
 Long catalog queries use the existing POST query endpoint so percent-encoded
 Unicode conditions do not exceed HTTP request-line limits.
 Missing details retain their requested
@@ -766,7 +777,8 @@ identity and report unavailability instead of selecting another object.
 Opening/closing details and switching pages add history entries; condition and
 detail-position changes replace the current entry. Restoration suppresses URL
 writes and obsolete requests. Hidden pages and background reads cannot overwrite
-the active location. Unsaved drafts remain local and are not restored from links.
+the active location. Unsaved drafts remain local. Leaving or closing an edited Task prompts before
+discarding its draft. Changing position within the same file preserves it.
 Ordinary page activation also defers location writes until its state is ready.
 An explicit detail change during activation retains its add-history intent when
 activation settles. Search input publishes its URL with the debounced list query;
@@ -784,7 +796,7 @@ Report detail requests are superseded by a new detail selection or navigation,
 independently of concurrent list reads and filter changes.
 Trial openings without an explicit tab or step start at the default detail tab.
 
-Copy-link controls use the current normalized location without credentials,
+The address bar carries the current normalized location without credentials,
 content, checked rows, ACP state or personal layout. Links require access to the
 same workspace; they restore query definitions against current data, not frozen
 results. Existing access checks apply to each object and action.

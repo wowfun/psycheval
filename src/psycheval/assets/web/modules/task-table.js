@@ -105,7 +105,10 @@ function taskColumns({ selection, rename, scoring = false, flattened = false, ed
         format: value => value.length > INSTRUCTION_EXCERPT_LENGTH ? `${value.slice(0, INSTRUCTION_EXCERPT_LENGTH)}…` : value,
         fullText: () => "", cellAttrs: 'tabindex="0" data-task-instruction' },
       ...[["skill_count", "task_skills", "Skills"], ["input_file_count", "task_files", "Files"]].map(([key, label, fallback]) => ({ key, label: t(label, fallback), valueType: "number", sortable: true, presence: alwaysPresent, value: row => row.task?.[key], format: value => value ?? "" })),
-      { key: "has_prepare", label: t("task_prepare", "Prepare"), valueType: "status", sortable: true, filterable: true, presence: alwaysPresent, value: row => row.task?.has_prepare == null ? "" : row.task.has_prepare ? t("yes", "Yes") : t("no", "No") },
+      { key: "has_prepare", label: t("task_prepare", "Prepare"), valueType: "status", sortable: true, filterable: true, presence: alwaysPresent,
+        value: row => row.task?.has_prepare == null ? "" : row.task.has_prepare ? t("yes", "Yes") : t("no", "No"),
+        filterValues: row => [row.task?.has_prepare == null ? "-" : String(row.task.has_prepare)],
+        filterLabel: value => value === "-" ? "-" : value === "true" ? t("yes", "Yes") : t("no", "No") },
       ...(flattened ? scoringItemColumns(alwaysPresent) : [
         { key: "rule_count", label: t("task_rules", "Rules"), description: t("task_rules_description", "Deterministic scoring rules"), valueType: "number", sortable: true, presence: alwaysPresent, value: row => row.task?.rule_count, format: value => value ?? "", edit: editRuleCount,
           cellTitle: row => row.task?.rule_count_source === "manual" ? t("task_rules_manual", "Manually entered") : row.dataset?.format === "workbuddy.v1" ? (canEditRuleCount?.(row) ? t("task_rules_edit", "Double-click to enter a rule count") : t("task_rules_unknown", "Rule count unknown")) : t("task_rules_description", "Deterministic scoring rules") },
@@ -134,6 +137,7 @@ function taskColumns({ selection, rename, scoring = false, flattened = false, ed
     { key: "package", label: t("harbor_package", "Package"), valueType: "identity", sortable: true, filterable: true, value: row => row.packageName || "—" },
     { key: "status", label: t("status", "Status"), valueType: "status", sortable: true, filterable: true,
       value: row => t(`harbor_status_${row.status}`, row.status),
+      filterValues: row => [row.status], filterLabel: value => t(`harbor_status_${value}`, value),
       html: row => `<span class="harbor-status-rail ${esc(row.status)}">${esc(t(`harbor_status_${row.status}`, row.status))}</span>` },
     { key: "diagnostics", label: t("harbor_diagnostics", "Diagnostics"), valueType: "text", value: row => row.diagnostics || "—", fullText: row => row.diagnostics || "" },
   ];

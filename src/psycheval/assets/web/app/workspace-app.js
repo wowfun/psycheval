@@ -1,6 +1,6 @@
 // @ts-check
 import { decodeWorkspaceLocation, encodeWorkspaceLocation } from "./workspace-location.js";
-const SHAREABLE_PAGES = new Set(["home", "reports"]);
+const SHAREABLE_PAGES = new Set(["home", "reports", "datasets"]);
 
 const PAGE_PATHS = Object.freeze({
   home: "/",
@@ -29,6 +29,8 @@ const INVALIDATION_PAGES = Object.freeze({
  *   activate: (changes: ReadonlySet<InvalidationDomain>, hash: string, signal: AbortSignal) => void | Promise<void>,
  *   snapshot: () => {context?: Record<string, unknown>, dirty?: boolean},
  *   destroy: () => void,
+ *   deactivate?: () => void,
+ *   canRestoreLocation?: (location: any) => boolean,
  *   captureLocation?: () => any,
  *   restoreLocation?: (location: any, signal: AbortSignal) => void | Promise<void>,
  * }} PageAdapter
@@ -110,6 +112,10 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
   let navigating = 0;
   let navigationObject = null;
   let pendingObjectHistory = false;
+  const initialIndex = historyState(window.history.state).workspaceIndex;
+  let historyIndex = Number.isSafeInteger(initialIndex) ? initialIndex : 0;
+  let revertingTo = null;
+  let acceptedHref = window.location.href;
   let navigationAbort = new AbortController();
   const previousScrollRestoration = "scrollRestoration" in window.history
     ? window.history.scrollRestoration
@@ -126,7 +132,7 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
       const locationPage = pageForPath(window.location.pathname);
       if (locationPage && roots.has(locationPage)) activePage = locationPage;
       window.history.replaceState(
-        { ...(historyState(window.history.state)), workspacePage: activePage },
+        { ...(historyState(window.history.state)), workspacePage: activePage, workspaceIndex: historyIndex },
         "",
         `${PAGE_PATHS[activePage]}${window.location.search}${window.location.hash}`,
       );
@@ -148,6 +154,31 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
         deferredRefresh.add(target);
         return;
       }
+      const guard = controllers.get(activePage)?.canRestoreLocation;
+      if (guard && (activePage !== target || options.restore)) {
+        let nextLocation = null;
+        if (activePage === target && SHAREABLE_PAGES.has(target)) {
+          const url = new URL(PAGE_PATHS[target] + (options.search || "") + (options.hash || ""), window.location.origin);
+          try { nextLocation = decodeWorkspaceLocation(target, url); } catch { /* Invalid links also leave the editor. */ }
+        }
+        if (!guard(nextLocation)) {
+          if (options.restore && options.history === false) {
+            const index = historyState(window.history.state).workspaceIndex;
+            if (Number.isSafeInteger(index) && index !== historyIndex) {
+              revertingTo = acceptedHref;
+              window.history.go(historyIndex - index);
+            } else {
+              window.history.replaceState({ ...historyState(window.history.state), workspacePage: activePage, workspaceIndex: historyIndex }, "", acceptedHref);
+            }
+          }
+          return;
+        }
+      }
+      if (options.restore && options.history === false) {
+        const index = historyState(window.history.state).workspaceIndex;
+        if (Number.isSafeInteger(index)) historyIndex = index;
+        acceptedHref = window.location.href;
+      }
       const navigation = ++generation;
       navigationAbort.abort();
       navigationAbort = new AbortController();
@@ -158,6 +189,7 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
       const previous = activePage;
       if (started && previous && previous !== target) {
         rememberScroll(previous);
+        controllers.get(previous)?.deactivate?.();
         closeTemporarySurfaces(previous);
         window.dispatchEvent(new window.CustomEvent("peval:workspace-navigate", {
           detail: { from: previous, to: target },
@@ -169,9 +201,11 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
       const hash = normalizeHash(options.hash ?? "");
       if (options.history !== false) {
         const href = `${PAGE_PATHS[target]}${options.search || ""}${hash}`;
-        const state = { ...historyState(window.history.state), workspacePage: target };
+        if (!options.replace) historyIndex++;
+        const state = { ...historyState(window.history.state), workspacePage: target, workspaceIndex: historyIndex };
         if (options.replace) window.history.replaceState(state, "", href);
         else window.history.pushState(state, "", href);
+        acceptedHref = window.location.href;
       }
 
       let controller;
@@ -196,9 +230,12 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
       const revisions = new Map(pending.get(target));
       const changes = new Set(revisions.keys());
       if (options.restore || activationNeeded.has(target) || changes.size || previous !== target || hash) {
+        let restoringLocation = false;
         try {
           if (options.restore && controller.restoreLocation && SHAREABLE_PAGES.has(target)) {
+            restoringLocation = true;
             await controller.restoreLocation(location, signal);
+            restoringLocation = false;
             if (signal.aborted || navigation !== generation) return;
           }
           navigationObject = controller.captureLocation?.().object || {};
@@ -206,7 +243,8 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
         } catch (error) {
           if (destroyed || navigation !== generation) return;
           navigating = 0;
-          markStale(target, error);
+          if (restoringLocation || options.restore) showLoadFailure(target, error);
+          else markStale(target, error);
           if (options.throwOnError) throw error;
           return;
         }
@@ -240,7 +278,7 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
         if (navigating) {
           if (kind === "object" && navigationObject) {
             const current = controllers.get(page)?.captureLocation?.().object || {};
-            if (current.source !== navigationObject.source || current.report !== navigationObject.report) pendingObjectHistory = true;
+            if (["source", "report", "dataset", "task", "entry"].some(key => current[key] !== navigationObject[key])) pendingObjectHistory = true;
           }
           return;
         }
@@ -305,6 +343,9 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
   }
 
   function onPopState() {
+    const expected = revertingTo;
+    revertingTo = null;
+    if (expected === window.location.href && historyState(window.history.state).workspaceIndex === historyIndex) return;
     const page = pageForPath(window.location.pathname);
     if (!page || !roots.has(page)) return;
     void app.navigate(page, {
@@ -325,9 +366,11 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
 
   function commitLocation(page, href, kind) {
     if (href === window.location.href) return;
-    const next = { ...historyState(window.history.state), workspacePage: page };
+    if (kind === "object") historyIndex++;
+    const next = { ...historyState(window.history.state), workspacePage: page, workspaceIndex: historyIndex };
     if (kind === "object") window.history.pushState(next, "", href);
     else window.history.replaceState(next, "", href);
+    acceptedHref = window.location.href;
   }
 
   function snapshot() {
@@ -541,7 +584,7 @@ function firstPage(roots) {
   return page;
 }
 
-/** @param {unknown} value */
+/** @param {unknown} value @returns {{workspaceIndex?: number}} */
 function historyState(value) {
   return value && typeof value === "object" ? value : {};
 }

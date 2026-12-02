@@ -96,6 +96,28 @@ test("Info and Timing links retain the source and child identity", () => {
   }
 });
 
+test("Dataset links separate the list scope from the open task and round trip both tables and summary", () => {
+  assert.equal(encodeWorkspaceLocation("datasets"), "/datasets");
+  assert.equal(encodeWorkspaceLocation("datasets", { object: { dataset: "native" } }), "/datasets?dataset=native");
+  const object = { dataset: "数据集", task: "example", file: "tests/judge.yaml", step: "二", item: '["二","rubric","a&b"]' };
+  const state = { query: { scope: "another", registry_search: "备注", search: "a & b", flattened: true,
+    registry: { filters: { id: ["one", "two"] } }, tasks: { sort: "task", direction: "desc", filters: { type: ["rule"] } } },
+    summary: { group_by: "category", comparison_groups: [null], chart_type: "pie", table_open: true, metrics: ["rule_count", "task_count"] } };
+  const href = encodeWorkspaceLocation("datasets", { object, state }, "https://example.test");
+  const decoded = decodeWorkspaceLocation("datasets", new URL(href));
+  assert.deepEqual(decoded.object, object);
+  assert.equal(decoded.state.query.scope, "another");
+  assert.deepEqual(decoded.state.query.tasks, state.query.tasks);
+  assert.deepEqual(decoded.state.summary, state.summary);
+  assert.equal(encodeWorkspaceLocation("datasets", decoded, "https://example.test"), href);
+  for (const bad of [{ task: "alone" }, { dataset: "..", task: "a" }, { ...object, entry: "trash" },
+    { ...object, file: "../outside" }, { ...object, resource: "skills" }, { dataset: "d", task: "t", step: "orphan" }]) {
+    assert.throws(() => encodeWorkspaceLocation("datasets", { object: bad }));
+  }
+  assert.throws(() => decodeWorkspaceLocation("datasets", new URL("http://localhost/datasets?dataset=a&dataset=b")));
+  assert.throws(() => encodeWorkspaceLocation("datasets", { state: { query: { search: "中".repeat(MAX_LOCATION_BYTES) } } }));
+});
+
 test("review_comments filter round trips in Home locations and rejects invalid statuses", () => {
   const href = encodeWorkspaceLocation("home", { state: { query: { review_comments: ["commented"] } } }, "http://localhost");
   assert.deepEqual(decodeWorkspaceLocation("home", new URL(href)).state.query.review_comments, ["commented"]);

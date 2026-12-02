@@ -1,10 +1,13 @@
 // @ts-check
 
 import {
+  canRestoreDatasetsLocation,
+  captureDatasetsLocation,
   initializeHarborWorkbench,
   isHarborDirty,
   refreshHarborInventory,
   resumeTaskSidebar,
+  suspendTaskSidebar,
   resumeTaskInventory,
   pauseTaskInventory,
   workbenchState,
@@ -13,24 +16,30 @@ import {
 /** @param {import("../app/workspace-app.js").PageLoaderContext} _context */
 function createDatasetsPage(_context) {
   let initialized = false;
+  let pendingLocation = null;
   return {
-    async activate(changes) {
-      resumeTaskInventory();
-      if (!initialized) {
-        const loaded = await initializeHarborWorkbench();
+    captureLocation: captureDatasetsLocation,
+    canRestoreLocation: canRestoreDatasetsLocation,
+    restoreLocation(location) {
+      pauseTaskInventory();
+      pendingLocation = location;
+    },
+    async activate(changes, _hash, signal) {
+      const restored = pendingLocation;
+      pendingLocation = null;
+      const skipTaskReload = isHarborDirty() || !workbenchState.detailTarget?.task;
+      const needsDetail = !skipTaskReload && !workbenchState.taskDetail;
+      if (!initialized || restored || needsDetail || changes.size) {
+        const options = { signal, skipTaskReload, restore: restored };
+        const loaded = initialized
+          ? await refreshHarborInventory({ ...options, skipGuard: true, preserveTaskDetail: true })
+          : await initializeHarborWorkbench(options);
+        if (signal?.aborted) return;
         if (loaded === null) throw new Error("Dataset inventory is stale");
         initialized = true;
-        return;
-      }
-      if (changes.has("dataset-registry") || changes.has("tasks") || changes.has("reports") || changes.has("collections")) {
-        const loaded = await refreshHarborInventory({
-          skipGuard: true,
-          preserveTaskDetail: true,
-          skipTaskReload: isHarborDirty() || !workbenchState.taskDetail,
-        });
-        if (loaded === null) throw new Error("Dataset inventory is stale");
       }
       resumeTaskSidebar();
+      resumeTaskInventory();
     },
     snapshot() {
       return {
@@ -43,7 +52,7 @@ function createDatasetsPage(_context) {
         dirty: isHarborDirty(),
       };
     },
-    deactivate() { pauseTaskInventory(); },
+    deactivate() { pauseTaskInventory(); suspendTaskSidebar(); },
     destroy() { pauseTaskInventory(); },
   };
 }

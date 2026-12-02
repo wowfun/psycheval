@@ -61,8 +61,8 @@ function createCollectionSidebar({ id, pageRoot, content, title, onClose = () =>
     defaultWidth: width => Math.min(760, Math.max(620, width * 0.44)),
     resizeLabel: t("detail_sidebar_resize", "Resize detail sidebar"),
     onRequestClose(options) {
+      if (onClose(options) === false) return false;
       if (options.reason !== "navigate") wanted = false;
-      onClose(options);
       return true;
     },
   });
@@ -70,6 +70,7 @@ function createCollectionSidebar({ id, pageRoot, content, title, onClose = () =>
     root,
     open(options = {}) { wanted = true; lastOpen = options; return controller.open(options); },
     resume() { if (wanted) controller.open(lastOpen); },
+    suspend() { controller.close({ restoreFocus: false }); },
     close(options = {}) { wanted = false; return controller.close(options); },
     destroy() { controller.destroy(); root.remove(); },
   };

@@ -154,6 +154,13 @@ test("custom columns render, invalidate search cache, and group in Task Summary"
   const state = { ...createTaskSummaryState(), groupBy: zhGroup, open: true };
   renderTaskSummary(summaryRoot, rows, state, { customColumns: customCols, onChange() {}, onExport() {} });
   assert.match(summaryRoot.textContent, /group counts may overlap/);
+  const textGroup = { ...customCols.find(col => col.rawKey === "qa_status"), type: "text" };
+  state.groupBy = textGroup.key;
+  state.groups = ["POK"];
+  renderTaskSummary(summaryRoot, [], state, { customColumns: [textGroup], groupingRows: rows, onChange() {}, onExport() {} });
+  assert.equal(state.groupBy, qaGroup);
+  assert.deepEqual(state.groups, ["POK"]);
+  assert.match(summaryRoot.textContent, /0 matching Tasks/);
   // Disappearing custom grouping falls back cleanly to dataset.
   renderTaskSummary(summaryRoot, rows, state, { customColumns: [], onChange() {}, onExport() {} });
   assert.equal(state.groupBy, "dataset");

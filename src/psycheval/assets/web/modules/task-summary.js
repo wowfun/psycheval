@@ -1,4 +1,6 @@
+import { beginFeedback } from "./action-feedback.js";
 import { radarColors } from "./summary-chart.js";
+import { DATASET_SUMMARY } from "../app/workspace-location.js";
 import { esc, fmtNum, t } from "./shared.js";
 import { renderDataTable } from "./data-tables.js";
 import { downloadBlob } from "./download.js";
@@ -13,8 +15,8 @@ import { renderSummaryPieChart } from "./summary-pie.js";
 import { taskRowIdentity } from "./task-table.js";
 import { customColumnGroupKeys, decodeCustomColumnKey, isCustomColumnKey } from "./task-custom-columns.js";
 
-const COUNT_FIELDS = ["rule_count", "rubric_count", "scoring_item_count"];
-const METRICS = ["task_count", ...COUNT_FIELDS];
+const METRICS = DATASET_SUMMARY.metrics;
+const COUNT_FIELDS = METRICS.slice(1);
 const MAX_TEXT_GROUP_CARDINALITY = 24;
 function createTaskSummaryState() {
   return { id: "task-summary", groupBy: "dataset", chartType: "bar", open: false, groups: null, groupDraft: null, groupSearch: "", metrics: [...METRICS], metricDraft: null, metricSearch: "", exporting: false };
@@ -106,8 +108,7 @@ function resolveActiveGrouping(state, customColumns = [], rows = []) {
   }
   return { groupings, active };
 }
-function summaryModel(rows, state, customColumns = []) {
-  const { active } = resolveActiveGrouping(state, customColumns, rows);
+function summaryModel(rows, state, active) {
   const allGroups = taskSummary(rows, state.groupBy).map(group => ({ ...group, count: group.task_count,
     label: groupDisplayLabel(group.key, active) }));
   const groups = comparisonGroups(allGroups, state.groups);
@@ -126,8 +127,7 @@ function groupingHasListOverlap(rows, state, active) {
   const rawKey = decodeCustomColumnKey(state.groupBy);
   return uniqueTasks(rows).some(row => Array.isArray(row.task?.custom_metadata?.[rawKey]));
 }
-function taskSummaryScope(rows, state, customColumns = []) {
-  const { active } = resolveActiveGrouping(state, customColumns, rows);
+function taskSummaryScope(rows, state, active) {
   const scope = t("task_summary_scope", "{count} matching Tasks.").replace("{count}", fmtNum(uniqueTasks(rows).length));
   if (state.groupBy === "tags") return `${scope} ${t("task_summary_tag_overlap", "A Task can belong to multiple tags; group counts may overlap.")}`;
   if (groupingHasListOverlap(rows, state, active)) return `${scope} ${t("task_summary_list_overlap", "A Task can belong to multiple values; group counts may overlap.")}`;
@@ -136,10 +136,10 @@ function taskSummaryScope(rows, state, customColumns = []) {
 function taskSummaryExportColumns(state) {
   return ["group", ...state.metrics, ...state.metrics.filter(key => COUNT_FIELDS.includes(key)).map(key => `missing_${key}`)].map(key => ({ key }));
 }
-function renderTaskSummary(root, rows, state, { onChange, onExport, customColumns = [] }) {
+function renderTaskSummary(root, rows, state, { onChange, onExport, customColumns = [], groupingRows = rows, validate = (_patch) => {} }) {
   if (!root) return;
-  const { groupings, active } = resolveActiveGrouping(state, customColumns, rows);
-  const { allGroups, groups, definitions, bars } = summaryModel(rows, state, customColumns);
+  const { groupings, active } = resolveActiveGrouping(state, customColumns, groupingRows);
+  const { allGroups, groups, definitions, bars } = summaryModel(rows, state, active);
   const groupLabel = active.label;
   const overall = taskSummary(rows, "overall")[0] || {};
   const options = { definitions: taskSummaryDefinitions(), defaults: METRICS, hint: key => missingCountText(overall, key) };
@@ -163,22 +163,29 @@ function renderTaskSummary(root, rows, state, { onChange, onExport, customColumn
     }),
   ];
   const empty = !allGroups.length ? t("harbor_task_empty", "No Tasks") : !groups.length ? t("summary_group_select", "Select at least one comparison group.") : !definitions.length ? t("metric_select", "Select at least one available metric with data.") : "";
-  root.innerHTML = renderSummaryHeader({ id: state.id, title: t("task_summary", "Task Summary"), scope: taskSummaryScope(rows, state, customColumns), actions })
+  root.innerHTML = renderSummaryHeader({ id: state.id, title: t("task_summary", "Task Summary"), scope: taskSummaryScope(rows, state, active), actions })
     + (empty ? `<p class="leaderboard-summary-empty">${esc(empty)}</p>` : renderSummaryDisclosure({ id: "task-summary-table-region", open: state.open, summary: `${definitions.length} ${t("summary_metrics", "metrics")} · ${groups.length} ${groupLabel}`, attribute: "data-task-summary-toggle", table: state.open ? renderDataTable({ tableId: "task-summary", columns, rows: groups, rowKey: row => JSON.stringify(row.key) }) : "" })
       + (state.groupBy === "overall" ? "" : `<section class="leaderboard-summary-chart-panel" aria-label="${esc(state.chartType === "pie" ? t("summary_pie", "Pie chart") : t("summary_bar", "Bar chart"))}"><div class="leaderboard-summary-chart-head"><div><h3>${esc(groupLabel)}</h3><p>${esc(state.chartType === "pie" ? t("summary_pie_note", "Each pie shows selected groups’ shares of known positive totals. Unknown values have no slice.") : summaryBarScaleNote())}</p></div></div><div class="leaderboard-summary-chart-grid">${bars.map(bar => state.chartType === "pie" ? renderSummaryPieChart(bar) : renderSummaryBarChart(bar, t("task_summary_total", "Total"))).join("")}</div></section>`));
   const change = findTarget => { onChange(); findTarget?.()?.focus({ preventScroll: true }); };
-  bindSummaryGroupControl(root, state, allGroups, onChange);
-  bindSummaryMetricControl(root, state, onChange, options);
+  bindSummaryGroupControl(root, state, allGroups, onChange, groups => validate({ comparison_groups: groups }));
+  bindSummaryMetricControl(root, state, onChange, { ...options, validate: metrics => validate({ metrics }) });
+  function accepts(patch) {
+    try { validate(patch); return true; }
+    catch (error) { beginFeedback(root, { key: "datasets:summary-link" }).error(error); return false; }
+  }
   bindToolbarMenus(root);
   root.querySelectorAll("[data-task-summary-group]").forEach(button => button.addEventListener("click", () => {
+    if (!accepts({ group_by: button.dataset.taskSummaryGroup, comparison_groups: null })) return;
     state.groupBy = button.dataset.taskSummaryGroup; state.groups = null; state.groupDraft = null; state.groupSearch = "";
     change(() => [...root.querySelectorAll("[data-task-summary-group]")].find(node => node.dataset.taskSummaryGroup === state.groupBy));
   }));
   root.querySelectorAll("[data-task-summary-chart]").forEach(button => button.addEventListener("click", () => {
+    if (!accepts({ chart_type: button.dataset.taskSummaryChart })) return;
     state.chartType = button.dataset.taskSummaryChart;
     change(() => root.querySelector(`[data-task-summary-chart="${state.chartType}"]`));
   }));
   root.querySelector("[data-task-summary-toggle]")?.addEventListener("click", () => {
+    if (!accepts({ table_open: !state.open })) return;
     state.open = !state.open;
     change(() => root.querySelector("[data-task-summary-toggle]"));
   });
@@ -188,10 +195,10 @@ function renderTaskSummary(root, rows, state, { onChange, onExport, customColumn
     menu.open = false; menu.querySelector("summary").focus({ preventScroll: true }); onExport(button.dataset.summaryExport);
   }));
 }
-async function exportTaskSummaryImage(rows, state, kind = state.chartType || "bar", customColumns = []) {
-  const { active } = resolveActiveGrouping(state, customColumns, rows);
+async function exportTaskSummaryImage(rows, state, kind = state.chartType || "bar", customColumns = [], groupingRows = rows) {
+  const { active } = resolveActiveGrouping(state, customColumns, groupingRows);
   const snapshot = structuredClone({ title: t("task_summary", "Task Summary"), subtitle: active.label,
-    scope: taskSummaryScope(rows, state, customColumns), bars: summaryModel(rows, state, customColumns).bars });
+    scope: taskSummaryScope(rows, state, active), bars: summaryModel(rows, state, active).bars });
   await downloadSummaryImage(kind, snapshot, `peval-task-summary-${kind}.png`);
 }
 async function exportTasks({ kind, mode, rows, columns, groupBy = "overall", groups = null }) {

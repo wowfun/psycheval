@@ -569,6 +569,8 @@ EN_MESSAGES: dict[str, str] = {
     "copy": "Copy",
     "copied": "Copied",
     "shared_link_reset": "Open default view",
+    "dataset_archive_admin": "Archived Tasks require administrator access",
+    "dataset_group_unavailable": "Grouping {group} is unavailable. Showing groups by dataset.",
     "shared_link_invalid": "Invalid or unsupported workspace link",
     "shared_link_too_large": "Workspace link exceeds the 64 KiB limit",
     "shared_link_trajectory_unavailable": "Requested trajectory is unavailable",

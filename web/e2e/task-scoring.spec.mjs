@@ -111,8 +111,8 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
         await expect(rules).toHaveText("12");
         await expect(sum("scoring_item_count")).toHaveText("16");
         await page.reload(); await expect(rules).toHaveText("12");
-        await summary.locator('[data-task-summary-group="overall"]').click();
-        await summary.locator('[data-task-summary-toggle]').click();
+        await expect(summary.locator('[data-task-summary-group="overall"]')).toHaveAttribute("aria-pressed", "true");
+        await expect(summary.locator('[data-task-summary-toggle]')).toHaveAttribute("aria-expanded", "true");
       } else {
         await rules.dblclick(); await expect(rules.locator("input")).toHaveCount(0);
         await expect(table.locator("[data-table-row-select]")).toHaveCount(0);

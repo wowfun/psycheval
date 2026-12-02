@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { installBrowserDom, submitActionForm } from "./support/browser.js";
+import { decodeWorkspaceLocation, encodeWorkspaceLocation } from "../../src/psycheval/assets/web/app/workspace-location.js";
 
 const browser = installBrowserDom(`
   <script type="application/json" id="peval-i18n">{}</script>
@@ -48,9 +49,50 @@ harbor.bindHarborWorkbench();
 
 test.after(() => { harbor.pauseTaskInventory(); browser.cleanup(); });
 test.afterEach(() => {
+  document.querySelector('[data-sidebar-id="dataset-task"]:not([hidden]) [data-sidebar-close]')?.click();
+  harbor.workbenchState.datasetFilter = null;
   document.querySelectorAll(".action-feedback button").forEach(button => {
     if (button.textContent === "Close") button.click();
   });
+});
+
+test("Dataset links distinguish identically named Tasks and archived entries outside the list scope", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalState = { ...harbor.workbenchState };
+  const reads = [];
+  const datasets = ["first", "second"].map(id => ({
+    ...inventory.datasets[0], id, tasks: [task("same", "valid")],
+    trash: [{ entry_id: "old", directory: "archived-name" }],
+  }));
+  globalThis.fetch = async url => {
+    const path = String(url);
+    reads.push(path);
+    if (path === "/api/config") return new Response(JSON.stringify({ datasets, mounts: [] }));
+    if (path === "/api/collections/datasets") return new Response(JSON.stringify({ datasets }));
+    if (path.endsWith("/tasks/same")) return new Response(JSON.stringify({
+      ...detail, dataset_id: "second", task: task("same", "valid"),
+    }));
+    return new Response(JSON.stringify({ content: "second dataset", revision: "r2" }));
+  };
+  try {
+    async function open(object, query) {
+      const href = encodeWorkspaceLocation("datasets", { object, state: { query } }, "http://localhost");
+      await harbor.initializeHarborWorkbench({ restore: decodeWorkspaceLocation("datasets", new URL(href)) });
+      assert.deepEqual(harbor.captureDatasetsLocation().object, object);
+    }
+    await open({ dataset: "second", task: "same" }, { scope: "first" });
+    assert.ok(reads.includes("/api/harbor/datasets/second/tasks/same"));
+    assert.ok(!reads.includes("/api/harbor/datasets/first/tasks/same"));
+    assert.equal(document.querySelector("[data-harbor-editor]").value, "second dataset");
+    await open({ dataset: "second", entry: "old" }, { archived: true, scope: "first" });
+    assert.equal(document.querySelector("[data-harbor-selected-title]").textContent, "archived-name");
+    const rows = document.querySelectorAll("[data-harbor-overview-row]");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].querySelector('[data-table-column-key="dataset"]').textContent, "first");
+  } finally {
+    globalThis.fetch = originalFetch;
+    Object.assign(harbor.workbenchState, originalState);
+  }
 });
 
 test("workbench page fills its content when its status notice is hidden", () => {

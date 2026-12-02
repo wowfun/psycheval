@@ -182,6 +182,10 @@ function createTaskBrowser(options = {}) {
     browser.previewMessage = "";
     render();
 
+    if (selection.resource) {
+      api.showResources(selection.resource, { notify: false });
+      return browser.detail;
+    }
     const tree = listValue(browser.detail?.tree);
     const item = selectFile(tree, {
       preferredPath: selection.preferredPath,
@@ -191,35 +195,46 @@ function createTaskBrowser(options = {}) {
     });
     if (!item) {
       const unavailablePath = selection.preferredPath || browser.detail?.default_file_path || null;
-      const message = selection.strictPreferred
+      const message = selection.unavailableMessage || (selection.strictPreferred
         ? t("task_step_instruction_unavailable", "Current step instruction unavailable")
-        : t("task_default_file_unavailable", "Default Task instruction unavailable");
+        : t("task_default_file_unavailable", "Default Task instruction unavailable"));
       showUnavailable(unavailablePath, message);
       return browser.detail;
     }
-    await openItem(item, { skipDiscard: true, focus: Boolean(selection.focus) });
+    if (selection.strictPosition && (selection.focusItemKey || selection.preferredStep)) {
+      const entries = listValue(browser.detail?.task?.scoring_items).filter(entry => entry.path === item.path);
+      const focused = entries.find(entry => entry.key === selection.focusItemKey);
+      if (selection.focusItemKey && (!focused || selection.preferredStep && focused.step !== selection.preferredStep)
+          || selection.preferredStep && !scoringStepsForPath(item.path).includes(selection.preferredStep)) {
+        const missing = selection.focusItemKey || selection.preferredStep;
+        showUnavailable(item.path, `${t("harbor_status_unavailable", "Unavailable")} · ${missing}`, item);
+        return browser.detail;
+      }
+      if (focused) selection = { ...selection, preferredStep: focused.step };
+    }
+    await openItem(item, { ...selection, skipDiscard: true, notify: false, focus: Boolean(selection.focus) });
     return browser.detail;
   }
 
   async function openPath(path, options = {}) {
     const item = listValue(browser.detail?.tree).find(value => value?.path === path) || null;
     if (!item) {
+      if (browser.dirty && !window.confirm(t("harbor_discard_changes", "Discard unsaved file changes?"))) return null;
+      if (!setFilePosition(path, options.preferredStep ?? null, options.focusItemKey ?? null, true)) return null;
       showUnavailable(path, t("task_file_unavailable", "Task file unavailable"));
       return null;
     }
-    if (options.preferredStep !== undefined) {
-      browser.preferredStep = options.preferredStep;
-      browser.selectedCommentStep = options.preferredStep;
-    } else if (options.focusItemKey === undefined) {
-      browser.selectedCommentStep = browser.preferredStep;
-    }
-    browser.focusItemKey = options.focusItemKey ?? null;
     return openItem(item, options);
   }
 
   async function openItem(item, options = {}) {
     if (!item || item.kind !== "file") return null;
+    if (browser.dirty && browser.filePath === item.path && (options.preferredStep !== undefined || options.focusItemKey !== undefined)) {
+      if (setFilePosition(item.path, options.preferredStep ?? browser.selectedCommentStep, options.focusItemKey ?? null, options.notify !== false)) renderPreview();
+      return null;
+    }
     if (!options.skipDiscard && browser.dirty && !window.confirm(t("harbor_discard_changes", "Discard unsaved file changes?"))) return null;
+    if (!setFilePosition(item.path, options.preferredStep ?? browser.preferredStep, options.focusItemKey ?? null, options.notify !== false)) return null;
     const isCurrent = fileRead.begin();
     clearStructuredPreview();
     browser.revealError = "";
@@ -379,6 +394,31 @@ function createTaskBrowser(options = {}) {
     return matched.length ? matched : [""];
   }
 
+  function setFilePosition(path, step, item, notify) {
+    const position = filePosition({ file: path }, step, item);
+    if (notify && options.onPositionChange?.(browser.taskRef, position) === false) return false;
+    browser.selectedCommentStep = step;
+    browser.focusItemKey = item;
+    return true;
+  }
+
+  function filePosition(position, selected = browser.selectedCommentStep, item = browser.focusItemKey) {
+    const scoring = /(?:^|\/)(?:grader\.json|judge\.yaml)$/.test(position.file || "");
+    const steps = scoring ? scoringStepsForPath(position.file) : [];
+    const step = activeScoringStep(steps, selected);
+    return {
+      ...position,
+      ...(step ? { step } : {}),
+      ...(scoring && item ? { item } : {}),
+    };
+  }
+
+  function activeScoringStep(steps, selected = browser.selectedCommentStep) {
+    if (steps.includes(selected)) return selected;
+    if (steps.includes(browser.preferredStep)) return browser.preferredStep;
+    return steps[0] ?? "";
+  }
+
   function applyLocalScoringComments(itemKey, comments) {
     applyScoringCommentsToTask(browser.detail?.task, itemKey, comments);
     if (browser.taskRef) browser.onScoringCommentsChange?.(browser.taskRef, itemKey, comments);
@@ -388,11 +428,6 @@ function createTaskBrowser(options = {}) {
     if (!browser.taskRef || !browser.detail?.task) return null;
     const ref = browser.taskRef;
     const steps = scoringStepsForPath(browser.filePath);
-    const activeStep = (browser.selectedCommentStep != null && steps.includes(browser.selectedCommentStep))
-      ? browser.selectedCommentStep
-      : (browser.preferredStep != null && steps.includes(browser.preferredStep))
-        ? browser.preferredStep
-        : (steps[0] ?? "");
     const actions = createScoringCommentActions(ref, {
       serveApi,
       onUpdated: (itemKey, next) => applyLocalScoringComments(itemKey, next),
@@ -400,12 +435,12 @@ function createTaskBrowser(options = {}) {
     return {
       commentsByKey: browser.detail.task.scoring_comments || {},
       steps,
-      activeStep,
+      activeStep: activeScoringStep(steps),
       focusItemKey: browser.focusItemKey,
       canCreate: canAnnotate(),
       isDraft: browser.dirty,
       onStepChange(step) {
-        browser.selectedCommentStep = step;
+        if (!setFilePosition(browser.filePath, step, null, true)) return;
         renderPreview();
       },
       ...actions,
@@ -714,8 +749,19 @@ function createTaskBrowser(options = {}) {
   }
 
   const api = {
-    showResources(kind) {
+    restoreFocus({ step, item }) {
+      browser.preferredStep = step || null;
+      browser.selectedCommentStep = step || null;
+      browser.focusItemKey = item || null;
+      renderPreview();
+    },
+    position() {
+      if (browser.previewStatus === "resources") return { resource: browser.resourceKind };
+      return browser.filePath ? filePosition({ file: browser.filePath }) : {};
+    },
+    showResources(kind, { notify = true } = {}) {
       if (browser.dirty && !window.confirm(t("harbor_discard_changes", "Discard unsaved file changes?"))) return;
+      if (notify && options.onPositionChange?.(browser.taskRef, { resource: kind }) === false) return;
       fileRead.invalidate(); clearStructuredPreview();
       browser.revealError = "";
       browser.filePath = null; browser.fileRevision = null; browser.savedText = ""; browser.draftText = "";

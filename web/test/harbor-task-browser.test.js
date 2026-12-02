@@ -410,8 +410,30 @@ test("scoring preview renders inline per-item comment threads, step selector, fo
       { id: "c3", body: "From modal", author_id: "alice", updated_at_ms: 3000, revision: "r3" },
     ]);
     assert.match(root.querySelector(".task-scoring-preview-item").textContent, /From modal/);
+    await taskBrowser.setTaskDetail(taskDetail, { strictPosition: true, focusItemKey: stepOneKey });
+    assert.equal(root.querySelector("[data-scoring-comment-step]").value, "one");
+    assert.equal(root.querySelector(".is-focused").dataset.scoringItemKey, stepOneKey);
+    const chooser = root.querySelector("[data-scoring-comment-step]");
+    chooser.value = "";
+    chooser.dispatchEvent(new window.Event("change"));
+    assert.deepEqual(taskBrowser.position(), { file: "tests/judge.yaml" });
+    await taskBrowser.setTaskDetail(taskDetail, { strictPosition: true, preferredStep: "removed" });
+    assert.match(root.querySelector("[data-harbor-editor]").value, /removed/);
   } finally {
     globalThis.fetch = previousFetch;
     root.remove();
   }
+});
+
+test("step-scoped scoring files round-trip without parsed scoring items", async () => {
+  const path = "steps/first/tests/judge.yaml";
+  const data = detail(path);
+  data.tree.push({ path, kind: "file", size: 1, previewable: true, editable: true });
+  const taskBrowser = createTaskBrowser({ root: document.querySelector("[data-task-browser]"),
+    readFile: async () => ({ path, content: "#", revision: "r1" }), onPositionChange: () => false });
+  await taskBrowser.setTaskDetail(data, { preferredPath: path, preferredStep: "first", strictPosition: true });
+  assert.deepEqual(taskBrowser.position(), { file: path, step: "first" });
+  await taskBrowser.openPath("instruction.md");
+  taskBrowser.showResources("skills");
+  assert.deepEqual(taskBrowser.position(), { file: path, step: "first" });
 });
