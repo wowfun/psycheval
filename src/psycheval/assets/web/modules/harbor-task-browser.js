@@ -2,6 +2,8 @@ import { canAnnotate, esc, listValue, localFileRevealEnabled, t } from "./shared
 import { bindFilePreviewToggle, createFileMarkdown, createFileRead, formatBytes, renderFileTree, selectFile, showFileText } from "./file-browser.js";
 import { applyScoringCommentsToTask, createScoringCommentActions } from "./comments-ui.js";
 import { createScoringPreview } from "./task-file-preview.js";
+import { downloadAllowed, setDownloadAllowed, createFileDownloadButton } from "./download.js";
+import { beginFeedback } from "./action-feedback.js";
 import { serveApi } from "./http.js";
 import {
   createExpandButton,
@@ -74,6 +76,8 @@ function createTaskBrowser(options = {}) {
     const editor = node("[data-harbor-editor]");
     if (!editor || editor.dataset.taskBrowserBound === "true") return;
     editor.dataset.taskBrowserBound = "true";
+    editor.dataset.downloadPolicyBrowser = "";
+    editor.addEventListener("peval:download-policy", syncControls);
     editor.addEventListener("input", () => {
       if (!canEditFile()) return;
       browser.draftText = editor.value;
@@ -88,6 +92,28 @@ function createTaskBrowser(options = {}) {
       head.append(actions);
     }
     const actionHost = actions || head || editor.parentElement;
+    const downloadButton = (label, archive) => createFileDownloadButton(label, () => {
+      if (!downloadAllowed(browser.detail?.can_download_files) || !browser.taskRef) return null;
+      const { dataset_id, task } = browser.taskRef;
+      const base = `/api/harbor/datasets/${encodeURIComponent(dataset_id)}/tasks/${encodeURIComponent(task)}`;
+      if (archive) return `${base}/archive.zip`;
+      return browser.filePath ? `${base}/files/${encodePathSegments(browser.filePath)}?download=true` : null;
+    }, error => {
+      if (error.status === 403 && browser.detail) {
+        setDownloadAllowed(false);
+        browser.detail.can_download_files = false;
+        syncControls();
+      }
+      beginFeedback(actionHost.parentElement || actionHost, { key: "task-download" }).error(error);
+    }, { archive });
+    const fileDownload = downloadButton(t("download_file", "Download file"), false);
+    fileDownload.dataset.fileDownload = "";
+    fileDownload.hidden = true;
+    actionHost.append(fileDownload);
+    const zipDownload = downloadButton(t("download_task_zip", "Download Task ZIP"), true);
+    zipDownload.dataset.taskZip = "";
+    zipDownload.hidden = true;
+    node("[data-harbor-file-tree]")?.before(zipDownload);
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "action-button compact";
@@ -694,6 +720,18 @@ function createTaskBrowser(options = {}) {
   }
 
   function syncControls() {
+    const allowed = browser.detail && downloadAllowed(browser.detail.can_download_files) && browser.taskRef;
+    const zip = node("[data-task-zip]");
+    const savedTitle = browser.dirty ? t("download_saved_version", "Downloads the saved version") : "";
+    if (zip) { zip.hidden = !allowed; zip.title = savedTitle; }
+    const download = node("[data-file-download]");
+    if (download) {
+      const item = listValue(browser.detail?.tree).find(item => item.kind === "file" && item.path === browser.filePath);
+      download.hidden = !allowed || browser.previewStatus === "resources" || !item;
+      const oversized = item?.downloadable === false;
+      download.disabled = oversized || download.hasAttribute("aria-busy");
+      download.title = oversized ? t("download_size_limit", "File exceeds the 32 MiB download limit") : savedTitle;
+    }
     const save = node("[data-harbor-save]");
     if (save) save.disabled = !canEditFile() || browser.busy || !browser.dirty;
     const reveal = node("[data-file-reveal]");

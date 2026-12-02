@@ -152,6 +152,29 @@ def open_read_descriptor(path):
     )
 
 
+def open_unlinked_read_descriptor(path):
+    """Open a file without following a link in any path component on POSIX.
+
+    Windows opens the leaf reparse point itself. The caller checks the parent
+    chain and compares the opened file identity before reading its contents.
+    """
+    if os.name == "nt":
+        return open_read_descriptor(path)
+    absolute = path.absolute()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(absolute.anchor, flags)
+    try:
+        for part in absolute.parts[1:-1]:
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        return os.open(
+            absolute.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+        )
+    finally:
+        os.close(directory)
+
+
 def _windows_reader(path):
     return _windows_descriptor(path)
 

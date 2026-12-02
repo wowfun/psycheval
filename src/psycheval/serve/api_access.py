@@ -40,6 +40,20 @@ def role_for(request: Request) -> str:
     return identity_for(request).role
 
 
+def file_download_allowed(request: Request) -> bool:
+    return (
+        getattr(
+            request.app.state.runtime.config.file_downloads, role_for(request), False
+        )
+        is True
+    )
+
+
+def require_file_download(request: Request) -> None:
+    if not file_download_allowed(request):
+        raise ProblemException(403, "File downloads are disabled for your role")
+
+
 def require_annotator(request: Request) -> SessionIdentity:
     current = identity_for(request)
     if current.role not in {ADMIN_ROLE, ANNOTATOR_ROLE}:

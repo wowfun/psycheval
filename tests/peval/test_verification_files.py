@@ -1,14 +1,24 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import threading
+import zipfile
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
-from psycheval.config import HarborDataset, HarborMount, ToolConfig
+from psycheval.config import (
+    FileDownloadPolicy,
+    HarborDataset,
+    HarborMount,
+    ToolConfig,
+    load_config,
+)
 from psycheval.serve import ServeAccess, ServeRuntime
 from psycheval.state import CatalogQuery, WorkspaceSources, open_workspace_state
 from psycheval.state.harbor_verifier_evidence import ARTIFACT_DOWNLOAD_MAX_BYTES
@@ -18,7 +28,7 @@ from psycheval.state.verification_files import (
     verification_file_tree,
 )
 from tests.peval.asgi_server import LocalHTTPServer, make_handler
-from tests.peval.test_harbor_evidence import write_evidence_trial
+from tests.peval.test_harbor_evidence import write_evidence_trial, write_task
 
 
 def test_tree_is_metadata_only_and_reads_are_bounded(tmp_path):
@@ -52,12 +62,12 @@ def test_tree_is_metadata_only_and_reads_are_bounded(tmp_path):
     assert large["content"] == "x" * (TEXT_PREVIEW_LIMIT - 1)
     with pytest.raises(ValueError, match="unknown verification file"):
         read_verification_file(trial, tmp_path, "../config.json")
-    stream = read_verification_file(
+    attachment = read_verification_file(
         trial, tmp_path, entries["verifier/unknown.bin"]["id"], download=True
     )
     with (trial / "verifier/unknown.bin").open("ab") as handle:
         handle.write(b"appended after opening")
-    assert b"".join(stream.chunks) == b"\xff"
+    assert attachment.content == b"\xff"
 
 
 def test_link_replacement_cannot_reuse_a_file_id(tmp_path):
@@ -109,6 +119,7 @@ def test_verification_raw_preview_serves_html_svg_and_assets_with_strict_csp(
     (trial / "artifacts/site/index.html").write_text(
         '<!doctype html><script src="./app.js"></script>', encoding="utf-8"
     )
+    (trial / "artifacts/site/opaque.bin").write_bytes(b"opaque")
     (trial / "artifacts/site/app.js").write_text("console.log('ok');", encoding="utf-8")
     (trial / "artifacts/anim.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle r="4"/></svg>',
@@ -210,6 +221,11 @@ def test_verification_raw_preview_serves_html_svg_and_assets_with_strict_csp(
         assert "access-control-allow-origin" not in headers
 
         # Scoped token cannot escape artifacts/site/ into sibling or verifier files
+        assert (
+            request(f"/api/verification-files/{key}/raw/artifacts/site/opaque.bin")[0]
+            == 404
+        )
+        assert request(f"/api/media-preview/{token}/opaque.bin")[0] == 404
         assert request(f"/api/media-preview/{token}/../anim.svg")[0] == 404
         assert request(f"/api/media-preview/{token}/../result.json")[0] == 404
         assert request(f"/api/media-preview/{token}/verifier/score.json")[0] == 404
@@ -430,13 +446,49 @@ def test_trial_location_does_not_resolve_datasets_and_keeps_step_scope(tmp_path)
         store.close()
 
 
+def test_verification_archive_contains_only_the_selected_step(tmp_path):
+    from tests.peval.test_harbor_trials import completed_result, write_trial
+
+    jobs = tmp_path / "jobs"
+    trial = jobs / "job/multi"
+    result = completed_result()
+    result["step_results"] = [{"step_name": name} for name in ("collect", "other")]
+    write_trial(trial, result=result)
+    (trial / "agent/trajectory.json").unlink()
+    for name in ("collect", "other"):
+        step = trial / "steps" / name
+        write_trial(step)
+        (step / "verifier").mkdir()
+        (step / "verifier/output.txt").write_text(name)
+    store = open_workspace_state(str(tmp_path / "workspace"))
+    runtime = ServeRuntime(
+        store, ToolConfig(harbor_mounts=(HarborMount(id="jobs", path=str(jobs)),))
+    )
+    try:
+        rows = runtime.catalog.query(CatalogQuery(state="all")).items
+        selected = next(
+            row for row in rows if row.to_dict().get("step_name") == "collect"
+        )
+        with TestClient(make_handler(runtime)) as client:
+            response = client.get(
+                f"/api/verification-files/{selected.source_key}/archive.zip"
+            )
+        assert response.is_success, response.text
+        assert (
+            "multi-collect-verification.zip" in response.headers["Content-Disposition"]
+        )
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert archive.namelist() == ["verifier/", "verifier/output.txt"]
+            assert archive.read("verifier/output.txt") == b"collect"
+    finally:
+        runtime.close()
+        store.close()
+
+
 @pytest.mark.parametrize("password", [None, "secret"])
 def test_guest_and_admin_http_read_share_the_same_files(
     tmp_path, password, monkeypatch
 ):
-    import io
-    import zipfile
-
     trial = tmp_path / "jobs/job/trial"
     write_evidence_trial(trial, result={"verifier_result": {"rewards": {"reward": 0}}})
     (trial / "verifier").mkdir()
@@ -491,10 +543,24 @@ def test_guest_and_admin_http_read_share_the_same_files(
         damaged_row = next(
             row for row in tree if row["path"] == "verifier/damaged.xlsx"
         )
+        archive_url = f"/api/verification-files/{key}/archive.zip"
+        if password:
+            assert request(archive_url)[0] == 403
+            assert (
+                request(
+                    f"/api/verification-files/{key}/{damaged_row['id']}?download=true"
+                )[0]
+                == 403
+            )
+            runtime.set_config(
+                runtime.config.validated_update(
+                    file_downloads=FileDownloadPolicy(guest=True)
+                )
+            )
         failed, _, message = request(
             f"/api/verification-files/{key}/{damaged_row['id']}?download=true"
         )
-        assert failed == 404
+        assert failed == 422
         assert b"cannot be inspected" in message
         assert (trial / "verifier/damaged.xlsx").read_bytes() == damaged
         row = next(row for row in tree if row["path"] == "verifier/reward.json")
@@ -514,8 +580,7 @@ def test_guest_and_admin_http_read_share_the_same_files(
 
         def hostile_filename(*args, **kwargs):
             content = read_file(*args, **kwargs)
-            content.filename = 'report"\r\nX-Evil.md'
-            return content
+            return replace(content, filename='report"\r\nX-Evil.md')
 
         with monkeypatch.context() as patcher:
             patcher.setattr(verification, "read_verification_file", hostile_filename)
@@ -541,12 +606,209 @@ def test_guest_and_admin_http_read_share_the_same_files(
                 )
             )
         assert secret in (trial / "verifier/private.json").read_text()
+        assert request(archive_url)[0] == 422
+        (trial / "verifier/damaged.xlsx").unlink()
+        status, headers, body = request(archive_url)
+        assert status == 200 and headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            assert (
+                archive.read("verifier/private.json")
+                == request(
+                    f"/api/verification-files/{key}/{protected['id']}?download=true"
+                )[2]
+            )
+            assert archive.read("verifier/reward.json") == b'{"reward":0}'
+            assert not any(name.startswith("agent/") for name in archive.namelist())
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
         runtime.close()
         store.close()
+
+
+def test_task_archive_permissions_apply_to_existing_sessions_and_survive_reload(
+    tmp_path,
+):
+    task = tmp_path / "dataset/one"
+    write_task(task, "org/one")
+    binary = task / "tests/样例.bin"
+    binary.write_bytes(b"\x00\xff\x01")
+    (task / " leading.md").write_text("spaced", encoding="utf-8")
+    (task / "__pycache__").mkdir()
+    (task / "__pycache__/internal.pyc").write_bytes(b"private")
+    (task / ".peval-private").mkdir()
+    (task / ".peval-private/control").write_bytes(b"private")
+    (tmp_path / "peval.toml").write_text(
+        '[[harbor.datasets]]\nid="ds"\npath="dataset"\n'
+    )
+    store = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(store, load_config(workspace_root=tmp_path))
+    access = ServeAccess("admin-secret", annotator_password="ann-secret")
+    app = make_handler(runtime, access=access)
+    base = "/api/harbor/datasets/ds/tasks/one"
+    file_url = f"{base}/files/tests/样例.bin?download=true"
+    origin = {"Origin": "http://testserver"}
+    try:
+        with TestClient(app) as guest, TestClient(app) as ann, TestClient(app) as admin:
+            for client, identity in (
+                (
+                    ann,
+                    {"role": "annotator", "password": "ann-secret", "user_id": "alice"},
+                ),
+                (admin, {"password": "admin-secret"}),
+            ):
+                assert client.post(
+                    "/api/session", json=identity, headers=origin
+                ).is_success
+                assert client.get(base).json()["can_download_files"]
+                response = client.get(file_url)
+                assert response.content == binary.read_bytes()
+                assert (
+                    "filename*=UTF-8''%E6%A0%B7%E4%BE%8B.bin"
+                    in response.headers["Content-Disposition"]
+                )
+                package = client.get(base + "/archive.zip")
+                with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
+                    assert archive.read("tests/样例.bin") == response.content
+                    assert (
+                        archive.read("task.toml") == (task / "task.toml").read_bytes()
+                    )
+                    assert not any("__pycache__" in name for name in archive.namelist())
+                    assert not any(
+                        ".peval-private" in name for name in archive.namelist()
+                    )
+
+            for url in (file_url, base + "/archive.zip"):
+                assert guest.get(url).status_code == 403
+            assert guest.get(base + "/raw/tests/样例.bin").status_code == 404
+            assert (
+                guest.get("/api/judge/source/prompt/rubric?download=true").status_code
+                == 403
+            )
+            denied_detail = guest.get(base)
+            assert denied_detail.json()["can_download_files"] is False
+            assert guest.get(base + "/files/instruction.md").is_success
+            assert (
+                guest.get(base + "/files/%20leading.md").json()["content"] == "spaced"
+            )
+            revision = admin.get("/api/config").headers["ETag"]
+            headers = {**origin, "If-Match": revision}
+            policy = {"admin": False, "annotator": False, "guest": True}
+            for client in (guest, ann):
+                assert (
+                    client.patch(
+                        "/api/config", headers=headers, json={"file_downloads": policy}
+                    ).status_code
+                    == 403
+                )
+            assert (
+                admin.patch(
+                    "/api/config",
+                    headers=headers,
+                    json={"file_downloads": {"guest": True}},
+                ).status_code
+                == 422
+            )
+            saved = admin.patch(
+                "/api/config", headers=headers, json={"file_downloads": policy}
+            )
+            assert saved.json()["file_downloads"] == policy
+            assert guest.get(base).headers["ETag"] != denied_detail.headers["ETag"]
+            assert (
+                admin.patch(
+                    "/api/config", headers=headers, json={"file_downloads": policy}
+                ).status_code
+                == 412
+            )
+            assert (
+                load_config(workspace_root=tmp_path).file_downloads.model_dump()
+                == policy
+            )
+            for url in (file_url, base + "/archive.zip"):
+                assert guest.get(url).is_success
+                assert ann.get(url).status_code == admin.get(url).status_code == 403
+            assert admin.get("/api/config").is_success
+
+            with binary.open("wb") as handle:
+                handle.truncate(ARTIFACT_DOWNLOAD_MAX_BYTES + 1)
+            for url in (file_url, base + "/archive.zip"):
+                response = guest.get(url)
+                assert (
+                    response.status_code == 413
+                    and "32 MiB" in response.json()["detail"]
+                )
+                assert "Content-Disposition" not in response.headers
+    finally:
+        runtime.close()
+        store.close()
+
+    store = open_workspace_state(str(tmp_path))
+    restarted = ServeRuntime(store, load_config(workspace_root=tmp_path))
+    try:
+        with TestClient(
+            make_handler(restarted, access=ServeAccess("admin-secret"))
+        ) as client:
+            assert client.get(base).json()["can_download_files"]
+            assert client.get(base + "/files/instruction.md?download=true").is_success
+    finally:
+        restarted.close()
+        store.close()
+
+
+def test_zip_size_boundary_and_failure_close_the_temporary_file(monkeypatch):
+    from psycheval.serve import file_downloads
+    from psycheval.serve.api_http import ProblemException
+
+    monkeypatch.setattr(file_downloads, "ARCHIVE_MAX_BYTES", 6)
+    entries = [{"kind": "file", "path": name, "size": 3} for name in ("one", "two")]
+
+    def read_member(name, size):
+        return name.encode()
+
+    def missing_member(name, size):
+        raise FileNotFoundError(name)
+
+    buffer = io.BytesIO()
+    monkeypatch.setattr(file_downloads.tempfile, "TemporaryFile", lambda: buffer)
+    result = file_downloads.zip_download("both.zip", lambda: entries, read_member)
+    with zipfile.ZipFile(buffer) as archive:
+        assert archive.read("two") == b"two"
+    monkeypatch.setattr(file_downloads.tempfile, "TemporaryFile", io.BytesIO)
+    second = file_downloads.zip_download("second.zip", lambda: [], read_member)
+    with pytest.raises(ProblemException) as busy:
+        file_downloads.zip_download("third.zip", lambda: [], read_member)
+    assert busy.value.status == 503
+    result.close()
+    second.close()
+    monkeypatch.setattr(file_downloads.tempfile, "TemporaryFile", lambda: buffer)
+
+    def unexpected_read(*args):
+        pytest.fail("rejected metadata should not read file contents")
+
+    monkeypatch.setattr(file_downloads, "FILE_TREE_ENTRY_LIMIT", 2)
+    for fail_entries, reader, exception in (
+        (
+            [*entries, {"kind": "directory", "path": "dir"}],
+            unexpected_read,
+            ProblemException,
+        ),
+        (
+            [{"kind": "file", "path": "large", "size": 7}],
+            unexpected_read,
+            ProblemException,
+        ),
+        (
+            [*entries, {"kind": "file", "path": "extra", "size": 1}],
+            read_member,
+            ProblemException,
+        ),
+        (entries, missing_member, FileNotFoundError),
+    ):
+        buffer = io.BytesIO()
+        with pytest.raises(exception):
+            file_downloads.zip_download("failed.zip", lambda: fail_entries, reader)
+        assert buffer.closed == (exception is FileNotFoundError)
 
 
 def test_verification_file_reads_succeed_concurrently_during_catalog_reconciles(

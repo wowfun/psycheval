@@ -272,9 +272,10 @@ test("raw fallback distinguishes malformed and truncated text and keeps binary f
   assert.equal(browser.element.querySelector('[href*="download=true"]'), null);
   assert.equal(browser.element.querySelector(".verification-raw"), null);
   browser.setSource("binary-only");
-  payload = { tree: [{ ...entry("artifacts/only.xlsx"), previewable: false, preview_kind: null }] };
+  payload = { can_download_files: true, tree: [{ ...entry("artifacts/only.xlsx"), previewable: false, preview_kind: null }] };
   await browser.load({});
-  assert.equal(browser.element.querySelector('[href*="download=true"]'), null);
+  assert.match(browser.element.querySelector("[data-verification-actions]").textContent, /Download file/);
+  assert.equal(browser.element.querySelector(".verification-files button").hidden, false);
   assert.doesNotMatch(browser.element.querySelector(".verification-notice").textContent, /No retained/);
 });
 

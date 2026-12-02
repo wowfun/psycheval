@@ -73,6 +73,12 @@ class _FrozenConfigModel(BaseModel):
         return type(self).model_validate(values, strict=True)
 
 
+class FileDownloadPolicy(_FrozenConfigModel):
+    admin: bool = True
+    annotator: bool = True
+    guest: bool = False
+
+
 ManualRuleCount = Annotated[
     int, Field(ge=0, le=9007199254740991)
 ]  # JavaScript safe integer.
@@ -186,6 +192,7 @@ def validate_metric_config(
 
 
 class ToolConfig(_FrozenConfigModel):
+    file_downloads: FileDownloadPolicy = Field(default_factory=FileDownloadPolicy)
     adapter: str = "psychevo"
     locale: str = "en"
     timezone: str | None = None
@@ -359,6 +366,7 @@ class _AdapterDocument(BaseModel):
 
 
 class _WorkspaceDocument(_RawConfigModel):
+    file_downloads: FileDownloadPolicy = Field(default_factory=FileDownloadPolicy)
     locale: str | None = None
     timezone: str | None = None
     description: str | None = None
@@ -452,6 +460,8 @@ def apply_toml_config(
     base_dir: Path | None = None,
 ) -> ToolConfig:
     _validate_workspace_document(data)
+    if "file_downloads" in data:
+        config = config.validated_update(file_downloads=data["file_downloads"])
     if "metrics" in data:
         config = config.validated_update(metrics=data["metrics"])
     if "judge" in data:
@@ -824,6 +834,15 @@ def write_workspace_acp_agents(
     )
     _atomic_write_text(path, rendered)
     return validated_config.acp_agents
+
+
+def render_workspace_file_downloads(source: str, policy: FileDownloadPolicy) -> str:
+    document = tomlkit.parse(source)
+    if policy == FileDownloadPolicy():
+        document.pop("file_downloads", None)
+    else:
+        document["file_downloads"] = policy.model_dump()
+    return tomlkit.dumps(document)
 
 
 def write_workspace_judge(config_path: Path, profiles: JudgeProfiles) -> None:

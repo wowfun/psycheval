@@ -5,7 +5,7 @@ import { adminMode, esc, fmtDate, t } from "./shared.js";
 import { applyDataTableControls, bindDataTableControls, bindDataTableSelection, renderDataTable, selectionColumn } from "./data-tables.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { applyDefaultDbToForm, formPayload, selectedAdapterValue, setAdapterChoice, syncAdapterDefaultDbControls, updateAdapterDefaults } from "./form-controls.js";
-import { serveApi } from "./http.js";
+import { serveApi, serveEtag } from "./http.js";
 import { refreshWorkspace } from "../app/workspace-runtime.js";
 import { renderJudgeProfiles } from "./judge-profiles.js";
 
@@ -24,6 +24,63 @@ const promptConfigState = {
 };
 const sessionSelections = new WeakMap();
 let timezoneDirty = false;
+let downloadPolicyDraft = null;
+let downloadPolicyRevision = null;
+let downloadPolicyBase = null;
+
+function samePolicy(left, right) {
+  return left && right && ["guest", "annotator", "admin"].every(role => left[role] === right[role]);
+}
+
+function configurationDirty() {
+  return Boolean(promptConfigState.dirty || downloadPolicyDraft
+    || timezoneDirty && timezoneDraft() !== (harborConfigState.snapshot?.timezone ?? null));
+}
+
+function renderDownloadPolicy() {
+  const form = document.querySelector("[data-file-download-policy]");
+  if (!form) return;
+  const saved = harborConfigState.snapshot?.file_downloads;
+  if (samePolicy(downloadPolicyDraft, saved)) downloadPolicyDraft = null;
+  if (samePolicy(downloadPolicyBase, saved)) downloadPolicyRevision = serveEtag(harborConfigState.snapshot);
+  const policy = downloadPolicyDraft || saved;
+  let changed = false;
+  for (const input of form.querySelectorAll('input[type="checkbox"]')) {
+    input.disabled = harborConfigState.busy || !saved;
+    input.checked = Boolean(policy?.[input.name]);
+    if (saved && input.checked !== saved[input.name]) changed = true;
+  }
+  form.querySelector("button").disabled = harborConfigState.busy || !changed;
+}
+
+function bindDownloadPolicy(root) {
+  const form = root.querySelector("[data-file-download-policy]");
+  if (!form) return;
+  form.addEventListener("change", () => {
+    if (!downloadPolicyDraft) downloadPolicyBase = harborConfigState.snapshot?.file_downloads;
+    downloadPolicyDraft = Object.fromEntries([...form.querySelectorAll("input")].map(input => [input.name, input.checked]));
+    renderDownloadPolicy();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (harborConfigState.busy || !downloadPolicyDraft) return;
+    const feedback = beginFeedback("[data-download-policy-status]", { page: "config", key: "config:download-policy" });
+    setConfigurationBusy(true);
+    feedback.pending(t("saving", "Saving"));
+    try {
+      harborConfigState.snapshot = await serveApi("/api/config", {
+        method: "PATCH", body: { file_downloads: downloadPolicyDraft }, ifMatch: downloadPolicyRevision,
+      });
+      downloadPolicyDraft = null;
+      feedback.set(t("download_policy_saved", "Download permissions saved"));
+    } catch (error) {
+      if (await refreshConfigurationAfterConflict(error)) downloadPolicyBase = harborConfigState.snapshot.file_downloads;
+      feedback.error(error);
+    } finally {
+      setConfigurationBusy(false);
+    }
+  });
+}
 
 function timezoneDraft() {
   return document.querySelector("[data-timezone-mode]")?.value === "local"
@@ -307,11 +364,13 @@ function syncConfigurationBusy() {
     }
   });
   syncTimezoneControls();
+  renderDownloadPolicy();
 }
 function bindConfigurationActions() {
   const root = document.querySelector("[data-config-page]");
   if (!root || root.dataset.configBound === "true") return;
   root.dataset.configBound = "true";
+  bindDownloadPolicy(root);
   bindTimezoneConfiguration(root);
   bindConfigurationSourceControls(root);
   root.querySelector("[data-acp-agent-form-open]")?.addEventListener("click", openAcpAgentForm);
@@ -808,6 +867,7 @@ async function addSelectedSessions(form) {
   }
 }
 export {
+  configurationDirty,
   addSelectedSessions,
   choosePathSourceFiles,
   initializeConfiguration,

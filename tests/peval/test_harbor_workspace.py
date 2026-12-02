@@ -1537,14 +1537,18 @@ class HarborWorkspaceTests(unittest.TestCase):
                     "/api/harbor/datasets/tasks/tasks/hello/files/"
                     "instruction.md?download=1",
                 )
-                self.assertEqual(status, 400)
-                self.assertNotIn("content-disposition", _headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(content.decode(), text["content"])
+                self.assertEqual(
+                    _headers["content-disposition"],
+                    'attachment; filename="instruction.md"',
+                )
                 status, _headers, content = self._request_bytes(
                     server,
                     "/api/harbor/datasets/tasks/tasks/hello/files/"
                     "instruction.md?download=",
                 )
-                self.assertEqual(status, 400)
+                self.assertEqual(status, 422)
                 self.assertNotIn("content-disposition", _headers)
 
                 status, conflict = self._request(
@@ -1579,12 +1583,16 @@ class HarborWorkspaceTests(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertNotIn(str(root), unsafe["detail"])
 
+                status, detail_headers, _ = self._request_bytes(
+                    server, "/api/harbor/datasets/tasks/tasks/hello"
+                )
+                self.assertEqual(status, 200)
                 status, renamed = self._request(
                     server,
                     "PATCH",
                     "/api/harbor/datasets/tasks/tasks/hello",
                     {"new_directory": "renamed"},
-                    request_headers={"If-Match": f'"{detail["task"]["revision"]}"'},
+                    request_headers={"If-Match": detail_headers["etag"]},
                 )
                 self.assertEqual(status, 202, renamed)
                 self._wait_operation(server, renamed)
@@ -1915,9 +1923,8 @@ class HarborWorkspaceTests(unittest.TestCase):
                 self.assertFalse(paths["large.txt"]["previewable"])
                 self.assertFalse(paths["binary.bin"]["editable"])
                 self.assertFalse(paths["large.txt"]["editable"])
-                self.assertTrue(
-                    all("downloadable" not in item for item in detail["tree"])
-                )
+                self.assertFalse(detail["can_download_files"])
+                self.assertTrue(paths["binary.bin"]["downloadable"])
 
                 for path in ("solution/solve.sh", "tests/test.sh"):
                     status, text = self._request(
@@ -1933,9 +1940,9 @@ class HarborWorkspaceTests(unittest.TestCase):
                     "/api/harbor/datasets/tasks/tasks/hello/files/"
                     "solution/solve.sh?download=1",
                 )
-                self.assertEqual(status, 400, content)
+                self.assertEqual(status, 403, content)
                 self.assertNotIn("content-disposition", headers)
-                self.assertIn(b"downloads are not supported", content)
+                self.assertFalse(detail["can_download_files"])
                 status, blocked = self._request(
                     server,
                     "PUT",

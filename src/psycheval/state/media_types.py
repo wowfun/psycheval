@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 from pathlib import Path
 
+FILE_TREE_ENTRY_LIMIT = 10_000
 PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 
 RASTER_IMAGE_TYPES = {

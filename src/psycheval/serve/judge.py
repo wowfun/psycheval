@@ -12,8 +12,10 @@ from psycheval.serve.api_access import (
     ADMIN_ACCESS,
     GUEST_ACCESS,
     access,
+    file_download_allowed,
     mutation_guard,
     require_admin,
+    require_file_download,
     role_for,
 )
 from psycheval.serve.api_http import ProblemException, json_response
@@ -89,6 +91,9 @@ def register_judge_routes(app: FastAPI):
         rubric_id: str,
         download: bool = False,
     ):
+        if download:
+            require_file_download(request)
+
         def call():
             service, source = target(request, source_key)
             value = service.prompt(rubric_id, source_ref=source)
@@ -106,6 +111,7 @@ def register_judge_routes(app: FastAPI):
             # Keep the regular read bounded for the browser without presenting a
             # clipped message as a complete recorded request.
             remaining = 2 * 1024 * 1024
+            value = {**value, "can_download_files": file_download_allowed(request)}
             value["truncated"] = False
             for message in value.get("messages") or []:
                 content = message["content"]

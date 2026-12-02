@@ -2,7 +2,7 @@ import { t } from "./shared.js";
 import { navigateWorkspace } from "../app/workspace-runtime.js";
 
 const documents = new WeakMap();
-const statusContainers = '[data-config-page-status], [data-harbor-workbench-status], [data-report-manager-status], [data-acp-agent-form-status], [data-admin-login-status], [data-global-shell-status]';
+const statusContainers = '[data-download-policy-status], [data-timezone-status], [data-config-page-status], [data-harbor-workbench-status], [data-report-manager-status], [data-acp-agent-form-status], [data-admin-login-status], [data-global-shell-status]';
 
 function feedbackStore() {
   const owner = document;

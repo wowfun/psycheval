@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from psycheval.config import FileDownloadPolicy
 from psycheval.judge_runs.configuration import JudgeProfiles
 from psycheval.serve.path_inputs import required_path_token, source_path_lines
 from psycheval.timezones import validate_timezone
@@ -133,6 +134,7 @@ class AcpAgentInput(StrictRequest):
 
 
 class ConfigPatchRequest(StrictRequest):
+    file_downloads: FileDownloadPolicy | None = None
     judge: JudgeProfiles | None = None
     locale: str | None = None
     timezone: Annotated[str, AfterValidator(validate_timezone)] | None = None
@@ -143,6 +145,12 @@ class ConfigPatchRequest(StrictRequest):
     def require_change(self) -> ConfigPatchRequest:
         if not self.model_fields_set:
             raise ValueError("at least one configuration field is required")
+        if "file_downloads" in self.model_fields_set and (
+            self.file_downloads is None
+            or self.file_downloads.model_fields_set
+            != FileDownloadPolicy.model_fields.keys()
+        ):
+            raise ValueError("file_downloads must specify every role")
         return self
 
 

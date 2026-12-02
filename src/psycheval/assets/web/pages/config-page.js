@@ -1,6 +1,7 @@
 // @ts-check
 
 import {
+  configurationDirty,
   harborConfigState,
   initializeConfiguration,
   promptConfigState,
@@ -35,7 +36,7 @@ function createConfigPage(_context) {
           prompt_id: promptConfigState.selectedId || null,
           dataset_count: harborConfigState.snapshot?.datasets?.length || 0,
         },
-        dirty: Boolean(promptConfigState.dirty),
+        dirty: configurationDirty(),
       };
     },
     destroy() {},

@@ -227,7 +227,7 @@ for (const reconcileFails of [false, true]) test(`Dataset file save stays commit
     assert.equal(document.querySelectorAll(".harbor-file-row").length, 2);
     const editor = document.querySelector("[data-harbor-editor]");
     assert.equal(editor.value, "Original");
-    assert.equal(document.querySelector("[data-harbor-download]"), null);
+    assert.equal(document.querySelector("[data-file-download]").hidden, true);
     editor.value = "Changed";
     editor.dispatchEvent(new window.Event("input", { bubbles: true }));
     assert.equal(harbor.isHarborDirty(), true);

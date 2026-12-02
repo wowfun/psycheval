@@ -95,6 +95,12 @@ def render_serve_configuration_page(
         {
             "CONFIGURATION": escape(messages["workspace_configuration"]),
             "DISPLAY_TIMEZONE": escape(messages["display_timezone"]),
+            "ACCESS_CONTROL": escape(messages["access_control"]),
+            "SIDEBAR_DOWNLOADS": escape(messages["sidebar_downloads"]),
+            "ADMIN_ROLE": escape(messages["serve_admin_role"]),
+            "ANNOTATOR_ROLE": escape(messages["serve_annotator_role"]),
+            "GUEST_ROLE": escape(messages["guest_role"]),
+            "SAVE_POLICY": escape(messages["save"]),
             "DISPLAY_TIMEZONE_COPY": escape(messages["display_timezone_copy"]),
             "TIMEZONE_LOCAL": escape(messages["timezone_local"]),
             "TIMEZONE_SPECIFIC": escape(messages["timezone_specific"]),

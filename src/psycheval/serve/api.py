@@ -30,6 +30,7 @@ from psycheval.config import (
     ToolConfig,
     apply_toml_config,
     load_config,
+    render_workspace_file_downloads,
     write_workspace_acp_agents,
     write_workspace_adapter_default_db,
     write_workspace_judge,
@@ -57,11 +58,13 @@ from psycheval.serve.api_access import (
     ADMIN_ACCESS,
     GUEST_ACCESS,
     access,
+    file_download_allowed,
     identity_for,
     is_localhost_request,
     mutation_guard,
     require_admin,
     require_admin_websocket,
+    require_file_download,
     require_localhost,
     require_same_origin_websocket,
     role_for,
@@ -164,12 +167,15 @@ from psycheval.serve.assets import (
 )
 from psycheval.serve.errors import HttpError
 from psycheval.serve.exports import build_serve_export, build_summary_serve_export
+from psycheval.serve.file_downloads import file_response_headers, zip_download
 from psycheval.serve.file_reveal import FileRevealUnavailable
 from psycheval.serve.harbor_workspace import (
     HarborWorkspaceError,
     config_revision,
+    read_task_asset,
+    task_file_entries,
 )
-from psycheval.serve.media_preview import preview_response
+from psycheval.serve.media_preview import preview_response, require_preview_asset
 from psycheval.serve.path_inputs import source_path_lines
 from psycheval.serve.path_picker import PathPickerUnavailable, pick_file_paths
 from psycheval.serve.payloads import (
@@ -300,8 +306,6 @@ def _patch_workspace_config(
             raise
         with handle:
             handle.write(source)
-            handle.flush()
-            os.fsync(handle.fileno())
         if "timezone" in body.model_fields_set:
             resolve_timezone(body.timezone)
             write_workspace_timezone(temporary, body.timezone)
@@ -323,6 +327,11 @@ def _patch_workspace_config(
             write_workspace_acp_agents(temporary, agents)
         if body.judge is not None:
             write_workspace_judge(temporary, body.judge)
+        if body.file_downloads is not None:
+            updated = render_workspace_file_downloads(
+                temporary.read_bytes().decode("utf-8"), body.file_downloads
+            )
+            temporary.write_text(updated, encoding="utf-8", newline="")
         rendered = temporary.read_bytes()
         if rendered == source:
             raise ProblemException(400, "configuration patch made no change")
@@ -342,6 +351,8 @@ def _patch_workspace_config(
                 "workspace configuration changed",
                 headers={"ETag": _etag(current_revision)},
             )
+        with temporary.open("r+b") as handle:
+            os.fsync(handle.fileno())
         os.chmod(temporary, mode)
         temporary.replace(path)
     except ProblemException:
@@ -1465,9 +1476,7 @@ def _register_harbor_routes(app: FastAPI) -> None:
             runtime.operation(result["operation"]["operation_id"])
         )
 
-    @app.get("/api/harbor/datasets/{dataset_id}/tasks/{task}")
-    @access(GUEST_ACCESS)
-    def harbor_task(request: Request, dataset_id: str, task: str) -> JSONResponse:
+    def task_representation(request: Request, dataset_id: str, task: str):
         runtime: ServeRuntime = request.app.state.runtime
         payload = harbor_workspace(runtime.store, runtime).task_detail(dataset_id, task)
         runtime.web_previews.attach_html_preview_urls(
@@ -1479,8 +1488,18 @@ def _register_harbor_routes(app: FastAPI) -> None:
         if cached:
             payload["task"].update(cached)
         projected = project_harbor_task(payload, role_for(request))
-        revision = str(payload["task"]["revision"])
-        return _json(projected, headers={"ETag": _etag(revision)})
+        projected["can_download_files"] = file_download_allowed(request)
+        response = _json(projected)
+        response.headers["ETag"] = _etag(
+            "view-" + hashlib.sha256(response.body).hexdigest()
+        )
+        return response, payload["task"]["revision"]
+
+    @app.get("/api/harbor/datasets/{dataset_id}/tasks/{task}")
+    @access(GUEST_ACCESS)
+    def harbor_task(request: Request, dataset_id: str, task: str) -> JSONResponse:
+        response, _ = task_representation(request, dataset_id, task)
+        return response
 
     @app.patch(
         "/api/harbor/datasets/{dataset_id}/tasks/{task}",
@@ -1495,12 +1514,18 @@ def _register_harbor_routes(app: FastAPI) -> None:
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> JSONResponse:
         runtime = writable_runtime(request)
+        expected = _if_match_value(if_match)
+        if expected.startswith("view-"):
+            representation, revision = task_representation(request, dataset_id, task)
+            if representation.headers["ETag"] != if_match:
+                raise ProblemException(412, "Task representation changed")
+            expected = revision
         payload = {
             "action": "rename",
             "dataset_id": dataset_id,
             "task": task,
             "new_directory": body.new_directory,
-            "expected_revision": _if_match_value(if_match),
+            "expected_revision": expected,
         }
         new_dir = body.new_directory.strip()
         result = runtime.mutate_with_background_reconcile(
@@ -1662,6 +1687,23 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
     base = "/api/harbor/datasets/{dataset_id}/tasks/{task}/files/{file_path:path}"
     raw_base = "/api/harbor/datasets/{dataset_id}/tasks/{task}/raw/{file_path:path}"
 
+    @app.get(
+        "/api/harbor/datasets/{dataset_id}/tasks/{task}/archive.zip",
+        dependencies=[Depends(require_file_download)],
+    )
+    @access(GUEST_ACCESS)
+    def task_archive(request: Request, dataset_id: str, task: str) -> Response:
+        runtime = request.app.state.runtime
+        root = harbor_workspace(runtime.store, runtime).task_file_root(dataset_id, task)
+        try:
+            return zip_download(
+                f"{task}.zip",
+                lambda: task_file_entries(root),
+                lambda path, size: read_task_asset(root, path, size),
+            )
+        except OSError as exc:
+            raise ProblemException(409, "Could not read all Task files") from exc
+
     @app.get(raw_base)
     @access(GUEST_ACCESS)
     def read_harbor_raw_file(
@@ -1672,8 +1714,9 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
         download: str | None = None,
     ) -> Response:
         if download is not None:
-            raise ProblemException(400, "Task file downloads are not supported")
+            raise ProblemException(400, "Raw previews do not support downloads")
         runtime: ServeRuntime = request.app.state.runtime
+        require_preview_asset(file_path)
         path, content = harbor_workspace(runtime.store, runtime).read_raw_file(
             dataset_id, task, file_path
         )
@@ -1686,14 +1729,22 @@ def _register_harbor_file_routes(app: FastAPI) -> None:
         dataset_id: str,
         task: str,
         file_path: str,
-        download: str | None = None,
-    ) -> JSONResponse:
-        if download is not None:
-            raise ProblemException(400, "Task file downloads are not supported")
+        download: bool = False,
+    ) -> Response:
         runtime: ServeRuntime = request.app.state.runtime
-        payload = harbor_workspace(runtime.store, runtime).read_file(
-            dataset_id, task, file_path
-        )
+        workspace = harbor_workspace(runtime.store, runtime)
+        if download:
+            require_file_download(request)
+            try:
+                path, content = workspace.read_raw_file(dataset_id, task, file_path)
+            except OSError as exc:
+                raise ProblemException(404, "Task file unavailable") from exc
+            return Response(
+                content,
+                media_type="application/octet-stream",
+                headers=file_response_headers(path.name),
+            )
+        payload = workspace.read_file(dataset_id, task, file_path)
         projected = project_harbor_text_file(payload, role_for(request))
         return _json(projected, headers={"ETag": _etag(str(payload["revision"]))})
 

@@ -403,7 +403,21 @@ files. Image, SVG, and web-page previews provide an Expand control that opens
 an in-page full-viewport modal with Escape/backdrop dismissal, focus
 restoration, and replay/reload controls. Task editing uses the raw view and
 preserves drafts when switching views; embedded HTML inside Markdown remains
-literal text. These file browsers expose no per-file download controls. For direct localhost administrator sessions, the Verification
+literal text. Administrators configure sidebar file downloads per role in
+Configuration → Access control. The workspace defaults enable administrators
+and annotators and disable guests. The `[file_downloads]` table in `peval.toml`
+stores these role settings. The same permission governs individual
+files, retained Judge prompt attachments and ZIP archives and is checked for
+every download request. Raw preview URLs serve visual media and supported web
+assets. Text files use bounded text previews. Each file
+may contain up to 32 MiB, and the archive may contain up to 256 MiB of
+uncompressed files and up to 10,000 entries. Each server handles up to two
+concurrent archive transfers. The archive preserves the saved file tree and fails as a
+whole if a member cannot be read or a size limit is exceeded. Task downloads
+use the registered Task's saved files, including metadata-only binary files.
+The Task detail ETag validates the role-specific response. Renames can use
+that ETag or the Task revision from the inventory.
+For direct localhost administrator sessions, the Verification
 and Task file preview headers offer a Reveal in file manager action for the
 currently selected file (including images and metadata-only binary files).
 The server enforces administrator access, same-origin JSON guards, a direct

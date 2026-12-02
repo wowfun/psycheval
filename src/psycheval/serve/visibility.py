@@ -339,6 +339,7 @@ def _project_harbor_file(value: dict[str, Any]) -> dict[str, Any]:
             "kind",
             "size",
             "preview_kind",
+            "downloadable",
             "previewable",
             "editable",
             "preview_url",

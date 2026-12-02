@@ -1,6 +1,19 @@
   <section class="workspace-page configuration-page" data-config-page aria-label="__CONFIGURATION__" inert>
     <div class="serve-notice workspace-page-status" data-config-page-status aria-live="polite" hidden></div>
     <main class="configuration-sections">
+      <section class="configuration-section" aria-labelledby="access-control-title">
+        <header class="configuration-section-head"><h2 id="access-control-title">__ACCESS_CONTROL__</h2></header>
+        <form data-file-download-policy class="source-form">
+          <fieldset class="download-roles">
+            <legend>__SIDEBAR_DOWNLOADS__</legend>
+            <label><input type="checkbox" name="admin"> __ADMIN_ROLE__</label>
+            <label><input type="checkbox" name="annotator"> __ANNOTATOR_ROLE__</label>
+            <label><input type="checkbox" name="guest"> __GUEST_ROLE__</label>
+          </fieldset>
+          <div class="source-form-actions"><button type="submit" class="action-button primary" disabled>__SAVE_POLICY__</button></div>
+          <div data-download-policy-status aria-live="polite" hidden></div>
+        </form>
+      </section>
       <section class="configuration-section" data-judge-profiles aria-labelledby="judge-profiles-title"></section>
       <section class="configuration-section" aria-labelledby="display-timezone-title">
         <header class="configuration-section-head"><div>

@@ -153,7 +153,8 @@ test("guest Dataset page loads Task text as read-only without download controls"
     await tick();
     assert.equal(document.querySelector("[data-harbor-editor]").value, "echo done");
     assert.equal(document.querySelector("[data-harbor-editor]").readOnly, true);
-    assert.equal(document.querySelector("[data-harbor-download]"), null);
+    assert.equal(document.querySelector("[data-file-download]").hidden, true);
+    assert.equal(document.querySelector("[data-task-zip]").hidden, true);
     assert.equal(document.querySelector("[data-file-reveal]"), null);
   } finally {
     globalThis.fetch = previousFetch;

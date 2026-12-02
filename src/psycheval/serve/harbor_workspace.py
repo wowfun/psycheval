@@ -25,6 +25,7 @@ from psycheval.config import (
     ToolConfig,
     write_workspace_harbor_config,
 )
+from psycheval.file_access import open_read_descriptor, open_unlinked_read_descriptor
 from psycheval.harbor.datasets import (
     HarborDatasetError,
     ResolvedHarborDataset,
@@ -647,13 +648,11 @@ class HarborWorkspace:
     def read_raw_file(
         self, dataset_id: str, task: str, relative_path: str
     ) -> tuple[Path, bytes]:
-        resolved = self._resolved_dataset(self._dataset(dataset_id))
-        task_dir = self._task_path(resolved.task_root, task)
-        path = self._safe_task_file(task_dir, relative_path, must_exist=True)
-        if "__pycache__" in path.relative_to(task_dir).parts:
-            raise HarborNotFoundError(f"Task path not found: {relative_path}")
-        content = _read_regular_file(path, limit=PREVIEW_MAX_BYTES)
-        return path, content
+        task_dir = self.task_file_root(dataset_id, task)
+        return task_dir / relative_path, read_task_asset(task_dir, relative_path)
+
+    def task_file_root(self, dataset_id: str, task: str) -> Path:
+        return self._task_path(self._task_root(self._dataset(dataset_id)), task)
 
     def read_file(
         self, dataset_id: str, task: str, relative_path: str
@@ -661,7 +660,7 @@ class HarborWorkspace:
         resolved = self._resolved_dataset(self._dataset(dataset_id))
         task_dir = self._task_path(resolved.task_root, task)
         path = self._safe_task_file(task_dir, relative_path, must_exist=True)
-        content = _read_regular_file(path, limit=TEXT_EDIT_LIMIT)
+        content = _read_regular_file(path, limit=TEXT_EDIT_LIMIT, root=task_dir)
         revision = _file_revision(content)
         try:
             text = content.decode("utf-8")
@@ -1188,30 +1187,27 @@ class HarborWorkspace:
         self, task_dir: Path, *, editable: bool = True
     ) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
-        for path in _walk_tree(task_dir):
-            relative_path = path.relative_to(task_dir)
-            if "__pycache__" in relative_path.parts:
-                continue
-            relative = relative_path.as_posix()
-            value = path.stat(follow_symlinks=False)
-            item = {
-                "path": relative,
-                "kind": "directory" if stat.S_ISDIR(value.st_mode) else "file",
-                "size": value.st_size if stat.S_ISREG(value.st_mode) else None,
-            }
-            if stat.S_ISREG(value.st_mode):
+        for item in task_file_entries(task_dir):
+            if item["kind"] == "file":
+                path = task_dir / item["path"]
                 is_utf8 = (
                     path.suffix.lower() not in RASTER_IMAGE_TYPES
-                    and value.st_size <= TEXT_EDIT_LIMIT
+                    and item["size"] <= TEXT_EDIT_LIMIT
                     and _is_utf8(path)
                 )
                 preview_kind = preview_kind_for_suffix(
-                    path.suffix, size=value.st_size, is_text=is_utf8
+                    path.suffix, size=item["size"], is_text=is_utf8
                 )
+                item["downloadable"] = item["size"] <= PREVIEW_MAX_BYTES
                 item["preview_kind"] = preview_kind
                 item["previewable"] = preview_kind is not None
                 item["editable"] = editable and is_utf8
             result.append(item)
+        result.sort(
+            key=lambda entry: tuple(
+                part.casefold() for part in entry["path"].split("/")
+            )
+        )
         return result
 
     def _save_config(
@@ -1295,6 +1291,8 @@ class HarborWorkspace:
         self, task_dir: Path, relative_path: str, *, must_exist: bool
     ) -> Path:
         relative = _safe_relative_path(relative_path)
+        if relative.as_posix() != relative_path or "__pycache__" in relative.parts:
+            raise HarborWorkspaceError("Task path is not a usable file path")
         path = task_dir.joinpath(*relative.parts)
         _assert_safe_child(task_dir, path, allow_missing=not must_exist)
         if must_exist and not path.exists():
@@ -1504,10 +1502,10 @@ def _safe_diagnostic(exc: Exception, root: Path, label: str) -> str:
     return str(exc).replace(str(root), label)
 
 
-def _safe_relative_path(value: str) -> PurePosixPath:
-    text = str(value).strip()
+def _safe_relative_path(text: str) -> PurePosixPath:
     if (
         not text
+        or (os.name == "nt" and ":" in text)
         or "\\" in text
         or any(ord(character) < 32 or ord(character) == 127 for character in text)
     ):
@@ -1520,11 +1518,20 @@ def _safe_relative_path(value: str) -> PurePosixPath:
     return path
 
 
+def _linked_stat(value: os.stat_result) -> bool:
+    return stat.S_ISLNK(value.st_mode) or bool(
+        getattr(value, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def _assert_unlinked_ancestors(path: Path) -> None:
     current = path
     while True:
-        if current.is_symlink() or current.is_junction():
-            raise HarborWorkspaceError("Path traverses a symbolic link")
+        try:
+            if _linked_stat(current.lstat()):
+                raise HarborWorkspaceError("Path traverses a symbolic link")
+        except FileNotFoundError:
+            pass
         if current.parent == current:
             break
         current = current.parent
@@ -1551,13 +1558,15 @@ def _assert_safe_child(root: Path, path: Path, *, allow_missing: bool) -> None:
     current = lexical_root
     for part in relative.parts:
         current /= part
-        if current.is_symlink() or current.is_junction():
-            raise HarborWorkspaceError("Task path traverses a symbolic link")
-        if not current.exists():
+        try:
+            value = current.lstat()
+        except FileNotFoundError as exc:
             if allow_missing:
-                continue
-            raise HarborNotFoundError("Task path not found")
-        mode = current.stat(follow_symlinks=False).st_mode
+                return
+            raise HarborNotFoundError("Task path not found") from exc
+        if _linked_stat(value):
+            raise HarborWorkspaceError("Task path traverses a symbolic link")
+        mode = value.st_mode
         if current != lexical_path and not stat.S_ISDIR(mode):
             raise HarborWorkspaceError("Task path traverses a non-directory")
         if current == lexical_path and not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
@@ -1752,15 +1761,54 @@ def _tree_metadata_revision(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_regular_file(path: Path, *, limit: int | None) -> bytes:
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
+def task_file_entries(task_dir: Path) -> Iterable[dict[str, Any]]:
+    pending = [task_dir]
+    while pending:
+        directory = pending.pop()
+        _assert_safe_directory(task_dir, directory)
+        with os.scandir(directory) as children:
+            for child in children:
+                if child.name == "__pycache__" or child.name.startswith(".peval-"):
+                    continue
+                path = Path(child.path)
+                value = child.stat(follow_symlinks=False)
+                is_dir = stat.S_ISDIR(value.st_mode)
+                if _linked_stat(value) or not (is_dir or stat.S_ISREG(value.st_mode)):
+                    raise HarborWorkspaceError(
+                        "Task content must be a regular file or directory"
+                    )
+                if is_dir:
+                    pending.append(path)
+                yield {
+                    "path": path.relative_to(task_dir).as_posix(),
+                    "kind": "directory" if is_dir else "file",
+                    "size": None if is_dir else value.st_size,
+                }
+
+
+def read_task_asset(
+    task_dir: Path, relative_path: str, expected_size: int | None = None
+) -> bytes:
+    relative = _safe_relative_path(relative_path)
+    if relative.as_posix() != relative_path or "__pycache__" in relative.parts:
+        raise HarborNotFoundError("Task file not found")
+    path = task_dir / relative
+    _assert_safe_child(task_dir, path, allow_missing=False)
+    content = _read_regular_file(path, limit=PREVIEW_MAX_BYTES, root=task_dir)
+    if expected_size is not None and expected_size != len(content):
+        raise HarborConflictError("Task file changed while preparing the archive")
+    return content
+
+
+def _read_regular_file(
+    path: Path, *, limit: int | None, root: Path | None = None
+) -> bytes:
     try:
-        descriptor = os.open(path, flags)
+        descriptor = (
+            open_unlinked_read_descriptor(path)
+            if root is not None
+            else open_read_descriptor(path)
+        )
     except FileNotFoundError:
         raise
     except OSError as exc:
@@ -1769,16 +1817,26 @@ def _read_regular_file(path: Path, *, limit: int | None) -> bytes:
         value = os.fstat(descriptor)
         if not stat.S_ISREG(value.st_mode):
             raise HarborWorkspaceError("Path is not a regular file")
+        if root is not None:
+            _assert_safe_child(root, path, allow_missing=False)
+            if not os.path.samestat(value, path.stat(follow_symlinks=False)):
+                raise HarborConflictError("Task file changed while opening")
         if limit is not None and value.st_size > limit:
             raise HarborSizeError(
                 f"File exceeds the {limit // (1024 * 1024)} MiB limit"
             )
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            content = handle.read(limit + 1 if limit is not None else -1)
-        if limit is not None and len(content) > limit:
+            content = handle.read(value.st_size + 1 if limit is not None else -1)
+        if (
+            limit is not None
+            and len(content) != value.st_size
+            and os.fstat(descriptor).st_size > limit
+        ):
             raise HarborSizeError(
                 f"File exceeds the {limit // (1024 * 1024)} MiB limit"
             )
+        if limit is not None and len(content) != value.st_size:
+            raise HarborConflictError("Task file changed while reading")
         return content
     finally:
         os.close(descriptor)

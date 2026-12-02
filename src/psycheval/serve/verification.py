@@ -4,30 +4,39 @@ import re
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import JSONResponse, Response
 
 from psycheval.serve import file_reveal
 from psycheval.serve.api_access import (
     ADMIN_ACCESS,
     GUEST_ACCESS,
     access,
+    file_download_allowed,
     mutation_guard,
     require_admin,
+    require_file_download,
     require_localhost,
 )
 from psycheval.serve.api_http import (
     ProblemException,
-    content_disposition,
     json_response,
 )
 from psycheval.serve.api_models import EmptyRequest
 from psycheval.serve.api_support import harbor_workspace
+from psycheval.serve.file_downloads import file_response_headers, zip_download
 from psycheval.serve.file_reveal import FileRevealUnavailable
 from psycheval.serve.harbor_workspace import HarborNotFoundError
-from psycheval.serve.media_preview import preview_response, safe_preview_subpath
+from psycheval.serve.media_preview import (
+    preview_response,
+    require_preview_asset,
+    safe_preview_subpath,
+)
 from psycheval.serve.runtime import ServeRuntime
 from psycheval.state.verification_files import (
+    VerificationChangedError,
+    VerificationContentError,
+    VerificationSizeError,
+    read_verification_download,
     read_verification_file,
     read_verification_raw_file,
     resolve_verification_file_path,
@@ -59,12 +68,52 @@ def register_verification_routes(app: FastAPI) -> None:
         try:
             location = verification_location(runtime, source_key)
             tree = verification_file_tree(*location) if location else []
+        except VerificationSizeError as exc:
+            raise ProblemException(413, str(exc)) from exc
         except (OSError, ValueError) as exc:
             raise ProblemException(404, str(exc)) from exc
         runtime.web_previews.attach_html_preview_urls(
             tree, kind="verification", base_scope=(source_key,)
         )
-        return json_response({"tree": tree})
+        return json_response(
+            {"tree": tree, "can_download_files": file_download_allowed(request)}
+        )
+
+    @app.get(
+        "/api/verification-files/{source_key}/archive.zip",
+        dependencies=[Depends(require_file_download)],
+    )
+    @access(GUEST_ACCESS)
+    def verification_archive(request: Request, source_key: str) -> Response:
+        try:
+            location = verification_location(request.app.state.runtime, source_key)
+            if location is None:
+                raise ValueError("source has no retained verification files")
+            data_dir, root = location
+            archive_name = (
+                f"{data_dir.parent.parent.name}-{data_dir.name}"
+                if data_dir.parent.name == "steps" and data_dir.parent.parent != root
+                else data_dir.name
+            )
+            return zip_download(
+                f"{archive_name}-verification.zip",
+                lambda: verification_file_tree(data_dir, root),
+                lambda path, size: read_verification_download(
+                    root, data_dir / path, size
+                ),
+            )
+        except VerificationChangedError as exc:
+            raise ProblemException(409, str(exc)) from exc
+        except VerificationContentError as exc:
+            raise ProblemException(422, str(exc)) from exc
+        except VerificationSizeError as exc:
+            raise ProblemException(413, str(exc)) from exc
+        except OSError as exc:
+            raise ProblemException(
+                409, "Could not read all verification files"
+            ) from exc
+        except ValueError as exc:
+            raise ProblemException(404, str(exc)) from exc
 
     @app.get("/api/verification-files/{source_key}/raw/{file_path:path}")
     @access(GUEST_ACCESS)
@@ -82,6 +131,7 @@ def register_verification_routes(app: FastAPI) -> None:
             location = verification_location(request.app.state.runtime, source_key)
             if location is None:
                 raise ValueError("source has no retained verification files")
+            require_preview_asset(file_path)
             path, content = read_verification_raw_file(*location, file_path)
         except (OSError, ValueError) as exc:
             raise ProblemException(404, str(exc)) from exc
@@ -103,6 +153,7 @@ def register_verification_routes(app: FastAPI) -> None:
             raise ProblemException(404, "Preview session unavailable")
         try:
             subpath = safe_preview_subpath(file_path)
+            require_preview_asset(file_path, scoped=True)
             if grant.kind == "verification":
                 source_key, dir_posix = grant.scope
                 location = verification_location(runtime, source_key)
@@ -143,29 +194,24 @@ def register_verification_routes(app: FastAPI) -> None:
     def verification_file(
         request: Request, source_key: str, file_id: str, download: bool = False
     ) -> Response:
+        if download:
+            require_file_download(request)
         try:
             location = verification_file_location(request, source_key, file_id)
             content = read_verification_file(*location, file_id, download=download)
+        except VerificationChangedError as exc:
+            raise ProblemException(409, str(exc)) from exc
+        except VerificationContentError as exc:
+            raise ProblemException(422, str(exc)) from exc
+        except VerificationSizeError as exc:
+            raise ProblemException(413, str(exc)) from exc
         except (OSError, ValueError) as exc:
             raise ProblemException(404, str(exc)) from exc
         if isinstance(content, dict):
             return json_response(content)
-        headers = {
-            "Content-Disposition": content_disposition(
-                "attachment" if download else "inline", content.filename
-            ),
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox",
-            "Referrer-Policy": "no-referrer",
-        }
-        if download:
-            return StreamingResponse(
-                content.chunks,
-                media_type=content.media_type,
-                headers=headers,
-                background=BackgroundTask(content.close),
-            )
+        headers = file_response_headers(
+            content.filename, "attachment" if download else "inline"
+        )
         return Response(content.content, media_type=content.media_type, headers=headers)
 
     @app.post(

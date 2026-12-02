@@ -89,14 +89,16 @@ metadata-only artifacts, with no preview or download. Their free-form reasons
 remain in the retained manifest, outside the safe summary. Other pathless records
 are invalid; an unavailable status never bypasses validation of a supplied path.
 
-Guests and administrators can inspect retained verification files on demand: `verifier/`,
+Workspace readers can inspect retained verification files on demand: `verifier/`,
 `artifacts/`, `result.json`, and `exception.txt` within the selected Trial's
 effective result directory (the selected Harbor Step for multi-step sources).
 This read-only interface includes raw output, free-form verdict reasons, copying,
-and bounded download access. HTTP retains `?download=true`; the bundled browser
-exposes no per-file download button. Preview capability is a renderer capability,
+and file previews. Readers with the workspace's [file download permission](workspace.md)
+can download a selected file or the verification tree as a ZIP. The archive
+covers the selected Trial's effective result directory using the same roots
+and credential filtering as individual downloads. Preview capability is a renderer capability,
 not an authorization boundary: an unrenderable retained artifact can be downloaded.
-Both roles are readers of the same shared workspace evidence. Known environment
+Known environment
 credentials, recognizable secret literals and explicit JSON credential fields are
 redacted in textual responses, including downloads, without modifying source
 files. This HTTP filtering does not apply to an administrator-configured Agent

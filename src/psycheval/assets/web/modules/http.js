@@ -3,7 +3,11 @@
 import { invalidateWorkspace } from "../app/workspace-runtime.js";
 import { adminMode, annotatorMode, authenticationEnabled, t } from "./shared.js";
 
+import { setDownloadAllowed } from "./download.js";
+
+let policyGeneration = 0;
 const responseEtags = new Map();
+const representationEtags = new WeakMap();
 
 function reloadExpiredAdminSession(response, problem = null) {
   if (response?.status !== 403 || !authenticationEnabled()) return false;
@@ -18,6 +22,7 @@ function reloadExpiredAdminSession(response, problem = null) {
 }
 
 async function serveApi(path, options = {}) {
+  const generation = policyGeneration;
   const headers = { ...(options.headers || {}) };
   const etagKey = options.etagKey || path;
   if (options.ifMatch !== undefined) {
@@ -39,7 +44,6 @@ async function serveApi(path, options = {}) {
     signal: options.signal,
   });
   const responseEtag = response.headers?.get?.("ETag");
-  if (response.ok && responseEtag) responseEtags.set(etagKey, responseEtag);
   const text = await response.text();
   let payload = {};
   if (text) {
@@ -67,12 +71,22 @@ async function serveApi(path, options = {}) {
     error.problem = payload;
     throw error;
   }
+  if (responseEtag) {
+    responseEtags.set(etagKey, responseEtag);
+    if (payload && typeof payload === "object") representationEtags.set(payload, responseEtag);
+  }
+  if (path === "/api/config" && payload.file_downloads && (method === "PATCH" || generation === policyGeneration)) {
+    if (method === "PATCH") policyGeneration++;
+    setDownloadAllowed(payload.file_downloads.admin);
+  } else if (generation === policyGeneration && typeof payload.can_download_files === "boolean") {
+    setDownloadAllowed(payload.can_download_files);
+  }
   publishInvalidations(response, path, method, options.body);
   return payload;
 }
 
 function serveEtag(key) {
-  return responseEtags.get(key) || null;
+  return (typeof key === "object" ? representationEtags.get(key) : responseEtags.get(key)) || null;
 }
 
 function publishInvalidations(response, path, method, body) {

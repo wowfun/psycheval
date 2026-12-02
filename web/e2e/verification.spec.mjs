@@ -1,5 +1,12 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { startFixture, stopFixture } from "./fixture-process.mjs";
+
+async function downloadFrom(page, button) {
+  const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+  expect(await download.failure()).toBeNull();
+  return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
+}
 
 for (const role of ["guest", "admin"]) {
   test(`${role} inspects retained Trial scores, reasons, files and Task without mutations`, async ({ page, context }) => {
@@ -32,7 +39,19 @@ for (const role of ["guest", "admin"]) {
       await verification.getByRole("button", { name: "workbook", exact: true }).click();
       await expect(verification.locator(".file-markdown h4")).toHaveText("Retained workbook");
       await expect(verification.locator(".file-markdown table")).toBeVisible();
-      await expect(verification.getByRole("link", { name: /Download/ })).toHaveCount(0);
+      const file = verification.getByRole("button", { name: "Download file" });
+      const zip = verification.getByRole("button", { name: "Download verification ZIP" });
+      if (role === "guest") {
+        await expect(file).toBeHidden();
+        await expect(zip).toBeHidden();
+      } else {
+        const { name, bytes } = await downloadFrom(page, file);
+        expect(name).toBe("report.md");
+        expect(bytes.toString()).toContain("# Retained workbook");
+        const archive = await downloadFrom(page, zip);
+        expect(archive.name).toBe("office-one__trial-verification.zip");
+        expect(archive.bytes.subarray(0, 2).toString()).toBe("PK");
+      }
       await verification.getByRole("button", { name: "Raw", exact: true }).click();
       await expect(verification.locator(".verification-raw")).toContainText("# Retained workbook");
       await verification.getByRole("button", { name: "Preview", exact: true }).click();
@@ -42,10 +61,17 @@ for (const role of ["guest", "admin"]) {
       await verification.getByLabel("Test status", { exact: true }).selectOption("skipped");
       await expect(verification.locator(".verification-verdict")).toHaveCount(1);
       await expect(verification.locator(".verification-verdict")).toContainText("case-578");
-      await expect(verification.getByRole("link", { name: /Download/ })).toHaveCount(0);
       await sidebar.getByRole("tab", { name: "Task", exact: true }).click();
       await expect(sidebar.locator("[data-harbor-editor]")).toHaveValue(/Create the requested artifact/);
       await expect(sidebar.locator("[data-harbor-markdown] h4")).toHaveText("Task instructions");
+      const taskPanel = sidebar.getByRole("tabpanel", { name: "Task", exact: true });
+      if (role === "admin") {
+        const archive = await downloadFrom(page, taskPanel.getByRole("button", { name: "Download Task ZIP" }));
+        expect(archive.name).toBe("office-one.zip");
+        await expect(taskPanel.getByRole("button", { name: "Download file" })).toBeVisible();
+      } else {
+        await expect(taskPanel.getByRole("button", { name: /Download/ })).toHaveCount(0);
+      }
       await expect(sidebar.locator("[data-harbor-editor]")).toBeHidden();
       await sidebar.locator("[data-file-preview-toggle]").click();
       await expect(sidebar.locator("[data-harbor-editor]")).toBeVisible();
@@ -72,7 +98,12 @@ for (const role of ["guest", "admin"]) {
       await datasets.locator('[data-task-row-key="dataset:office|task:office-one"] td[data-table-column-key="task"]').click();
       await expect(datasets.locator(".file-markdown h4")).toHaveText("Task instructions");
       await expect(datasets.locator(".file-markdown table")).toBeVisible();
-      await expect(datasets.locator('[href*="download=true"], [data-harbor-download]')).toHaveCount(0);
+      if (role === "guest") await expect(datasets.getByRole("button", { name: /Download/ })).toHaveCount(0);
+      else {
+        const file = await downloadFrom(page, datasets.getByRole("button", { name: "Download file" }));
+        expect(file.name).toBe("instruction.md");
+        expect(file.bytes.toString()).toContain("Create the requested artifact");
+      }
       await datasets.locator("[data-file-preview-toggle]").click();
       await expect(datasets.locator("[data-harbor-editor]")).toBeVisible();
       await expect(datasets.locator("[data-harbor-editor]")).toHaveValue(/# Task instructions/);
@@ -82,6 +113,65 @@ for (const role of ["guest", "admin"]) {
     } finally { await stopFixture(fixture); }
   });
 }
+
+test("download permissions apply to an open session and Task downloads preserve the editor draft", async ({ page, browser }) => {
+  const fixture = await startFixture({ PEVAL_E2E_TABLES: "1", PEVAL_E2E_PASSWORD: "admin-secret", PEVAL_E2E_ANNOTATOR_PASSWORD: "ann-secret" });
+  const reader = await browser.newContext();
+  try {
+    const origin = { Origin: fixture.origin };
+    const login = await page.request.post(fixture.origin + "/api/session", { headers: origin, data: { password: "admin-secret" } });
+    expect(login.ok()).toBe(true);
+    const ann = await reader.request.post(fixture.origin + "/api/session", { headers: origin, data: { role: "annotator", password: "ann-secret", user_id: "reader" } });
+    expect(ann.ok()).toBe(true);
+    const location = fixture.origin + "/datasets?dataset=editable&task=first&file=task.toml";
+    await page.goto(location);
+    const editor = page.locator("[data-harbor-editor]");
+    await expect(editor).toBeEditable();
+    const savedText = await editor.inputValue();
+    await editor.fill("pending edits");
+    const saved = await downloadFrom(page, page.getByRole("button", { name: "Download file" }));
+    expect(saved.bytes.toString().replaceAll("\r\n", "\n")).toBe(savedText);
+    await downloadFrom(page, page.getByRole("button", { name: "Download Task ZIP" }));
+    await expect(editor).toHaveValue("pending edits");
+    const reviewer = await reader.newPage();
+    await reviewer.goto(location);
+    const zip = reviewer.getByRole("button", { name: "Download Task ZIP" });
+    await expect(zip).toBeVisible();
+    const config = await page.context().newPage();
+    await config.goto(location);
+    const ownZip = config.getByRole("button", { name: "Download Task ZIP" });
+    await expect(ownZip).toBeVisible();
+    await config.getByRole("link", { name: "Configuration", exact: true }).click();
+    const form = config.locator("[data-file-download-policy]");
+    await expect(form.getByLabel("Admin", { exact: true })).toBeChecked();
+    await expect(form.getByLabel("Guest")).not.toBeChecked();
+    await form.getByLabel("Admin", { exact: true }).uncheck();
+    await form.getByLabel("Annotator").uncheck();
+    await form.getByLabel("Guest").check();
+    await config.locator("[data-timezone-mode]").selectOption("specific");
+    await config.locator("[data-timezone-name]").fill("Asia/Tokyo");
+    await config.locator("[data-timezone-save]").click();
+    await expect(config.locator("[data-timezone-status]")).toBeVisible();
+    await form.getByRole("button", { name: "Save" }).click();
+    await expect(form.getByText("Download permissions saved", { exact: true })).toBeVisible();
+    await config.locator('[data-workspace-route="datasets"]').click();
+    await expect(config.locator("[data-harbor-editor]")).toHaveValue(savedText);
+    await expect(ownZip).toBeHidden();
+    const [denied] = await Promise.all([reviewer.waitForResponse(response => response.url().endsWith("/archive.zip")), zip.click()]);
+    expect(denied.status()).toBe(403);
+    await expect(zip).toBeHidden();
+    await reviewer.reload();
+    await expect(reviewer.locator("[data-harbor-editor]")).toHaveValue(savedText);
+    await expect(zip).toBeHidden();
+    await reader.clearCookies();
+    await reviewer.reload();
+    await expect(zip).toBeVisible();
+    await expect(editor).toHaveValue("pending edits");
+  } finally {
+    await reader.close();
+    await stopFixture(fixture);
+  }
+});
 
 test("a retained Trial remains inspectable after its registered Task disappears", async ({ page }) => {
   const fixture = await startFixture({ PEVAL_E2E_VERIFICATION: "1", PEVAL_E2E_MISSING_TASK: "1", PEVAL_E2E_PASSWORD: "fixture-secret", PYTHONPATH: process.cwd() });

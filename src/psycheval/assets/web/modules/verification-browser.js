@@ -1,5 +1,6 @@
 import { adminMode, localFileRevealEnabled, t } from "./shared.js";
 import { createJudgeWorkbench } from "./judge-workbench.js";
+import { downloadAllowed, setDownloadAllowed, createFileDownloadButton } from "./download.js";
 import { serveApi } from "./serve-effects.js";
 import { bindCopyButton } from "./clipboard.js";
 import { bindFilePreviewToggle, createFileMarkdown, createFileRead, formatBytes, renderFileTree, selectFile, showFileText } from "./file-browser.js";
@@ -27,6 +28,22 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
   const collapsed = new Set();
   let sourceKey = null, contextKey = null, tree = [], selected = null, payload = null, loaded = false, loading = null;
   let activeMedia = null;
+  let canDownload = false;
+  element.dataset.downloadPolicyBrowser = "";
+  element.addEventListener("peval:download-policy", syncDownloads);
+  const archive = createFileDownloadButton(t("download_verification_zip", "Download verification ZIP"),
+    () => downloadAllowed(canDownload) && sourceKey ? `/api/verification-files/${encodeURIComponent(sourceKey)}/archive.zip` : null,
+    downloadError, { archive: true });
+  archive.hidden = true;
+  search.before(archive);
+  function downloadError(error) {
+    if (error.status === 403) {
+      canDownload = false;
+      setDownloadAllowed(false);
+      syncDownloads();
+    }
+    notice(error.message);
+  }
   function cleanupMedia() {
     if (activeMedia) { activeMedia.dispose?.(); activeMedia = null; }
   }
@@ -46,7 +63,21 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
   const contentNode = () => node("[data-verification-content]");
   const url = item => `/api/verification-files/${encodeURIComponent(sourceKey)}/${encodeURIComponent(item.id)}`;
   const rawUrl = path => `/api/verification-files/${encodeURIComponent(sourceKey)}/raw/${encodePathSegments(path)}`;
+  function syncDownloads() {
+    const actions = node("[data-verification-actions]");
+    archive.hidden = !downloadAllowed(canDownload) || !tree.some(item => item.kind === "file");
+    actions.querySelector("[data-file-download]")?.remove();
+    if (downloadAllowed(canDownload) && selected?.id) {
+      const button = createFileDownloadButton(t("download_file", "Download file"),
+        () => downloadAllowed(canDownload) && selected?.id ? `${url(selected)}?download=true` : null, downloadError);
+      button.disabled = selected.downloadable === false;
+      if (button.disabled) button.title = t("download_size_limit", "File exceeds the 32 MiB download limit");
+      button.dataset.fileDownload = "";
+      actions.append(button);
+    }
+  }
   function renderTree() {
+    archive.hidden = !downloadAllowed(canDownload) || !tree.some(item => item.kind === "file");
     renderFileTree(node("[data-verification-tree]"), tree, { selectedPath: selected?.path, onOpen: open,
       collapsed, search: search.value, emptyMessage: t("verification_no_files", "No retained verification files") });
   }
@@ -80,6 +111,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     node("[data-verification-path]").textContent = selected?.path || "";
     node("[data-verification-size]").textContent = selected ? formatBytes(selected.size) : "";
     if (!selected) { cleanupMedia(); body.replaceChildren(); return; }
+    syncDownloads();
     let reveal = null;
     if (canReveal?.() && sourceKey && selected.id) {
       reveal = document.createElement("button");
@@ -228,13 +260,14 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     if (nextContext === contextKey) return;
     cleanupMedia();
     contextKey = nextContext; sourceKey = key; loaded = false; loading = null;
+    canDownload = false;
     judge.setSource(key);
     treeRead.invalidate(); fileRead.invalidate(); tree = []; selected = null; payload = null;
     collapsed.clear(); search.value = ""; notice(""); renderTree(); renderPreview();
   }
   async function load(meta) {
     if (!sourceKey) { notice(t("verification_no_files", "No retained verification files")); return; }
-    if (loaded) return;
+    if (loaded) { syncDownloads(); return; }
     if (loading) return loading;
     const isCurrent = treeRead.begin();
     notice(t("loading", "Loading…"));
@@ -243,6 +276,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
         const result = await request(`/api/verification-files/${encodeURIComponent(sourceKey)}`);
         if (!isCurrent()) return;
         tree = Array.isArray(result.tree) ? result.tree : [];
+        canDownload = result.can_download_files === true;
         // Retry empty manifests on activation so newly generated evidence can appear.
         loaded = tree.some(item => item.kind === "file"); notice(""); renderTree();
         const preferred = ["verifier/score.json", "verifier/reward.json", "verifier/reward.txt", "result.json"];

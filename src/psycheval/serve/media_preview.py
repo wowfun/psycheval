@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from fastapi.responses import Response
 
-from psycheval.serve.api_http import content_disposition
+from psycheval.serve.api_http import ProblemException, content_disposition
 from psycheval.state.media_types import (
     ASSET_MEDIA_TYPES,
     PREVIEW_MAX_BYTES,
@@ -155,6 +155,29 @@ class WebPreviewTokenStore:
                 f"/api/media-preview/{token}/{quote(posix.name, safe='')}"
             )
         return tree
+
+
+def require_preview_asset(file_path: str, *, scoped: bool = False) -> None:
+    suffix = PurePosixPath(file_path).suffix.lower()
+    # Standalone text is served by the bounded text viewer. Sandboxed HTML
+    # may also request known data formats for its sibling resources.
+    if suffix not in ASSET_MEDIA_TYPES or (
+        not scoped
+        and suffix
+        in {
+            ".txt",
+            ".log",
+            ".md",
+            ".markdown",
+            ".yaml",
+            ".yml",
+            ".json",
+            ".map",
+            ".csv",
+            ".xml",
+        }
+    ):
+        raise ProblemException(404, "File is unavailable for inline preview")
 
 
 def safe_preview_subpath(file_path: str) -> PurePosixPath:

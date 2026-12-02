@@ -206,7 +206,11 @@ def opaque_path_value(token: str) -> str:
 
 def content_disposition(disposition: str, filename: str) -> str:
     safe_filename = re.sub(r"[^A-Za-z0-9_.:-]", "_", filename)[:145] or "artifact"
-    return f'{disposition}; filename="{safe_filename}"'
+    value = f'{disposition}; filename="{safe_filename}"'
+    if disposition == "attachment" and safe_filename != filename:
+        name = re.sub(r"[\x00-\x1f\x7f/\\]", "_", filename)
+        value += f"; filename*=UTF-8''{quote(name, safe='')}"
+    return value
 
 
 def operation_payload(operation: Any) -> dict[str, Any]:

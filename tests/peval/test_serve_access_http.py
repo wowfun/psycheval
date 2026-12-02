@@ -317,7 +317,6 @@ class ServeAccessHttpTests(unittest.TestCase):
                 self.assertIn(b"data-harbor-workbench", datasets_markup)
                 self.assertIn(b'aria-current="page">Datasets</a>', datasets_markup)
                 self.assertNotIn(b"data-harbor-add-dataset", datasets_markup)
-                self.assertNotIn(b"data-harbor-download", datasets_markup)
                 self.assertNotIn(str(root).encode(), datasets_markup)
                 status, _headers, reports_shell = self.request(
                     server, "GET", "/reports"

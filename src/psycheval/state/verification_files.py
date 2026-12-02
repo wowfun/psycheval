@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import codecs
 import hashlib
-import io
 import os
 import stat
 from pathlib import Path, PurePosixPath
@@ -16,16 +15,14 @@ from .harbor_verifier_evidence import (
     _IMAGE_TYPES,
     ARTIFACT_DOWNLOAD_MAX_BYTES,
     HarborVerifierArtifact,
-    HarborVerifierArtifactStream,
     _assert_contained,
     _is_link,
     _media_type,
     _open_regular,
 )
-from .media_types import preview_kind_for_suffix
+from .media_types import FILE_TREE_ENTRY_LIMIT, preview_kind_for_suffix
 
 TEXT_PREVIEW_LIMIT = 2 * 1024 * 1024
-TREE_ENTRY_LIMIT = 10_000
 _ROOTS = ("verifier", "artifacts", "result.json", "exception.txt")
 _RAW_ROOTS = frozenset({"verifier", "artifacts"})
 _TEXT_SUFFIXES = {
@@ -74,8 +71,10 @@ def verification_file_tree(data_dir: Path, root: Path) -> list[dict[str, Any]]:
     while pending:
         path = pending.pop()
         inspected += 1
-        if inspected > TREE_ENTRY_LIMIT:
-            raise ValueError("verification file tree exceeds the entry limit")
+        if inspected > FILE_TREE_ENTRY_LIMIT:
+            raise VerificationSizeError(
+                "verification file tree exceeds the entry limit"
+            )
         if _is_link(path):
             continue
         try:
@@ -93,8 +92,11 @@ def verification_file_tree(data_dir: Path, root: Path) -> list[dict[str, Any]]:
             with os.scandir(path) as entries:
                 children = []
                 for entry in entries:
-                    if inspected + len(pending) + len(children) >= TREE_ENTRY_LIMIT:
-                        raise ValueError(
+                    if (
+                        inspected + len(pending) + len(children)
+                        >= FILE_TREE_ENTRY_LIMIT
+                    ):
+                        raise VerificationSizeError(
                             "verification file tree exceeds the entry limit"
                         )
                     children.append(Path(entry.path))
@@ -151,31 +153,70 @@ def resolve_verification_file_path(data_dir: Path, root: Path, file_id: str) -> 
     return path.resolve(strict=True)
 
 
+class VerificationChangedError(ValueError):
+    """A retained file changed during attachment preparation."""
+
+
+class VerificationContentError(ValueError):
+    """The content cannot be served under retained-file redaction rules."""
+
+
+class VerificationSizeError(ValueError):
+    """A retained file exceeds its byte budget."""
+
+
 def _read_bounded_regular(
-    root: Path, path: Path, *, text: bool, limit_message: str
+    root: Path,
+    path: Path,
+    *,
+    text: bool,
+    limit_message: str,
+    expected_size: int | None = None,
 ) -> bytes:
-    handle, opened = _open_regular(root, path, max_bytes=ARTIFACT_DOWNLOAD_MAX_BYTES)
+    handle, opened = _open_regular(root, path, max_bytes=None)
     with handle:
-        content = handle.read(min(opened.st_size, ARTIFACT_DOWNLOAD_MAX_BYTES) + 1)
+        if opened.st_size > ARTIFACT_DOWNLOAD_MAX_BYTES:
+            raise VerificationSizeError(limit_message)
+        content = handle.read(opened.st_size + 1)
     if len(content) > ARTIFACT_DOWNLOAD_MAX_BYTES:
-        raise ValueError(limit_message)
-    return protect_retained_bytes(content, text=text, limit=ARTIFACT_DOWNLOAD_MAX_BYTES)
+        raise VerificationSizeError(limit_message)
+    if len(content) != opened.st_size:
+        raise VerificationChangedError("verification file changed during the read")
+    if expected_size is not None and len(content) != expected_size:
+        raise VerificationChangedError(
+            "verification file changed while preparing the archive"
+        )
+    try:
+        protected = protect_retained_bytes(
+            content, text=text, limit=ARTIFACT_DOWNLOAD_MAX_BYTES
+        )
+    except ValueError as exc:
+        raise VerificationContentError(str(exc)) from exc
+    if len(protected) > ARTIFACT_DOWNLOAD_MAX_BYTES:
+        raise VerificationSizeError(limit_message)
+    return protected
+
+
+def read_verification_download(
+    root: Path, path: Path, expected_size: int | None = None
+) -> bytes:
+    """Read a server-selected member of the retained verification tree."""
+    return _read_bounded_regular(
+        root,
+        path,
+        text=path.suffix.lower() in _TEXT_SUFFIXES,
+        limit_message="Verification file exceeds the 32 MiB download limit",
+        expected_size=expected_size,
+    )
 
 
 def read_verification_file(
     data_dir: Path, root: Path, file_id: str, *, download: bool = False
-) -> dict[str, Any] | HarborVerifierArtifact | HarborVerifierArtifactStream:
+) -> dict[str, Any] | HarborVerifierArtifact:
     entry, path = _resolve_verification_entry(data_dir, root, file_id)
     if download:
-        content = _read_bounded_regular(
-            root,
-            path,
-            text=path.suffix.lower() in _TEXT_SUFFIXES,
-            limit_message="verification download exceeds the size limit",
-        )
-        return HarborVerifierArtifactStream(
-            path.name, _media_type(path), len(content), io.BytesIO(content)
-        )
+        content = read_verification_download(root, path)
+        return HarborVerifierArtifact(path.name, _media_type(path), content)
     if not entry["previewable"]:
         raise ValueError("verification file is not previewable")
     if entry["preview_kind"] == "image":

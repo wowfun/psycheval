@@ -164,12 +164,14 @@ function createJudgeWorkbench({ request }) {
       const data = await request(endpoint);
       if (!view.current()) return;
       view.status.textContent = `${label("original", "Original evaluation")} · ${label(data.status, data.status)} · ${label("redacted", "Redacted snapshot")}`;
-      if (data.truncated) view.status.textContent += ` · ${label("truncated", "Preview truncated; download the complete snapshot")}`;
+      if (data.truncated && !data.can_download_files) view.status.textContent += ` · ${t("preview_truncated", "Preview truncated")}`;
+      if (data.truncated && data.can_download_files) view.status.textContent += ` · ${label("truncated", "Preview truncated; download the complete snapshot")}`;
       if (!data.messages) view.body.append(pre(data.result?.reason || label("no_snapshot", "No retained request messages. Viewing does not generate a prompt.")));
       const actions = document.createElement("div"); actions.className = "judge-actions";
       const copy = button(label("copy_messages", "Copy messages JSON")); bindCopyButton(copy, () => json(data.messages), "messages"); copy.disabled = !data.messages || data.truncated;
       const download = document.createElement("a"); download.className = "action-button"; download.textContent = t("download", "Download"); download.href = `${endpoint}?download=true`;
-      actions.append(copy, download);
+      actions.append(copy);
+      if (data.can_download_files) actions.append(download);
       if (adminMode()) actions.append(button(label("draft", "Create draft"), () => draft([id])));
       view.body.append(actions); messages(view.body, data.messages, data.truncated);
       view.body.append(details(label("attempts", "Request attempts and responses"), data.attempts));
