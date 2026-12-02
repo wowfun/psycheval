@@ -21,6 +21,11 @@ trajectories are not grading inputs. See the [Host ACP contract](../../reference
 
 ## Unified configuration
 
+Under **Configuration → Access control**, select which roles can download
+sidebar files. In a Trial's Verification or Task tab, or in a Dataset Task,
+choose **Download file** in the preview or use the ZIP button above the file
+tree. Task downloads use the saved version, including while editing a draft.
+
 ### Inspect and try Judge rubrics
 
 In a Trial's **Verification** panel, open a rubric and choose **Actual prompt**
@@ -198,7 +203,9 @@ before discarding an unsaved draft.
 Copy the address-bar URL to share the current location. The address bar follows
 opened details and current conditions; links
 restore filtering, sorting, pagination, aggregate display and the selected
-trajectory, step or report tab. Applied Saved Views carry their actual conditions,
+trajectory, step or report tab. On Datasets, select a dataset or open a Task,
+file, resource list or scoring item, then copy the address to share it together
+with the current tables and summary chart. Applied Saved Views carry their actual conditions,
 including browser-local Views, so recipients need no matching saved definition.
 If a query reports too many applied View conditions, choose fewer Views before
 retrying.
