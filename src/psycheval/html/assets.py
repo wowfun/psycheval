@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from importlib.resources import files
 
 ASSET_PACKAGE = "psycheval.assets"
@@ -34,7 +35,8 @@ def load_workspace_stylesheet() -> str:
 
 
 def replace_template_tokens(template: str, values: dict[str, str]) -> str:
-    rendered = template
-    for key, value in values.items():
-        rendered = rendered.replace(f"__{key}__", value)
-    return rendered
+    return re.sub(
+        r"__([A-Z][A-Z0-9_]*?)__",
+        lambda match: values.get(match[1], match[0]),
+        template,
+    )

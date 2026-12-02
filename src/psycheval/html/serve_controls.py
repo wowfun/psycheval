@@ -76,7 +76,7 @@ def render_serve_header(
     return f"""
   <header class="workspace-header">
     <div class="workspace-header-left">
-      <a class="workspace-brand" href="/" data-workspace-route="home">__TITLE__</a>
+      <a class="workspace-brand" href="/" data-workspace-route="home">{escape(messages["serve_title"])}</a>
       <nav class="workspace-nav" aria-label="{escape(messages["workspace_navigation"])}">
         {links}
       </nav>

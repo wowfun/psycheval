@@ -4,7 +4,7 @@ import json
 from html import escape
 from typing import Any
 
-from psycheval.html.assets import load_asset_text
+from psycheval.html.assets import load_asset_text, replace_template_tokens
 from psycheval.html.serve_controls import (
     render_harbor_dataset_page,
     render_serve_configuration_page,
@@ -66,52 +66,40 @@ def render_serve_html(
     if load_error:
         render_options["load_error"] = load_error
 
-    payload = load_asset_text("workspace.html")
-    payload = payload.replace("__LANG__", escape(normalized_locale))
-    payload = payload.replace(
-        "__BODY_CLASS__", escape(f"serve-mode serve-page-{normalized_page}")
+    return replace_template_tokens(
+        load_asset_text("workspace.html"),
+        {
+            "LANG": escape(normalized_locale),
+            "BODY_CLASS": escape(f"serve-mode serve-page-{normalized_page}"),
+            "PAGE_CONTENT": render_serve_pages(
+                normalized_page,
+                messages,
+                role=role,
+                adapter_defaults=adapter_defaults or {},
+            ),
+            "SERVE_OVERLAYS": render_serve_overlays(
+                messages,
+                role=role,
+                authentication_enabled=auth_enabled,
+                admin_login_enabled=admin_enabled,
+                annotator_login_enabled=annotator_enabled,
+            ),
+            "TITLE": escape(messages["serve_title"]),
+            "CSP_NONCE": escape(csp_nonce, quote=True),
+            "I18N": safe_json_for_script(json.dumps(messages, ensure_ascii=False)),
+            "RENDER_OPTIONS": safe_json_for_script(
+                json.dumps(render_options, ensure_ascii=False)
+            ),
+            "SERVE_HEADER": render_serve_header(
+                messages,
+                normalized_locale,
+                page=normalized_page,
+                role=role,
+                user_id=resolved_user_id,
+                authentication_enabled=auth_enabled,
+            ),
+        },
     )
-    payload = payload.replace(
-        "__SERVE_HEADER__",
-        render_serve_header(
-            messages,
-            normalized_locale,
-            page=normalized_page,
-            role=role,
-            user_id=resolved_user_id,
-            authentication_enabled=auth_enabled,
-        ),
-    )
-    payload = payload.replace(
-        "__PAGE_CONTENT__",
-        render_serve_pages(
-            normalized_page,
-            messages,
-            role=role,
-            adapter_defaults=adapter_defaults or {},
-        ),
-    )
-    payload = payload.replace(
-        "__SERVE_OVERLAYS__",
-        render_serve_overlays(
-            messages,
-            role=role,
-            authentication_enabled=auth_enabled,
-            admin_login_enabled=admin_enabled,
-            annotator_login_enabled=annotator_enabled,
-        ),
-    )
-    payload = payload.replace("__TITLE__", escape(messages["serve_title"]))
-    payload = payload.replace("__CSP_NONCE__", escape(csp_nonce, quote=True))
-    payload = payload.replace(
-        "__I18N__",
-        safe_json_for_script(json.dumps(messages, ensure_ascii=False)),
-    )
-    payload = payload.replace(
-        "__RENDER_OPTIONS__",
-        safe_json_for_script(json.dumps(render_options, ensure_ascii=False)),
-    )
-    return payload
 
 
 def render_serve_pages(
