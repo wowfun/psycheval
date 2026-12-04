@@ -1095,6 +1095,7 @@ EN_MESSAGES: dict[str, str] = {
     "serve_login_copy_annotator": "Enter your User ID and annotator password to add and manage annotation comments.",
     "serve_user_id_required": "Enter your User ID",
     "comments": "Comments",
+    "task_comments": "Task comments",
     "scoring_comments": "Scoring comments",
     "comment_add": "Add comment",
     "comment_placeholder": "Write a comment…",

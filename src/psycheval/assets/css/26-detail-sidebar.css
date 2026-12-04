@@ -377,3 +377,6 @@
 }
 
 .trial-info pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+
+[data-task-review-comments] { flex:1 0 100%; min-width:0; max-height:35dvh; overflow:auto; }
+[data-task-review-comments]:empty { display:none; }

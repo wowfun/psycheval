@@ -20,7 +20,7 @@ import {
 import { createTaskSummaryState, renderTaskSummary, exportTasks, exportTaskSummaryImage, taskSummaryExportColumns, uniqueTasks } from "./task-summary.js";
 import { beginFeedback, pageFeedback, savedContentPreview } from "./action-feedback.js";
 import { openActionForm } from "./action-form.js";
-import { applyScoringCommentsToTask, createScoringCommentActions, openCommentsModal } from "./comments-ui.js";
+import { createCommentDisclosure, applyScoringCommentsToTask, createScoringCommentActions, openCommentsModal } from "./comments-ui.js";
 import { watchOperation } from "./operation-feedback.js";
 import { RENDER_OPTIONS, adminMode, browserStorage, canAnnotate, esc, formatMessage, listValue, t } from "./shared.js";
 import { applyDataTableControls, applyDataTableFilters, sortDataTableRows, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "./data-tables.js";
@@ -48,6 +48,58 @@ const deferredInventory = createDeferredRenderRegion({
 let customColumnsCache = { inventory: null, schemas: null, version: -1, value: [] };
 let taskBrowser = null;
 let taskSidebar = null, registryManager = null;
+let taskTemplate = null, mainTask = null;
+const taskThreads = new WeakMap();
+
+function taskReviewActions(ref) {
+  const base = `/api/harbor/datasets/${encodeURIComponent(ref.dataset_id)}/tasks/${encodeURIComponent(ref.task)}/comments`;
+  async function update(path, method, body, revision) {
+    const payload = await serveApi(path, { method, ...(body !== undefined ? { body: { body } } : {}), ifMatch: revision });
+    const comments = listValue(payload.comments);
+    const task = datasetForId(ref.dataset_id)?.tasks?.find(item => item.directory === ref.task);
+    if (task) task.task_comments = comments;
+    for (const [detail, root] of [[workbenchState.taskDetail, taskSidebar?.root], [mainTask?.detail, mainTask?.root]]) {
+      if (detail?.dataset_id !== ref.dataset_id || detail.task.directory !== ref.task) continue;
+      detail.task.task_comments = comments;
+      renderTaskThread(root, detail);
+    }
+    renderHarborWorkbench({ preserveEditors: true });
+    return comments;
+  }
+  return {
+    onCreate: body => update(base, "POST", body),
+    onUpdate: (comment, body) => update(`${base}/${encodeURIComponent(comment.id)}`, "PATCH", body, comment.revision),
+    onDelete: comment => update(`${base}/${encodeURIComponent(comment.id)}`, "DELETE", undefined, comment.revision),
+  };
+}
+
+function renderTaskThread(root, detail) {
+  const host = root?.querySelector("[data-task-review-comments]");
+  if (!host) return;
+  const task = detail?.task;
+  const comments = listValue(task?.task_comments);
+  if (!task || (!canAnnotate() && !comments.length)) {
+    host.replaceChildren();
+    taskThreads.delete(host);
+    return;
+  }
+  const ref = { dataset_id: detail.dataset_id, task: task.directory };
+  const identity = JSON.stringify([ref.dataset_id, ref.task]);
+  const revisions = JSON.stringify(comments.map(comment => comment.revision));
+  let mounted = taskThreads.get(host);
+  if (mounted?.identity !== identity) {
+    const thread = createCommentDisclosure(t("task_comments", "Task comments"), {
+      comments, canCreate: canAnnotate(), ...taskReviewActions(ref),
+    });
+    host.replaceChildren(thread.element);
+    mounted = { identity, revisions, thread };
+    taskThreads.set(host, mounted);
+  } else if (mounted.revisions !== revisions) {
+    mounted.revisions = revisions;
+    mounted.thread.setComments(comments);
+  }
+}
+
 
 const workbenchState = {
   inventory: null,
@@ -996,6 +1048,8 @@ function renderHarborOverview(surface, { allRows, columns, rows }, { ifChanged =
       comments: row.task?.scoring_comment_count ?? null,
       itemComments: row.scoringItem ? (row.task?.scoring_comments?.[row.scoringItem.key] || []).map(c => c.revision) : null,
       meta: row.task?.custom_metadata || null,
+      itemMeta: row.scoringItem?.custom_metadata,
+      taskComments: row.task?.task_comments?.map(comment => comment.revision),
     })),
     totalAll: allRows.length,
   });
@@ -1017,6 +1071,15 @@ function renderHarborOverview(surface, { allRows, columns, rows }, { ifChanged =
       event.stopPropagation();
       const targetRow = rowByKey.get(button.dataset.scoringCommentsOpen);
       if (targetRow) openScoringItemCommentsModal(targetRow, button);
+    });
+  });
+  container.querySelectorAll("[data-task-comments-open]").forEach(button => {
+    button.addEventListener("click", event => {
+      event.stopPropagation();
+      const row = rowByKey.get(button.dataset.taskCommentsOpen);
+      if (row) openCommentsModal({ title: t("task_comments", "Task comments"), subtitle: `${row.datasetId} · ${row.taskName}`,
+        comments: listValue(row.task.task_comments), canCreate: canAnnotate(), opener: button,
+        ...taskReviewActions({ dataset_id: row.datasetId, task: row.taskName }) });
     });
   });
   const count = surface.querySelector("[data-harbor-overview-count]");
@@ -1217,6 +1280,7 @@ function setDisabled(surface, selector, disabled) {
 }
 
 function renderSelectedTaskHeading(surface) {
+  renderTaskThread(surface, workbenchState.taskDetail);
   const title = surface.querySelector("[data-harbor-selected-title]");
   const meta = surface.querySelector("[data-harbor-selected-meta]");
   const dataset = selectedDataset();
@@ -1425,7 +1489,7 @@ function scheduleTaskInventory() {
     try {
       const status = await serveApi("/api/collections/datasets/status", { signal: observer.signal });
       if (observer !== inventoryObserver) return;
-      if (status.generation !== workbenchState.inventory?.generation) {
+      if (status.generation !== workbenchState.inventory?.generation || status.comments_revision !== workbenchState.inventory?.comments_revision) {
         const payload = await refreshHarborInventory({
           quiet: true,
           skipGuard: true,

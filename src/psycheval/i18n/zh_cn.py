@@ -1095,6 +1095,7 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "serve_login_copy_annotator": "输入用户 ID 与标注人员密码以添加和管理标注评论。",
     "serve_user_id_required": "请输入用户 ID",
     "comments": "评论",
+    "task_comments": "任务评论",
     "scoring_comments": "评分项评论",
     "comment_add": "添加评论",
     "comment_placeholder": "输入评论内容…",

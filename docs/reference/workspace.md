@@ -253,6 +253,11 @@ Draft preview also accepts a new, contained scoring-file path without creating i
 Browsing, counting, and previewing never import Dataset plugins or run Task
 preparation, grading scripts, or model calls.
 
+The Datasets Task detail has a Task comments thread above the files. The ordinary
+Tasks table offers a Task comments preview, status filter, and full JSON and
+Excel exports. Both readers and the table reflect changes to the same Task.
+Task comments use the [workspace comment rules](state-and-data.md).
+
 Both the flattened Tasks table and structured `grader.json`/`judge.yaml` previews
 (shared by the Datasets Task sidebar and the Home Trial sidebar's Task tab)
 expose per-item plain-text scoring-item comments with author IDs and timestamps.

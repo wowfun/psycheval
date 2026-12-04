@@ -503,6 +503,31 @@ function createCommentThread(options = {}) {
   };
 }
 
+/** A collapsible, counted review thread shared by Task and Trial details.
+ * @param {string} label
+ * @param {Parameters<typeof createCommentThread>[0]} options
+ */
+function createCommentDisclosure(label, options) {
+  const box = document.createElement("details");
+  box.className = "trial-comments-bar";
+  const summary = document.createElement("summary");
+  const title = document.createElement("span");
+  title.textContent = label;
+  const count = document.createElement("span");
+  count.className = "comment-count-pill";
+  summary.append(title, count);
+  const comments = listValue(options.comments);
+  count.textContent = String(comments.length);
+  box.open = comments.length > 0 || annotatorMode();
+  const thread = createCommentThread(options);
+  box.append(summary, thread.element);
+  return { element: box, setComments(next) {
+    const comments = listValue(next);
+    count.textContent = String(comments.length);
+    thread.setComments(comments);
+  } };
+}
+
 /**
  * @param {{
  *   title: string,
@@ -589,6 +614,7 @@ export {
   commentFullTooltip,
   commentPreviewText,
   commentStatusLabel,
+  createCommentDisclosure,
   createCommentThread,
   createScoringCommentActions,
   openCommentsModal,

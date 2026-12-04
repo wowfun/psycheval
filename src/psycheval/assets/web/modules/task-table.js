@@ -98,6 +98,18 @@ function taskColumns({ selection, rename, scoring = false, flattened = false, ed
     { key: "task", label: t("task", "Task"), valueType: "identity", sortable: true, filterable: true, value: row => row.taskName || "—", edit: rename, ...(scoring ? { presence: alwaysPresent } : {}) },
   ];
   if (scoring) {
+    const taskComments = {
+      key: "task_comments", label: t("task_comments", "Task comments"), valueType: "text", filterable: true,
+      presence: row => canAnnotate() || listValue(row.task?.task_comments).length > 0,
+      value: row => commentPreviewText(row.task?.task_comments),
+      filterLabel: commentStatusLabel,
+      filterValues: row => [listValue(row.task?.task_comments).length ? "commented" : "uncommented"],
+      cellTitle: row => commentFullTooltip(row.task?.task_comments),
+      html: row => renderCommentCellPreview(row.task?.task_comments, {
+        canAdd: canAnnotate(), ariaLabel: t("task_comments", "Task comments"),
+        buttonAttrs: `data-task-comments-open="${esc(row.key)}"`,
+      }),
+    };
     const builtins = [
       ...identity,
       { key: "tags", label: t("tags", "Tags"), valueType: "list", filterable: true, presence: alwaysPresent, value: row => row.task?.tags || [], filterValues: row => row.task?.tags || [], format: value => value.join(", ") },
@@ -109,11 +121,12 @@ function taskColumns({ selection, rename, scoring = false, flattened = false, ed
         value: row => row.task?.has_prepare == null ? "" : row.task.has_prepare ? t("yes", "Yes") : t("no", "No"),
         filterValues: row => [row.task?.has_prepare == null ? "-" : String(row.task.has_prepare)],
         filterLabel: value => value === "-" ? "-" : value === "true" ? t("yes", "Yes") : t("no", "No") },
-      ...(flattened ? scoringItemColumns(alwaysPresent) : [
+      ...(flattened ? [...scoringItemColumns(alwaysPresent), taskComments] : [
         { key: "rule_count", label: t("task_rules", "Rules"), description: t("task_rules_description", "Deterministic scoring rules"), valueType: "number", sortable: true, presence: alwaysPresent, value: row => row.task?.rule_count, format: value => value ?? "", edit: editRuleCount,
           cellTitle: row => row.task?.rule_count_source === "manual" ? t("task_rules_manual", "Manually entered") : row.dataset?.format === "workbuddy.v1" ? (canEditRuleCount?.(row) ? t("task_rules_edit", "Double-click to enter a rule count") : t("task_rules_unknown", "Rule count unknown")) : t("task_rules_description", "Deterministic scoring rules") },
         { key: "rubric_count", label: t("task_rubrics", "Rubrics"), valueType: "number", sortable: true, presence: alwaysPresent, value: row => row.task?.rubric_count, format: value => value ?? "" },
         { key: "scoring_item_count", label: t("task_scoring_items", "Scoring items"), valueType: "number", sortable: true, presence: alwaysPresent, value: row => row.task?.scoring_item_count, format: value => value ?? "" },
+        taskComments,
         {
           key: "scoring_comment_count",
           label: t("scoring_comments", "Scoring comments"),

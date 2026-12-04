@@ -841,6 +841,7 @@ function createTaskBrowser(options = {}) {
         rule_count_source: taskSummary.rule_count_source,
         rubric_count: taskSummary.rubric_count,
         scoring_item_count: taskSummary.scoring_item_count,
+        task_comments: listValue(taskSummary.task_comments),
         scoring_comments: taskSummary.scoring_comments || {},
         scoring_comment_count: taskSummary.scoring_comment_count ?? 0,
       });
