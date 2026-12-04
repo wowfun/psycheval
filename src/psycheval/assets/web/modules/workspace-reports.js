@@ -1,3 +1,4 @@
+import { createCloseButton } from "./shared.js";
 import { beginFeedback } from "./action-feedback.js";
 import { $, adminMode, esc, homeDetail, listValue, renderComparisonPanels, state, t } from "./runtime.js";
 import { serveApi } from "./serve-effects.js";
@@ -234,7 +235,7 @@ function renderWorkspaceReportReader(options = {}) {
       <div class="report-reader-actions">
         ${openTab}
 
-        <button class="action-button compact" type="button" data-sidebar-close aria-label="${esc(t("close", "Close"))}">${esc(t("close", "Close"))}</button>
+        ${createCloseButton("data-sidebar-close").outerHTML}
       </div>
     </header>
     <div class="report-reader-frame-viewport" data-report-reader-viewport${fitAttribute}>

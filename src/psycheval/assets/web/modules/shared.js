@@ -34,6 +34,16 @@ function formatMessage(key, fallback, values = {}) {
   }
   return text;
 }
+function createCloseButton(attribute = "", label = t("close", "Close")) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "action-button icon-only";
+  button.textContent = "×";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  if (attribute) button.setAttribute(attribute, "");
+  return button;
+}
 function browserStorage() {
   try { return window.localStorage; } catch { return null; }
 }
@@ -89,6 +99,7 @@ export {
   authenticationEnabled,
   browserStorage,
   canAnnotate,
+  createCloseButton,
   currentUserId,
   esc,
   fmtCost,

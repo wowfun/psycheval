@@ -1,3 +1,4 @@
+import { createCloseButton } from "./shared.js";
 import { analysisFor, esc, fmtMs, hasMetricValue, state, t } from "./runtime.js";
 import { ensureEcharts } from "../app/echarts.js";
 import { timelineTrace } from "./timeline-model.js";
@@ -94,7 +95,7 @@ function mountTimingPanel(target, trajectory, meta, options = {}) {
     modal.className = "timeline-modal";
     modal.hidden = true;
     modal.setAttribute("role", "dialog"); modal.setAttribute("aria-modal", "true"); modal.setAttribute("aria-labelledby", "timeline-expanded-title");
-    modal.innerHTML = `<div class="timeline-modal-panel"><header><div><h2 id="timeline-expanded-title">${esc(t("timeline_waterfall", "Timeline Waterfall"))}</h2><p class="copy">${esc([...new Set([identity.trialKey, identity.trajectoryId])].filter(Boolean).join(" / "))} / ${esc(identity.scope)}</p></div><div class="timeline-modal-actions"><button class="action-button" type="button" data-timeline-export>${esc(t("timeline_export_png", "Export PNG"))}</button><button class="action-button" type="button" data-timeline-close>${esc(t("close", "Close"))}</button></div></header><p class="copy timeline-coverage">${esc(timingCoverage(trace))}</p><p class="copy danger" role="alert" data-timeline-error hidden></p>${renderTimelineWaterfall(trace, true)}</div>`;
+    modal.innerHTML = `<div class="timeline-modal-panel"><header><div><h2 id="timeline-expanded-title">${esc(t("timeline_waterfall", "Timeline Waterfall"))}</h2><p class="copy">${esc([...new Set([identity.trialKey, identity.trajectoryId])].filter(Boolean).join(" / "))} / ${esc(identity.scope)}</p></div><div class="timeline-modal-actions"><button class="action-button" type="button" data-timeline-export>${esc(t("timeline_export_png", "Export PNG"))}</button>${createCloseButton("data-timeline-close").outerHTML}</div></header><p class="copy timeline-coverage">${esc(timingCoverage(trace))}</p><p class="copy danger" role="alert" data-timeline-error hidden></p>${renderTimelineWaterfall(trace, true)}</div>`;
     document.body.appendChild(modal);
     const surface = modal;
     openModalSurface(surface, { opener, bodyClass: "timeline-modal-open", focusTarget: surface.querySelector("[data-timeline-close]"), onRequestClose: () => closeExpanded(), onClose: () => { expanded?.dispose(); expanded = null; surface.remove(); modal = null; } });

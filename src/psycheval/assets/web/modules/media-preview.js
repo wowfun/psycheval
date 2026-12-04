@@ -1,4 +1,4 @@
-import { t } from "./shared.js";
+import { createCloseButton, t } from "./shared.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 
 let activeModal = null;
@@ -239,11 +239,7 @@ function openExpandedMediaModal({
     activeModalDispose = revokeBlob;
   }
 
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "action-button";
-  closeBtn.dataset.mediaClose = "";
-  closeBtn.textContent = t("close", "Close");
+  const closeBtn = createCloseButton("data-media-close");
   closeBtn.addEventListener("click", () => closeExpandedMediaModal());
   actions.append(closeBtn);
 

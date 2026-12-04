@@ -20,6 +20,7 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await page.getByRole("button", { name: "Copilot" }).click();
 
   const drawer = page.locator("[data-acp-drawer]");
+  await expect(drawer.getByRole("button", { name: "关闭", exact: true })).toHaveText("×");
   await expect(drawer.getByRole("button", { name: "连接" })).toBeVisible();
   await expect(drawer.getByText("连接 Agent 并新建会话后开始协作。", { exact: true })).toBeVisible();
   await drawer.getByRole("button", { name: "连接" }).click();

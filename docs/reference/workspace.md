@@ -20,6 +20,9 @@ encoded provider/model ID. Retained IDs, run configuration and filter values
 remain unchanged.
 
 
+Workspace close buttons show a × icon. The tooltip and accessible name use the
+active language and identify the main detail when closing that pane.
+
 Metric cells retain concise accessible value names. Measurement explanations are
 available as hover descriptions; metric selection exposes a compact, visible
 coverage summary associated with its focusable checkbox. Per-group provenance

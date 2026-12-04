@@ -1,4 +1,4 @@
-import { adminMode, esc, t } from "./shared.js";
+import { createCloseButton, adminMode, esc, t } from "./shared.js";
 import { serveApi, serveEtag } from "./http.js";
 import { openActionForm } from "./action-form.js";
 import { beginFeedback, savedContentPreview } from "./action-feedback.js";
@@ -165,7 +165,7 @@ function createRegistryManager({ root, page, onRefresh, idleTimeoutMs = 15000 })
       panel.hidden = true;
       panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "true");
       panel.setAttribute("aria-label", t("serve_harbor_mounts", "Harbor mounts"));
-      panel.innerHTML = `<section class="registry-manager-panel"><header class="table-region-head"><h2>${esc(t("serve_harbor_mounts", "Harbor mounts"))}</h2><div class="table-region-actions"><button class="action-button" data-harbor-add-mount>${esc(t("serve_add_harbor_mount", "Add Harbor mount"))}</button><button class="action-button danger" data-harbor-remove-mounts>${esc(t("harbor_remove_selected_mounts", "Remove selected"))}</button><button class="action-button" data-close>${esc(t("close", "Close"))}</button></div></header><div data-harbor-mount-config></div></section>`;
+      panel.innerHTML = `<section class="registry-manager-panel"><header class="table-region-head"><h2>${esc(t("serve_harbor_mounts", "Harbor mounts"))}</h2><div class="table-region-actions"><button class="action-button" data-harbor-add-mount>${esc(t("serve_add_harbor_mount", "Add Harbor mount"))}</button><button class="action-button danger" data-harbor-remove-mounts>${esc(t("harbor_remove_selected_mounts", "Remove selected"))}</button>${createCloseButton("data-close").outerHTML}</div></header><div data-harbor-mount-config></div></section>`;
       document.body.append(panel);
       panel.querySelector("[data-close]").addEventListener("click", () => closeModalSurface(panel));
       panel.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); closeModalSurface(panel); } });

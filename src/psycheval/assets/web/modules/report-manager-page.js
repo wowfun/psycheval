@@ -6,7 +6,7 @@ import { serveApi } from "./http.js";
 import { acceptReport, bindingId, completeSave, draftChanged, editBinding, reportBindingsChanged, reportLibraryStore as store } from "./report-library-store.js";
 import { createReportTargetPicker } from "./report-target-picker.js";
 import { createSidebarController } from "./sidebar.js";
-import { adminMode, esc, t } from "./shared.js";
+import { createCloseButton, adminMode, esc, t } from "./shared.js";
 import { RENDER_OPTIONS } from "../app/render-options.js";
 import { workspaceLocationChanged } from "../app/workspace-runtime.js";
 
@@ -248,7 +248,7 @@ function renderDetail() {
     picker?.destroy();
     picker = null;
     detailIdentity = identity;
-    root.innerHTML = `<div class="report-library-detail-panel"><header class="report-reader-head"><h2>${esc(report.title)}</h2><div class="report-reader-actions"><a class="action-button compact" href="${reportPath(report.report_ref)}/reader" target="_blank" rel="noopener">${esc(t("report_open_new_tab", "Open in new tab"))}</a><button class="action-button compact" type="button" data-sidebar-close>${esc(t("close", "Close"))}</button></div><div class="report-management-actions" data-report-management></div></header>
+    root.innerHTML = `<div class="report-library-detail-panel"><header class="report-reader-head"><h2>${esc(report.title)}</h2><div class="report-reader-actions"><a class="action-button compact" href="${reportPath(report.report_ref)}/reader" target="_blank" rel="noopener">${esc(t("report_open_new_tab", "Open in new tab"))}</a>${createCloseButton("data-sidebar-close").outerHTML}</div><div class="report-management-actions" data-report-management></div></header>
       <div class="report-detail-tabs" role="tablist">${["preview", "associations"].map(tab => `<button type="button" class="action-button" role="tab" aria-selected="${store.tab === tab}" data-report-tab="${tab}">${esc(t(`report_${tab}`, tab === "preview" ? "Preview" : "Associations"))}</button>`).join("")}</div>
       ${store.tab === "preview" ? `<div class="report-reader-frame-viewport" role="tabpanel"><iframe class="report-reader-frame" src="${reportPath(report.report_ref)}/preview" title="${esc(report.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe></div>` : `<div class="report-associations-pane" role="tabpanel"><div data-association-summary></div>${canEditAssociations(report) ? `<label class="report-binding-search"><span>${esc(t("report_add_association", "Add associations"))}</span><select data-binding-kind>${(report.origin === "imported" ? ["session", "dataset", "job"] : ["dataset", "job"]).map(kind => `<option value="${kind}">${kindLabel(kind)}</option>`).join("")}</select></label><div data-binding-picker></div>` : ""}</div>`}</div>`;
     if (store.tab === "associations" && canEditAssociations(report)) {

@@ -7,7 +7,12 @@ const { createJudgeWorkbench } = await import("../../src/psycheval/assets/web/mo
 const { interpretVerificationFile, renderVerificationDocument } = await import("../../src/psycheval/assets/web/modules/verification-formats.js");
 test.after(() => dom.cleanup());
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-const click = text => [...document.querySelectorAll('.judge-overlay:not([hidden]) .judge-dialog button')].find(node => node.textContent === text).click();
+function click(name) {
+  const buttons = document.querySelectorAll(".judge-overlay:not([hidden]) .judge-dialog button");
+  const button = [...buttons].find(node => (node.getAttribute("aria-label") ?? node.textContent) === name);
+  assert.ok(button, `Missing Judge button: ${name}`);
+  button.click();
+}
 const config = { version: 1, artifacts: [], llm_judge: { rubrics: [{ id: "quality", question: "Original", artifact_refs: [], pass_criteria: ["line one\nline two"], fail_criteria: [], scope_limits: [] }] } };
 
 test("backdrop dismissal leaves a pending Judge prompt closed when its read finishes", async () => {

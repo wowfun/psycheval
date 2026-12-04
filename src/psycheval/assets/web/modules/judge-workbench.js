@@ -1,4 +1,4 @@
-import { adminMode, t } from "./shared.js";
+import { createCloseButton, adminMode, t } from "./shared.js";
 import { bindCopyButton } from "./clipboard.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { formatBytes } from "./file-browser.js";
@@ -53,12 +53,14 @@ function createJudgeWorkbench({ request }) {
     const pane = document.createElement("section"); pane.className = "action-form judge-dialog";
     const head = document.createElement("header"); head.className = "judge-heading";
     const heading = document.createElement("h3"); heading.textContent = title;
-    head.append(heading, button(t("close", "Close"), close));
+    const closeButton = createCloseButton();
+    closeButton.addEventListener("click", close);
+    head.append(heading, closeButton);
     const status = document.createElement("p"); status.className = "judge-status"; status.setAttribute("aria-live", "polite");
     const body = document.createElement("div"); body.className = "judge-body";
     pane.append(head, status, body); root.append(pane); document.body.append(root); modal = root;
     root.addEventListener("keydown", event => { if (event.key === "Escape") { event.stopPropagation(); close(); } });
-    openModalSurface(root, { focusTarget: head.querySelector("button"), onRequestClose: close });
+    openModalSurface(root, { focusTarget: closeButton, onRequestClose: close });
     const version = generation;
     return { root, body, status, current: () => version === generation && !root.hidden };
   }

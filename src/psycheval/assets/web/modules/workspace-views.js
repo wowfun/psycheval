@@ -1,3 +1,4 @@
+import { createCloseButton } from "./shared.js";
 import { beginFeedback } from "./action-feedback.js";
 import { offerRefresh } from "./operation-feedback.js";
 import { $, RENDER_OPTIONS, adminMode, closeOpenSubmenus, esc, fmtNum, listValue, normalizeServeSourceMode, state, statusLabel, t } from "./runtime.js";
@@ -543,7 +544,7 @@ function renderWorkspaceViewRail() {
     return;
   }
   target.innerHTML = `<div class="workspace-views-panel">
-    <div class="workspace-views-head"><div><h2>${esc(t("saved_views", "Saved views"))}</h2><p>${esc(t("summary_scale_note", "Each metric has its own scale. Compare bars only within a metric."))}</p></div><button type="button" class="action-button compact" data-sidebar-close>${esc(t("close", "Close"))}</button></div>
+    <div class="workspace-views-head"><div><h2>${esc(t("saved_views", "Saved views"))}</h2><p>${esc(t("summary_scale_note", "Each metric has its own scale. Compare bars only within a metric."))}</p></div>${createCloseButton("data-sidebar-close").outerHTML}</div>
     ${renderWorkspaceViewIndex(views, allViews)}
     <div class="workspace-view-list" data-workspace-view-list>${views.map(renderWorkspaceViewCard).join("")}</div>
   </div>`;

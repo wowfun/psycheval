@@ -224,6 +224,14 @@ def render_serve_overlays(
     return "".join(parts)
 
 
+def _close_button(attribute: str, messages: dict[str, str]) -> str:
+    label = escape(messages["close"])
+    return (
+        f'<button class="action-button icon-only" type="button" {attribute} '
+        f'aria-label="{label}" title="{label}">×</button>'
+    )
+
+
 def render_acp_drawer(messages: dict[str, str]) -> str:
     return f"""
   <div class="acp-backdrop" data-acp-backdrop hidden></div>
@@ -237,8 +245,7 @@ def render_acp_drawer(messages: dict[str, str]) -> str:
       <a class="action-button acp-configure" href="/config#acp-agents-title"
         data-workspace-route="config"
         data-acp-configure hidden>{escape(messages["acp_configure_agents"])}</a>
-      <button class="action-button compact" type="button" data-acp-close
-        aria-label="{escape(messages["close"])}">{escape(messages["close"])}</button>
+      {_close_button("data-acp-close", messages)}
     </section>
     <div class="acp-chat-frame">
       <div class="acp-chat-placeholder" data-acp-placeholder>{escape(messages["acp_empty"])}</div>
@@ -254,7 +261,6 @@ def render_auth_dialog(
     annotator_login_enabled: bool = False,
 ) -> str:
     login = escape(messages["serve_login"])
-    close = escape(messages["close"])
     admin_role = escape(messages["serve_admin_role"])
     annotator_role = escape(messages["serve_annotator_role"])
     admin_password = escape(messages["serve_admin_password"])
@@ -306,7 +312,7 @@ def render_auth_dialog(
           <h2 id="admin-login-title">{login}</h2>
           <p class="copy">{login_copy}</p>
         </div>
-        <button class="action-button compact" type="button" data-admin-login-close aria-label="{close}">{close}</button>
+        {_close_button("data-admin-login-close", messages)}
       </header>
       <form data-admin-login-form data-default-login-role="{default_role}">{role_control}{user_id_field}
         <label><span data-login-password-label>{password_label}</span>

@@ -5,6 +5,7 @@ import {
   adminMode,
   annotatorMode,
   canAnnotate,
+  createCloseButton,
   currentUserId,
   esc,
   formatMessage,
@@ -538,12 +539,7 @@ function openCommentsModal(options) {
     sub.textContent = options.subtitle;
     headText.append(sub);
   }
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "action-button compact";
-  closeBtn.dataset.commentsModalClose = "";
-  closeBtn.textContent = t("close", "Close");
-  closeBtn.setAttribute("aria-label", t("close", "Close"));
+  const closeBtn = createCloseButton("data-comments-modal-close");
   header.append(headText, closeBtn);
 
   const body = document.createElement("div");
