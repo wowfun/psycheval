@@ -271,7 +271,8 @@ test("oversized images fail without truncation, and failed exports restore the m
   } finally { mock.restore(); target.remove(); }
 });
 
-test("download failure still revokes its object URL and removes the temporary link", () => {
+test("download failure still revokes its object URL and removes the temporary link", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const previous = { create: URL.createObjectURL, revoke: URL.revokeObjectURL, click: window.HTMLAnchorElement.prototype.click };
   const revoked = [];
   URL.createObjectURL = () => "blob:fixture";
@@ -279,8 +280,9 @@ test("download failure still revokes its object URL and removes the temporary li
   window.HTMLAnchorElement.prototype.click = () => { throw new Error("Download failed"); };
   try {
     assert.throws(() => downloadBlob("test.png", "image/png", new Blob()), /Download failed/);
-    assert.deepEqual(revoked, ["blob:fixture"]);
     assert.equal(document.querySelector("a[download]"), null);
+    t.mock.timers.tick(0);
+    assert.deepEqual(revoked, ["blob:fixture"]);
   } finally {
     URL.createObjectURL = previous.create; URL.revokeObjectURL = previous.revoke;
     window.HTMLAnchorElement.prototype.click = previous.click;
