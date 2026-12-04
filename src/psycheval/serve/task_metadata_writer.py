@@ -11,6 +11,7 @@ from tomlkit.exceptions import ConvertError, TOMLKitError
 from tomlkit.items import Comment
 
 from psycheval.harbor.task_metadata import (
+    ITEM_METADATA_TABLE,
     extract_custom_metadata,
     validate_custom_metadata_key,
     validate_custom_metadata_value,
@@ -40,6 +41,7 @@ def update_task_toml_metadata(
     value: Any,
     *,
     overwrite: bool = True,
+    item_keys: list[str] | None = None,
     max_bytes: int = 2 * 1024 * 1024,
 ) -> tuple[bytes, bool]:
     """Update or remove one custom [metadata] key while preserving TOML formatting.
@@ -62,31 +64,62 @@ def update_task_toml_metadata(
     if metadata is not None and not isinstance(metadata, Mapping):
         raise ValueError("task.toml [metadata] must be a TOML table")
 
-    if validated_value is None:
-        if metadata is None or validated_key not in metadata:
+    if metadata is None:
+        if validated_value is None:
             return content, False
-        del metadata[validated_key]
-        if len(metadata) == 0 and not _table_has_comments(metadata):
-            del document["metadata"]
+        metadata = tomlkit.table()
+        document["metadata"] = metadata
+
+    def apply(table) -> bool:
+        if validated_value is None:
+            if validated_key not in table:
+                return False
+            del table[validated_key]
+        else:
+            if validated_key in table:
+                existing = table[validated_key]
+                if not overwrite or _same_typed_value(
+                    existing.unwrap() if hasattr(existing, "unwrap") else existing,
+                    validated_value,
+                ):
+                    return False
+            try:
+                table[validated_key] = tomlkit.item(validated_value)
+            except ConvertError as exc:
+                raise ValueError(f"Value cannot be encoded in TOML: {exc}") from exc
+        return True
+
+    changed = False
+    if item_keys is None:
+        changed = apply(metadata)
     else:
-        if metadata is not None and validated_key in metadata:
-            if not overwrite:
+        groups = metadata.get(ITEM_METADATA_TABLE)
+        if groups is None:
+            if validated_value is None:
                 return content, False
-            raw_existing = metadata[validated_key]
-            unwrapped = (
-                raw_existing.unwrap()
-                if hasattr(raw_existing, "unwrap")
-                else raw_existing
-            )
-            if _same_typed_value(unwrapped, validated_value):
-                return content, False
-        if metadata is None:
-            metadata = tomlkit.table()
-            document["metadata"] = metadata
-        try:
-            metadata[validated_key] = tomlkit.item(validated_value)
-        except ConvertError as exc:
-            raise ValueError(f"Value cannot be encoded in TOML: {exc}") from exc
+            groups = tomlkit.table()
+            metadata[ITEM_METADATA_TABLE] = groups
+        if not isinstance(groups, Mapping):
+            raise ValueError(f"{ITEM_METADATA_TABLE} must be a table")
+        for item_key in item_keys:
+            table = groups.get(item_key)
+            if table is None:
+                if validated_value is None:
+                    continue
+                table = tomlkit.table()
+                groups[item_key] = table
+            if not isinstance(table, Mapping):
+                raise ValueError("Scoring item metadata must be a table")
+            if apply(table):
+                changed = True
+                if not table and not _table_has_comments(table):
+                    del groups[item_key]
+        if not groups and not _table_has_comments(groups):
+            del metadata[ITEM_METADATA_TABLE]
+    if not changed:
+        return content, False
+    if not metadata and not _table_has_comments(metadata):
+        del document["metadata"]
 
     rendered = tomlkit.dumps(document)
     eol = (
@@ -115,8 +148,15 @@ def update_task_toml_metadata(
             if not isinstance(label, str) or not label.strip():
                 raise ValueError(f"metadata.{field} must be a nonempty string")
     if validated_value is not None:
-        projected, diagnostics = extract_custom_metadata(config.metadata)
-        if validated_key not in projected:
+        scopes = (
+            [config.metadata]
+            if item_keys is None
+            else [config.metadata[ITEM_METADATA_TABLE][item] for item in item_keys]
+        )
+        for scope in scopes:
+            projected, diagnostics = extract_custom_metadata(scope)
+            if validated_key in projected:
+                continue
             detail = (
                 diagnostics[-1] if diagnostics else "custom metadata limit exceeded"
             )

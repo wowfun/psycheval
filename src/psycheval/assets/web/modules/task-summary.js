@@ -40,7 +40,7 @@ function isGroupableCustomColumn(col, rows) {
 function taskSummaryGroupings(customColumns = [], rows = []) {
   const builtins = [["overall", "summary_overall", "Overall"], ["dataset", "harbor_dataset", "Dataset"], ["category", "category", "Category"], ["difficulty", "task_difficulty", "Difficulty"], ["tags", "tags", "Tags"]].map(([key, label, fallback]) => ({ key, label: t(label, fallback) }));
   const custom = (customColumns || [])
-    .filter(col => isGroupableCustomColumn(col, rows))
+    .filter(col => col.granularity !== "item" && isGroupableCustomColumn(col, rows))
     .map(col => ({ key: col.key, label: col.label, type: col.type, rawKey: col.rawKey }));
   return [...builtins, ...custom];
 }

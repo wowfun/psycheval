@@ -16,6 +16,7 @@ from psycheval.config import (
 from psycheval.serve.harbor_workspace import (
     HarborConflictError,
     HarborWorkspace,
+    HarborWorkspaceError,
     config_revision,
 )
 from psycheval.serve.task_tables import (
@@ -594,6 +595,114 @@ def _wait_task_inventory(runtime, *, timeout: float = 10.0) -> None:
     )
 
 
+def test_metadata_batch_normalizes_and_bounds_item_targets():
+    from pydantic import ValidationError
+
+    from psycheval.serve.task_tables import TaskMetadataBatchOperation
+
+    target = {"dataset_id": "native", "task": "scored", "etag": '"rev"'}
+    request = TaskMetadataBatchOperation(
+        key="qa", items=[{**target, "item_keys": ["b", "a", "b"]}]
+    )
+    assert request.items[0].item_keys == ["b", "a"]
+    with pytest.raises(ValidationError):
+        TaskMetadataBatchOperation(
+            key="qa", items=[{**target, "item_keys": ["x" * 1025]}]
+        )
+    keys = [str(i) for i in range(50_001)]
+    with pytest.raises(ValidationError):
+        TaskMetadataBatchOperation(
+            key="qa",
+            items=[{**target, "task": task, "item_keys": keys} for task in ("a", "b")],
+        )
+
+
+def test_scoring_item_metadata_respects_identity_revision_and_task_columns(tmp_path):
+    from tests.harbor.test_task_scoring import task, write
+
+    root = tmp_path / "native"
+    directory = root / "scored"
+    task(directory)
+    write(directory, "tests/grader.json", '{"custom_checks":["first","second"]}')
+    config = tmp_path / "peval.toml"
+    config.write_text("", encoding="utf-8")
+    write_workspace_harbor_config(
+        config, (HarborDataset(id="native", path=str(root)),), ()
+    )
+    service = library(config)
+    ref = ("native", "scored")
+    initial = service.task_detail(*ref)["task"]
+    first, second = [item["key"] for item in initial["scoring_items"]]
+
+    def update(keys, value, revision, **options):
+        return service.set_task_metadata(
+            *ref,
+            "quality",
+            value,
+            item_keys=keys,
+            expected_revision=revision,
+            **options,
+        )
+
+    one = update(None, "whole Task", initial["revision"])
+    two = update([first], "checked", one["revision"])
+    three = update([first, second], "pending", two["revision"], overwrite=False)
+    assert three["custom_metadata"]["quality"] == "whole Task"
+    assert [item["custom_metadata"]["quality"] for item in three["scoring_items"]] == [
+        "checked",
+        "pending",
+    ]
+
+    original = (directory / "task.toml").read_bytes()
+    with pytest.raises(HarborWorkspaceError, match="Scoring item"):
+        update([first, "missing"], False, three["revision"])
+    with pytest.raises(HarborConflictError):
+        update([first], False, initial["revision"])
+    assert (directory / "task.toml").read_bytes() == original
+    cleared = update([first], None, three["revision"])
+    assert "custom_metadata" not in cleared["scoring_items"][0]
+    assert cleared["scoring_items"][1]["custom_metadata"]["quality"] == "pending"
+    request = TaskExport(
+        kind="xlsx",
+        mode="items",
+        columns=["meta:quality", "item-meta:quality"],
+        rows=[TaskRowRef(dataset_id="native", task="scored", item_key=second)],
+    )
+    values = task_export_rows(service, request, "guest")
+    assert values[0]["meta:quality"] == "whole Task"
+    assert values[0]["item-meta:quality"] == "pending"
+    with zipfile.ZipFile(
+        io.BytesIO(build_task_export(values, request, "en")[0])
+    ) as archive:
+        text = archive.read("xl/sharedStrings.xml").decode()
+        assert "quality · Scoring item" in text
+        assert "pending" in text and "whole Task" in text
+
+    # Renaming a scoring item must not strand its source metadata on column deletion.
+    write(directory, "tests/grader.json", '{"custom_checks":["first","renamed"]}')
+    file = directory / "task.toml"
+    import tomlkit
+
+    document = tomlkit.parse(file.read_text(encoding="utf-8"))
+    document["metadata"]["psycheval_scoring_items"][first] = "broken"
+    file.write_text(tomlkit.dumps(document), encoding="utf-8")
+    current = service.task_detail(*ref)["task"]
+    assert any(
+        "must be a table" in msg and first in msg
+        for msg in current["metadata_diagnostics"]
+    )
+    assert current["orphaned_item_metadata"][0]["key"] == second
+    assert any(
+        "no matching scoring item" in msg and second in msg
+        for msg in current["metadata_diagnostics"]
+    )
+    updated = update([second], None, current["revision"])
+    assert all(
+        item["key"] != second for item in updated.get("orphaned_item_metadata", ())
+    )
+    assert updated["custom_metadata"]["quality"] == "whole Task"
+
+
 def test_http_custom_metadata_single_batch_exports_and_summary(tmp_path):
     from fastapi.testclient import TestClient
 
@@ -754,7 +863,7 @@ def test_http_custom_metadata_single_batch_exports_and_summary(tmp_path):
         list_write = admin.patch(
             alpha_url,
             json={"key": "质检项", "value": ["不漏", "不重"]},
-            headers={"If-Match": fresh_alpha.headers["ETag"]},
+            headers={"If-Match": f'"{fresh_alpha.json()["task"]["revision"]}"'},
         )
         assert list_write.status_code == 202
         wait_catalog_operation(runtime.catalog, list_write.json()["id"])

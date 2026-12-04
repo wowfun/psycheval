@@ -1,13 +1,13 @@
 import { canAnnotate, esc, listValue, t } from "./shared.js";
 import { applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable } from "./data-tables.js";
-import { customValuePresent, formatCustomColumnValue, isComplexCustomValue } from "./task-custom-columns.js";
+import { customCellValue, customValuePresent, formatCustomColumnValue, isComplexCustomValue } from "./task-custom-columns.js";
 import { commentFullTooltip, commentPreviewText, commentStatusLabel, renderCommentCellPreview } from "./comments-ui.js";
 
 const searchCache = new WeakMap();
 const INSTRUCTION_EXCERPT_LENGTH = 240;
 
 function customTaskColumn(col, { editCustomMetadata, canEditCustomMetadata, customColumnSuggestions }) {
-  const rawOf = row => row.task?.custom_metadata?.[col.rawKey];
+  const rawOf = row => customCellValue(row, col);
   const valueType = col.type === "number" ? "number"
     : col.type === "list" ? "list"
       : (col.type === "enum" || col.type === "boolean") ? "enum"
@@ -143,7 +143,7 @@ function taskColumns({ selection, rename, scoring = false, flattened = false, ed
     ];
     return [
       ...builtins,
-      ...customColumns.map(col => customTaskColumn(col, { editCustomMetadata, canEditCustomMetadata, customColumnSuggestions })),
+      ...customColumns.filter(col => flattened || col.granularity !== "item").map(col => customTaskColumn(col, { editCustomMetadata, canEditCustomMetadata, customColumnSuggestions })),
     ];
   }
   return [...identity,
@@ -244,11 +244,16 @@ function taskSearchText(row) {
   const context = [row.datasetId, row.taskName, row.packageName, row.status, t(`harbor_status_${row.status}`, row.status), row.diagnostics].filter(Boolean).join(" ");
   const task = row.task;
   if (!task) return context.toLowerCase();
-  const cached = searchCache.get(task);
-  if (cached && cached.context === context && cached.instruction === task.instruction && cached.tags === task.tags && cached.customMetadata === task.custom_metadata && cached.scoringComments === task.scoring_comments) return cached.text;
-  const text = [context, ...(task.tags || []), task.instruction, ...customMetadataSearchParts(task.custom_metadata), ...scoringCommentSearchParts(task.scoring_comments)].filter(Boolean).join(" ").toLowerCase();
-  searchCache.set(task, { context, instruction: task.instruction, tags: task.tags, customMetadata: task.custom_metadata, scoringComments: task.scoring_comments, text });
-  return text;
+  let cached = searchCache.get(task);
+  if (!cached || cached.context !== context || cached.instruction !== task.instruction || cached.tags !== task.tags ||
+      cached.customMetadata !== task.custom_metadata || cached.scoringComments !== task.scoring_comments || cached.taskComments !== task.task_comments) {
+    const text = [context, ...(task.tags || []), task.instruction, ...customMetadataSearchParts(task.custom_metadata),
+      ...scoringCommentSearchParts(task.scoring_comments), commentFullTooltip(task.task_comments)].filter(Boolean).join(" ").toLowerCase();
+    cached = { context, instruction: task.instruction, tags: task.tags, customMetadata: task.custom_metadata, scoringComments: task.scoring_comments, taskComments: task.task_comments, text };
+    searchCache.set(task, cached);
+  }
+  const item = row.scoringItem?.custom_metadata;
+  return item ? cached.text + " " + customMetadataSearchParts(item).join(" ").toLowerCase() : cached.text;
 }
 
 function renderTaskTable({ root, tableId, allRows, columns, search = "", selectedKey, onActivate, onChange, onSelectionChange, rowAttribute = "data-task-row", rows: suppliedRows = null }) {

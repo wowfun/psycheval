@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-from .task_metadata import extract_custom_metadata
+from .task_metadata import ITEM_METADATA_TABLE, extract_custom_metadata
 from .tasks import TaskFileReader, load_harbor_task_config
 from .verifier import build_scoring_plan, parse_judge_config
 
@@ -152,6 +152,12 @@ def task_scoring_inventory(
     result["custom_metadata"] = custom_metadata
     for message in metadata_diagnostics:
         result["metadata_diagnostics"].append(f"task.toml: {message}")
+    item_metadata = config.metadata.get(ITEM_METADATA_TABLE, {})
+    if not isinstance(item_metadata, dict):
+        result["metadata_diagnostics"].append(
+            f"task.toml: {ITEM_METADATA_TABLE} must be a table"
+        )
+        item_metadata = {}
     steps = [step.name for step in config.steps] if config.steps else [""]
     if steps[0]:
         result["instruction_path"] = f"steps/{steps[0]}/instruction.md"
@@ -220,6 +226,25 @@ def task_scoring_inventory(
                         row["question"] = item["description"]
                     result["scoring_items"].append(row)
                 break
+    current_items = {item["key"]: item for item in result["scoring_items"]}
+    for item_key, table in item_metadata.items():
+        location = f"task.toml: {ITEM_METADATA_TABLE}[{item_key!r}]"
+        if not isinstance(table, dict):
+            result["metadata_diagnostics"].append(f"{location} must be a table")
+            continue
+        values, messages = extract_custom_metadata(table)
+        result["metadata_diagnostics"].extend(
+            f"{location}: {message}" for message in messages
+        )
+        if item_key in current_items:
+            current_items[item_key]["custom_metadata"] = values
+        else:
+            result["metadata_diagnostics"].append(
+                f"{location} has no matching scoring item"
+            )
+            result.setdefault("orphaned_item_metadata", []).append(
+                {"key": item_key, "custom_metadata": values}
+            )
     if result["rule_count"] is not None and result["rubric_count"] is not None:
         result["scoring_item_count"] = result["rule_count"] + result["rubric_count"]
     return result

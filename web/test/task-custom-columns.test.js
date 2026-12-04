@@ -7,7 +7,7 @@ const custom = await import("../../src/psycheval/assets/web/modules/task-custom-
 test.after(() => browser.cleanup());
 
 test("custom column key validation and canonical RFC 3986 encoding match backend rules", () => {
-  for (const reserved of ["category", "difficulty", "source_case"]) {
+  for (const reserved of ["category", "difficulty", "source_case", "psycheval_scoring_items"]) {
     assert.throws(() => custom.validateCustomColumnKey(reserved), /reserved/i);
   }
   for (const invalid of ["", "   ", " lead", "trail ", "bad\nkey", "a".repeat(129)]) {
@@ -56,6 +56,28 @@ test("type inference and discovery merge task.toml keys with browser schemas", (
   assert.deepEqual(byKey.get("note").options, ["from-toml", "other"]);
 });
 
+test("older tabs cannot overwrite the granularity of upgraded column preferences", () => {
+  const storage = window.localStorage;
+  const legacyKey = "peval.tasks-custom-columns.v1.upgrade";
+  const options = { workspaceId: "upgrade", storage };
+  storage.setItem(legacyKey, JSON.stringify([{ key: "quality", type: "enum", options: ["good"] }]));
+  const [previous] = custom.loadCustomColumnSchemas(options);
+  assert.deepEqual(previous.options, ["good"]);
+  custom.saveCustomColumnSchemas([{ ...previous, granularity: "item" }], options);
+  storage.setItem(legacyKey, "[]");
+  assert.equal(custom.loadCustomColumnSchemas(options)[0].granularity, "item");
+});
+
+test("Task and scoring-item columns with the same name have distinct labels and values", () => {
+  const task = { custom_metadata: { quality: "task" }, scoring_items: [{ custom_metadata: { quality: "item" } }] };
+  const row = { kind: "task", task, scoringItem: task.scoring_items[0] };
+  const [taskColumn, itemColumn] = custom.discoverCustomColumns([row]);
+  assert.deepEqual([taskColumn.label, itemColumn.label], ["quality", "quality · Scoring item"]);
+  assert.deepEqual([taskColumn.key, itemColumn.key], ["meta:quality", "item-meta:quality"]);
+  assert.equal(custom.customCellValue(row, taskColumn), "task");
+  assert.equal(custom.customCellValue(row, itemColumn), "item");
+});
+
 test("discovery caps auto-discovered columns while preserving defined schemas and top populated keys", () => {
   const rows = [];
   for (let index = 0; index < 80; index += 1) {
@@ -102,6 +124,23 @@ test("parseCustomColumnInput validates all supported types, allows Cf chars, and
   assert.throws(() => custom.parseCustomColumnInput("enum", "BAD", ["OK", "NOK"]));
   assert.deepEqual(custom.parseCustomColumnInput("list", "不漏，不重, 不漏"), ["不漏", "不重"]);
   assert.equal(custom.parseCustomColumnInput("list", " , "), null);
+});
+
+test("creation checks for a column discovered while the form is open", async () => {
+  const keys = new Set();
+  const form = custom.openCustomColumnModal({
+    keyExists: key => keys.has(key),
+    scopeCounts: () => ({ visible: 1, selected: 0, readOnly: 0 }),
+    onSubmit: () => assert.fail("Duplicate column was submitted"),
+  }).querySelector("form");
+  try {
+    form.elements.key.value = "quality";
+    keys.add(custom.encodeCustomColumnKey("quality"));
+    form.requestSubmit();
+    assert.equal(form.elements.key.getAttribute("aria-invalid"), "true");
+  } finally {
+    form.querySelector("[data-action-form-cancel]").click();
+  }
 });
 
 test("schema persistence survives reload and ignores malformed entries", () => {

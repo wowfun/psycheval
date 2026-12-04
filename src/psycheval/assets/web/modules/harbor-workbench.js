@@ -8,6 +8,7 @@ import { noteColumn, reportsColumn, createCollectionSidebar } from "./collection
 import { createRegistryManager } from "./registry-manager.js";
 import { taskColumns, taskRowIdentity, taskSearchText, renderTaskTable, flattenTaskRows } from "./task-table.js";
 import {
+  customCellValue,
   discoverCustomColumns,
   encodeCustomColumnKey,
   formatCustomColumnValue,
@@ -503,6 +504,25 @@ function allInventoryTaskRows() {
   );
 }
 
+function metadataTarget(row) {
+  return { dataset_id: row.datasetId, task: row.taskName, etag: `"${row.task.revision}"` };
+}
+
+function metadataTargets(rows, granularity) {
+  const tasks = new Map();
+  for (const row of rows) {
+    const id = taskRowIdentity(row);
+    let keys;
+    if (granularity === "item") {
+      keys = row.scoringItem ? [row.scoringItem.key] : (row.task?.scoring_items || []).map(item => item.key);
+      if (!keys.length) continue;
+    }
+    if (!tasks.has(id)) tasks.set(id, { ...metadataTarget(row), ...(keys ? { item_keys: [] } : {}) });
+    if (keys) tasks.get(id).item_keys.push(...keys);
+  }
+  return [...tasks.values()];
+}
+
 function hasWritableDataset() {
   return listValue(workbenchState.inventory?.datasets).some(dataset => !datasetIsReadOnly(dataset));
 }
@@ -533,7 +553,7 @@ function taskColumnOptions(flattened = workbenchState.flattened) {
 }
 
 function ensureColumnVisibleInLayouts(columnKey) {
-  for (const flattened of [false, true]) {
+  for (const flattened of columnKey.startsWith("item-meta:") ? [true] : [false, true]) {
     const state = flattened ? workbenchState.taskItemColumns : workbenchState.taskColumns;
     const options = taskColumnOptions(flattened);
     const current = state.layout || loadColumnLayout([columnKey], options);
@@ -564,22 +584,25 @@ function removeColumnFromLayouts(columnKey) {
   }
 }
 
+function customColumnOwners(task, col) {
+  return col.granularity === "item" ? listValue(task.scoring_items) : [task];
+}
+
 function customColumnSuggestions(col) {
-  const values = [];
-  const seen = new Set();
-  for (const row of allInventoryTaskRows()) {
-    const raw = row.task?.custom_metadata?.[col.rawKey];
-    const items = col.type === "list"
-      ? (Array.isArray(raw) ? raw : [])
-      : (typeof raw === "string" ? [raw] : []);
-    for (const item of items) {
-      const text = String(item ?? "").trim();
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      values.push(text);
+  const values = new Set();
+  for (const { task } of allInventoryTaskRows()) {
+    for (const owner of customColumnOwners(task, col)) {
+      const metadata = owner.custom_metadata;
+      if (!metadata || !Object.hasOwn(metadata, col.rawKey)) continue;
+      const raw = metadata[col.rawKey];
+      const items = col.type === "list" ? listValue(raw) : typeof raw === "string" ? [raw] : [];
+      for (const item of items) {
+        const text = String(item ?? "").trim();
+        if (text) values.add(text);
+      }
     }
   }
-  return values;
+  return [...values];
 }
 
 function updateInventoryTask(datasetId, taskName, updatedTask) {
@@ -648,12 +671,12 @@ async function commitTaskMetadataCell(row, col, rawInput) {
   }
   if (rawInput === UNCHANGED_METADATA_SENTINEL) return;
   const parsed = parseCustomColumnInput(col.type, rawInput, col.options);
-  if (sameCustomValue(row.task?.custom_metadata?.[col.rawKey], parsed)) return;
+  if (sameCustomValue(customCellValue(row, col), parsed)) return;
   const path = `/api/harbor/datasets/${encodeURIComponent(row.datasetId)}/tasks/${encodeURIComponent(row.taskName)}/metadata`;
   try {
     const saved = await serveApi(path, {
       method: "PATCH",
-      body: { key: col.rawKey, value: parsed },
+      body: { key: col.rawKey, value: parsed, ...(col.granularity === "item" ? { item_key: row.scoringItem.key } : {}) },
       ifMatch: row.task.revision,
     });
     if (saved?.task) {
@@ -683,7 +706,8 @@ async function commitTaskMetadataCell(row, col, rawInput) {
         if (fresh?.task) {
           row.task.revision = fresh.task.revision;
           updateInventoryTask(row.datasetId, row.taskName, { revision: fresh.task.revision });
-          const currentValue = formatCustomColumnValue(fresh.task.custom_metadata?.[col.rawKey], col.type)
+          const owner = col.granularity === "item" ? fresh.task.scoring_items?.find(item => item.key === row.scoringItem.key) : fresh.task;
+          const currentValue = formatCustomColumnValue(owner?.custom_metadata?.[col.rawKey], col.type)
             || t("task_custom_unset", "Unset");
           error.savedContent = savedContentPreview(col.label, currentValue);
         }
@@ -697,24 +721,34 @@ async function commitTaskMetadataCell(row, col, rawInput) {
 
 async function openCreateCustomColumn(opener = document.activeElement) {
   if (!adminMode() || workbenchState.showTrash || workbenchState.busy || !hasWritableDataset()) return null;
-  const visibleTasks = uniqueTasks(visibleOverviewRows());
-  const visibleEditable = visibleTasks.filter(row => !datasetIsReadOnly(row.dataset));
-  const visibleReadOnlyCount = visibleTasks.length - visibleEditable.length;
+  const visibleRows = visibleOverviewRows();
+  const visibleTasks = uniqueTasks(visibleRows);
+  const visibleEditable = visibleRows.filter(row => row.kind === "task" && !datasetIsReadOnly(row.dataset));
+  const readOnly = visibleTasks.filter(row => datasetIsReadOnly(row.dataset)).length;
   const selectedEditable = selectedTaskRows().filter(row => row.kind === "task");
-  const existingKeys = new Set(activeCustomColumns().map(col => col.rawKey));
   return openCustomColumnModal({
     mode: "create",
-    existingKeys,
-    selectedEditableCount: selectedEditable.length,
-    visibleEditableCount: visibleEditable.length,
-    selectedReadOnlyCount: 0,
-    visibleReadOnlyCount,
+    keyExists: key => activeCustomColumns().some(col => col.key === key),
+    scopeCounts(granularity) {
+      const count = rows => granularity === "item"
+        ? rows.reduce((sum, row) => sum + (row.scoringItem ? 1 : listValue(row.task?.scoring_items).length), 0)
+        : uniqueTasks(rows).length;
+      return { selected: count(selectedEditable), visible: count(visibleEditable), readOnly };
+    },
     opener,
-    async onSubmit({ key, type, options, defaultValue, scope }) {
-      const schemas = [...customColumnSchemas().filter(item => item.key !== key), { key, type, options }];
-      const columnKey = encodeCustomColumnKey(key);
+    async onSubmit({ key, type, options, defaultValue, scope, granularity = "task" }) {
+      const columnKey = encodeCustomColumnKey(key, granularity);
+      const showColumn = () => {
+        setCustomColumnSchemas([...customColumnSchemas(), { key, type, options, granularity }]);
+        ensureColumnVisibleInLayouts(columnKey);
+        if (granularity === "item" && !workbenchState.flattened) {
+          workbenchState.flattened = true;
+          updateTaskTableMode();
+        } else renderHarborWorkbench();
+      };
       if (defaultValue !== null) {
-        const targets = scope === "selected" && selectedEditable.length ? selectedEditable : visibleEditable;
+        const targets = metadataTargets(scope === "selected" ? selectedEditable : visibleEditable, granularity);
+        if (!targets.length) throw new Error(t("no_scoring_items", "No matching scoring items"));
         setWorkbenchBusy(true);
         try {
           const operation = await serveApi("/api/harbor/task-metadata-operations", {
@@ -723,16 +757,10 @@ async function openCreateCustomColumn(opener = document.activeElement) {
               key,
               value: defaultValue,
               overwrite: false,
-              items: targets.map(row => ({
-                dataset_id: row.datasetId,
-                task: row.taskName,
-                etag: `"${row.task.revision}"`,
-              })),
+              items: targets,
             },
           });
-          setCustomColumnSchemas(schemas);
-          ensureColumnVisibleInLayouts(columnKey);
-          renderHarborWorkbench();
+          showColumn();
           trackOperation(operation, {
             feedback: taskFeedback("task", key, "custom-column-create"),
           });
@@ -741,9 +769,7 @@ async function openCreateCustomColumn(opener = document.activeElement) {
         }
         return true;
       }
-      setCustomColumnSchemas(schemas);
-      ensureColumnVisibleInLayouts(columnKey);
-      renderHarborWorkbench();
+      showColumn();
       return true;
     },
   });
@@ -757,10 +783,10 @@ async function openEditCustomColumn(custom, opener = document.activeElement) {
     opener,
     async onSubmit({ key, type, options }) {
       const existing = customColumnSchemas();
-      const index = existing.findIndex(item => item.key === key);
+      const index = existing.findIndex(item => encodeCustomColumnKey(item.key, item.granularity) === custom.key);
       const next = [...existing];
-      if (index >= 0) next[index] = { key, type, options };
-      else next.push({ key, type, options });
+      if (index >= 0) next[index] = { ...next[index], key, type, options };
+      else next.push({ key, type, options, granularity: custom.granularity });
       setCustomColumnSchemas(next);
       renderHarborWorkbench();
       return true;
@@ -770,16 +796,26 @@ async function openEditCustomColumn(custom, opener = document.activeElement) {
 
 async function deleteCustomColumn(custom) {
   if (!adminMode() || !custom || workbenchState.busy) return false;
-  const allTasks = allInventoryTaskRows().filter(
-    row => row.task?.custom_metadata && Object.prototype.hasOwnProperty.call(row.task.custom_metadata, custom.rawKey),
-  );
-  const writable = allTasks.filter(row => !datasetIsReadOnly(row.dataset));
-  const readOnlyCount = allTasks.length - writable.length;
+  const writable = [];
+  let readOnlyCount = 0;
+  for (const row of allInventoryTaskRows()) {
+    const candidates = customColumnOwners(row.task, custom);
+    const owners = (custom.granularity === "item" ? candidates.concat(row.task.orphaned_item_metadata || []) : candidates)
+      .filter(owner => owner.custom_metadata && Object.hasOwn(owner.custom_metadata, custom.rawKey));
+    if (!owners.length) continue;
+    if (datasetIsReadOnly(row.dataset)) {
+      readOnlyCount++;
+      continue;
+    }
+    const target = metadataTarget(row);
+    if (custom.granularity === "item") target.item_keys = owners.map(item => item.key);
+    writable.push(target);
+  }
   if (!writable.length && !custom.defined) return false;
   if (writable.length > 0) {
     const promptText = [
       formatMessage("task_custom_delete_confirm", "Remove custom column “{key}” from {count} editable Task(s)’ task.toml files?", {
-        key: custom.rawKey,
+        key: custom.label,
         count: writable.length,
       }),
       readOnlyCount > 0
@@ -796,14 +832,10 @@ async function deleteCustomColumn(custom) {
           key: custom.rawKey,
           value: null,
           overwrite: true,
-          items: writable.map(row => ({
-            dataset_id: row.datasetId,
-            task: row.taskName,
-            etag: `"${row.task.revision}"`,
-          })),
+          items: writable,
         },
       });
-      setCustomColumnSchemas(customColumnSchemas().filter(item => item.key !== custom.rawKey));
+      setCustomColumnSchemas(customColumnSchemas().filter(item => encodeCustomColumnKey(item.key, item.granularity) !== custom.key));
       removeColumnFromLayouts(custom.key);
       renderHarborWorkbench();
       trackOperation(operation, { feedback });
@@ -815,7 +847,7 @@ async function deleteCustomColumn(custom) {
       setWorkbenchBusy(false);
     }
   }
-  setCustomColumnSchemas(customColumnSchemas().filter(item => item.key !== custom.rawKey));
+  setCustomColumnSchemas(customColumnSchemas().filter(item => encodeCustomColumnKey(item.key, item.granularity) !== custom.key));
   removeColumnFromLayouts(custom.key);
   renderHarborWorkbench();
   return true;
@@ -823,7 +855,7 @@ async function deleteCustomColumn(custom) {
 
 function harborColumns() {
   const canEditRuleCount = row => adminMode() && registryManager?.ready && row.kind === "task" && row.dataset.format === "workbuddy.v1";
-  const canEditCustomMetadata = (row, col) => adminMode() && row.kind === "task" && !datasetIsReadOnly(row.dataset) && col.type !== "readonly";
+  const canEditCustomMetadata = (row, col) => adminMode() && row.kind === "task" && !datasetIsReadOnly(row.dataset) && col.type !== "readonly" && (col.granularity !== "item" || Boolean(row.scoringItem));
   return taskColumns({
     scoring: !workbenchState.showTrash,
     flattened: workbenchState.flattened,
@@ -929,10 +961,10 @@ function resolveTaskTableColumns(allColumns, filteredRows) {
 function visibleOverviewRows(rows = overviewRows(), columns = harborColumns()) {
   if (unavailableColumn(HARBOR_TABLE_ID, columns)) return [];
   const query = String(workbenchState.search || "").trim().toLowerCase();
-  const searched = query ? rows.filter(row => taskSearchText(row).includes(query)) : rows;
-  return workbenchState.flattened && !workbenchState.showTrash
-    ? applyDataTableFilters(HARBOR_TABLE_ID, flattenTaskRows(searched), columns)
-    : applyDataTableControls(HARBOR_TABLE_ID, searched, columns);
+  const flat = workbenchState.flattened && !workbenchState.showTrash;
+  const candidates = flat ? flattenTaskRows(rows) : rows;
+  const searched = query ? candidates.filter(row => taskSearchText(row).includes(query)) : candidates;
+  return flat ? applyDataTableFilters(HARBOR_TABLE_ID, searched, columns) : applyDataTableControls(HARBOR_TABLE_ID, searched, columns);
 }
 
 function overviewTable() {

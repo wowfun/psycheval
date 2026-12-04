@@ -51,7 +51,7 @@ function queryState(page, value = {}) {
 }
 function identifier(value) { return typeof value === "string" && Boolean(value) && !/[\x00-\x1f\x7f]/.test(value); }
 function pathSegment(value) { return identifier(value) && !/[\\/]/.test(value) && value !== "." && value !== ".."; }
-function columnKey(value) { return identifier(value) && /^(?:[a-z][a-z0-9_]*|meta:.+)$/.test(value) && !Object.hasOwn(Object.prototype, value); }
+function columnKey(value) { return identifier(value) && /^(?:[a-z][a-z0-9_]*|(?:item-)?meta:.+)$/.test(value) && !Object.hasOwn(Object.prototype, value); }
 function datasetTable(value) {
   object(value, Object.keys(TABLE_QUERY));
   const { sort, direction, filters } = { ...TABLE_QUERY, ...value };

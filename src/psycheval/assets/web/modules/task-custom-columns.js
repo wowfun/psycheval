@@ -4,13 +4,13 @@ import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { esc, formatMessage, t } from "./shared.js";
 
 const CUSTOM_COLUMN_PREFIX = "meta:";
-const CUSTOM_SCHEMA_VERSION = 1;
+const CUSTOM_SCHEMA_VERSION = 2;
 const MAX_DISCOVERED_CUSTOM_COLUMNS = 64;
 const MAX_CUSTOM_KEY_BYTES = 128;
 const MAX_CUSTOM_STRING_BYTES = 16 * 1024;
 const MAX_CUSTOM_LIST_ITEMS = 128;
 const MAX_CUSTOM_LIST_ITEM_BYTES = 256;
-const RESERVED_METADATA_KEYS = new Set(["category", "difficulty", "source_case"]);
+const RESERVED_METADATA_KEYS = new Set(["category", "difficulty", "source_case", "psycheval_scoring_items"]);
 const VALID_COLUMN_TYPES = new Set(["text", "enum", "number", "boolean", "list"]);
 
 const utf8Encoder = new TextEncoder();
@@ -42,9 +42,9 @@ function validateCustomColumnKey(rawKey) {
   return key;
 }
 
-function encodeCustomColumnKey(rawKey) {
+function encodeCustomColumnKey(rawKey, granularity = "task") {
   const key = validateCustomColumnKey(rawKey);
-  return CUSTOM_COLUMN_PREFIX + encodeURIComponent(key).replace(
+  return (granularity === "item" ? "item-meta:" : CUSTOM_COLUMN_PREFIX) + encodeURIComponent(key).replace(
     /[!'()*]/g,
     char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
@@ -67,7 +67,8 @@ function decodeCustomColumnKey(columnKey) {
 }
 
 function isCustomColumnKey(columnKey) {
-  return decodeCustomColumnKey(columnKey) !== null;
+  if (typeof columnKey !== "string") return false;
+  return decodeCustomColumnKey(columnKey.startsWith("item-meta:") ? columnKey.slice("item-".length) : columnKey) !== null;
 }
 
 function customSchemaStorageKey(workspaceId) {
@@ -97,23 +98,27 @@ function normalizeSchemaEntry(entry) {
   }
   const type = VALID_COLUMN_TYPES.has(entry.type) ? entry.type : "text";
   const options = type === "enum" ? parseEnumOptions(entry.options) : [];
-  if (type === "enum" && !options.length) return { key, type: "text", options: [] };
-  return { key, type, options };
+  return { key, type: type === "enum" && !options.length ? "text" : type, options, ...(entry.granularity === "item" ? { granularity: "item" } : {}) };
 }
 
 function loadCustomColumnSchemas({ workspaceId, storage } = {}) {
   if (!storage) return [];
   try {
-    const parsed = JSON.parse(storage.getItem(customSchemaStorageKey(workspaceId)) || "[]");
+    const current = storage.getItem(customSchemaStorageKey(workspaceId));
+    const previous = current == null ? storage.getItem(`peval.tasks-custom-columns.v1.${String(workspaceId || "default")}`) : null;
+    const parsed = JSON.parse(current ?? previous ?? "[]");
     if (!Array.isArray(parsed)) return [];
     const seen = new Set();
     const out = [];
     for (const item of parsed) {
       const normalized = normalizeSchemaEntry(item);
-      if (!normalized || seen.has(normalized.key)) continue;
-      seen.add(normalized.key);
+      if (!normalized) continue;
+      const id = encodeCustomColumnKey(normalized.key, normalized.granularity);
+      if (seen.has(id)) continue;
+      seen.add(id);
       out.push(normalized);
     }
+    if (previous != null) saveCustomColumnSchemas(out, { workspaceId, storage });
     return out;
   } catch {
     return [];
@@ -127,8 +132,10 @@ function saveCustomColumnSchemas(schemas, { workspaceId, storage } = {}) {
     const seen = new Set();
     for (const item of Array.isArray(schemas) ? schemas : []) {
       const normalized = normalizeSchemaEntry(item);
-      if (!normalized || seen.has(normalized.key)) continue;
-      seen.add(normalized.key);
+      if (!normalized) continue;
+      const id = encodeCustomColumnKey(normalized.key, normalized.granularity);
+      if (seen.has(id)) continue;
+      seen.add(id);
       clean.push(normalized);
     }
     storage.setItem(customSchemaStorageKey(workspaceId), JSON.stringify(clean));
@@ -164,6 +171,23 @@ function inferredTypeFromStats(stats) {
 }
 
 function discoverCustomColumns(allInventoryRows, schemas = []) {
+  const itemRows = allInventoryRows.flatMap(row =>
+    [...(row.task?.scoring_items || []), ...(row.task?.orphaned_item_metadata || [])]
+      .filter(item => item.custom_metadata)
+      .map(item => ({ dataset: row.dataset, kind: row.kind, task: item })));
+  return [
+    ...discoverColumns(allInventoryRows, schemas.filter(schema => schema?.granularity !== "item"), "task"),
+    ...discoverColumns(itemRows, schemas.filter(schema => schema?.granularity === "item"), "item"),
+  ];
+}
+
+function customCellValue(row, col) {
+  const owner = col.granularity === "item" ? row.scoringItem : row.task;
+  const metadata = owner?.custom_metadata;
+  return metadata && Object.hasOwn(metadata, col.rawKey) ? metadata[col.rawKey] : undefined;
+}
+
+function discoverColumns(allInventoryRows, schemas, granularity) {
   const schemaMap = new Map();
   for (const item of schemas) {
     const normalized = normalizeSchemaEntry(item);
@@ -240,9 +264,10 @@ function discoverCustomColumns(allInventoryRows, schemas = []) {
     const stats = statsByKey.get(rawKey) || null;
     const inferredType = inferredTypeFromStats(stats);
     return {
-      key: encodeCustomColumnKey(rawKey),
+      key: encodeCustomColumnKey(rawKey, granularity),
+      ...(granularity === "item" ? { granularity } : {}),
       rawKey,
-      label: rawKey,
+      label: granularity === "item" ? `${rawKey} · ${t("scoring_item", "Scoring item")}` : rawKey,
       type: schema ? schema.type : inferredType,
       options: schema?.type === "enum" ? [...schema.options] : [],
       defined: Boolean(schema),
@@ -344,11 +369,8 @@ function fieldError(message, field) {
 function openCustomColumnModal({
   mode = "create",
   column = null,
-  existingKeys = new Set(),
-  selectedEditableCount = 0,
-  visibleEditableCount = 0,
-  selectedReadOnlyCount = 0,
-  visibleReadOnlyCount = 0,
+  keyExists = () => false,
+  scopeCounts,
   opener = document.activeElement,
   onSubmit,
 }) {
@@ -377,6 +399,10 @@ function openCustomColumnModal({
   form.dataset.customColumnForm = mode;
   form.innerHTML = `
     <h3>${esc(title)}</h3>
+    ${isEdit ? "" : `<label><span>${esc(t("column_granularity", "Granularity"))}</span>
+      <select name="granularity"><option value="task">${esc(t("task", "Task"))}</option>
+      <option value="item">${esc(t("scoring_item", "Scoring item"))}</option></select></label>
+      <p class="action-form-hint" data-custom-item-hint hidden>${esc(t("task_custom_item_view_hint", "Creating this column opens the scoring-item view. It is visible in that view only."))}</p>`}
     <label>
       <span>${esc(t("task_custom_column_key", "Column key"))}</span>
       <input name="key" type="text" autocomplete="off" value="${esc(column?.rawKey || "")}" ${isEdit ? "readonly" : "required"}>
@@ -397,10 +423,7 @@ function openCustomColumnModal({
       <p class="action-form-hint" data-custom-default-hint>${esc(t("task_custom_column_default_hint", "Leave blank to add an empty column and persist values when editing cells."))}</p>
       <label data-custom-scope-field hidden>
         <span>${esc(t("task_custom_column_scope", "Apply default to"))}</span>
-        <select name="scope">
-          ${selectedEditableCount > 0 ? `<option value="selected" selected>${esc(formatMessage("task_custom_scope_selected", "Selected editable Tasks ({count})", { count: selectedEditableCount }))}</option>` : ""}
-          <option value="visible" ${selectedEditableCount > 0 ? "" : "selected"}>${esc(formatMessage("task_custom_scope_visible", "Visible editable Tasks ({count})", { count: visibleEditableCount }))}</option>
-        </select>
+        <select name="scope"></select>
       </label>
       <p class="action-form-hint" data-custom-readonly-hint hidden></p>
     `}
@@ -421,6 +444,29 @@ function openCustomColumnModal({
   const defaultHint = form.querySelector("[data-custom-default-hint]");
   const scopeField = form.querySelector("[data-custom-scope-field]");
   const scopeSelect = form.querySelector('select[name="scope"]');
+  const granularitySelect = form.querySelector('select[name="granularity"]');
+  let counts;
+  function updateScopes() {
+    if (!scopeSelect) return;
+    const items = granularitySelect.value === "item";
+    form.querySelector("[data-custom-item-hint]").hidden = !items;
+    counts = scopeCounts(granularitySelect.value);
+    const previous = scopeSelect.value;
+    const choices = [];
+    if (counts.selected) choices.push(["selected", items
+      ? formatMessage("task_custom_selected_items", "Items of selected Tasks ({count})", { count: counts.selected })
+      : formatMessage("task_custom_scope_selected", "Selected editable Tasks ({count})", { count: counts.selected })]);
+    choices.push(["visible", items
+      ? formatMessage("task_custom_visible_items", "Visible editable scoring items ({count})", { count: counts.visible })
+      : formatMessage("task_custom_scope_visible", "Visible editable Tasks ({count})", { count: counts.visible })]);
+    scopeSelect.replaceChildren(...choices.map(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value; option.textContent = label;
+      return option;
+    }));
+    if (choices.some(([value]) => value === previous)) scopeSelect.value = previous;
+    syncScopeVisibility();
+  }
   const readOnlyHint = form.querySelector("[data-custom-readonly-hint]");
   const status = form.querySelector(".action-form-status");
   const cancel = form.querySelector("[data-action-form-cancel]");
@@ -463,7 +509,7 @@ function openCustomColumnModal({
     scopeField.hidden = !hasDefault;
     if (!readOnlyHint) return;
     const scope = scopeSelect?.value || "visible";
-    const skipped = scope === "selected" ? selectedReadOnlyCount : visibleReadOnlyCount;
+    const skipped = scope === "selected" ? 0 : counts?.readOnly || 0;
     readOnlyHint.hidden = !hasDefault || skipped <= 0;
     readOnlyHint.textContent = skipped > 0
       ? formatMessage("task_custom_readonly_skipped", "{count} read-only Tasks will be skipped.", { count: skipped })
@@ -531,6 +577,8 @@ function openCustomColumnModal({
     if (typeSelect.value === "enum") renderDefaultInput(defaultControl?.value || "");
   });
   scopeSelect?.addEventListener("change", syncScopeVisibility);
+  granularitySelect?.addEventListener("change", updateScopes);
+  updateScopes();
   renderDefaultInput("");
 
   let busy = false;
@@ -558,7 +606,8 @@ function openCustomColumnModal({
       } catch (err) {
         throw fieldError(err.message, keyInput);
       }
-      if (!isEdit && existingKeys.has(key)) {
+      const granularity = column?.granularity || form.elements.granularity?.value || "task";
+      if (!isEdit && keyExists(encodeCustomColumnKey(key, granularity))) {
         throw fieldError(formatMessage("task_custom_key_exists", "Custom column “{key}” already exists", { key }), keyInput);
       }
       const type = typeSelect.value;
@@ -575,16 +624,16 @@ function openCustomColumnModal({
           throw fieldError(err.message, defaultControl);
         }
         if (defaultValue !== null) {
-          const targetCount = scope === "selected" ? selectedEditableCount : visibleEditableCount;
+          const targetCount = counts[scope];
           if (targetCount < 1) {
-            throw fieldError(t("task_custom_no_writable_tasks", "No editable Tasks in the selected scope to write default values."), scopeSelect || defaultControl);
+            throw fieldError(granularity === "item" ? t("no_scoring_items", "No matching scoring items") : t("task_custom_no_writable_tasks", "No editable Tasks in the selected scope to write default values."), scopeSelect || defaultControl);
           }
         }
       }
       busy = true;
       setControlsBusy(true);
       feedback.pending();
-      const accepted = await onSubmit({ key, type, options, defaultValue, scope });
+      const accepted = await onSubmit({ key, type, options, defaultValue, scope, ...(granularity === "item" ? { granularity } : {}) });
       busy = false;
       if (accepted !== false) close();
       else feedback.clear();
@@ -610,6 +659,7 @@ function openCustomColumnModal({
 
 export {
   MAX_DISCOVERED_CUSTOM_COLUMNS,
+  customCellValue,
   customColumnGroupKeys,
   customValuePresent,
   decodeCustomColumnKey,

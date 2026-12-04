@@ -215,3 +215,78 @@ test("Tasks custom columns (guest): auto-discovers persisted values read-only wi
     await stopFixture(fixture);
   }
 });
+
+
+test("Scoring-item custom columns retain separate values within a Task", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_TASK_SCORING: "1", PYTHONPATH: process.cwd() });
+  try {
+    await page.goto(`${fixture.origin}/datasets`);
+    const columns = page.locator("[data-task-columns-control]");
+    await columns.locator(".column-control > summary").click();
+    await columns.locator("[data-column-header-action]").click();
+    const form = page.locator("[data-custom-column-form=create]");
+    await expect(form.locator("[data-custom-item-hint]")).toBeHidden();
+    await form.locator("[name=granularity]").selectOption("item");
+    await expect(form.locator("[data-custom-item-hint]")).toBeVisible();
+    await form.locator("[name=key]").fill("review");
+    await form.locator("[name=default_value]").fill("pending");
+    await form.locator("button[type=submit]").click();
+    const rows = page.locator("[data-harbor-overview-row]").filter({ has: page.getByRole("cell", { name: "scored", exact: true }) });
+    const cells = rows.locator('[data-table-column-key="item-meta:review"]');
+    await expect(cells.first()).toHaveText("pending");
+    await expect(cells.nth(1)).toHaveText("pending");
+    await cells.first().dblclick();
+    const input = cells.first().locator(".table-cell-editor-control");
+    await input.fill("verified");
+    await input.press("Enter");
+    await expect(cells.first()).toHaveText("verified");
+    await page.reload();
+    await expect(cells.first()).toHaveText("verified");
+    await expect(cells.nth(1)).toHaveText("pending");
+    await rows.first().locator('[data-table-column-key="task"]').click();
+    const sidebar = page.locator('[data-sidebar-id="dataset-task"]');
+    await sidebar.locator('button[title="task.toml"]').click();
+    const source = sidebar.locator("[data-harbor-editor]");
+    await expect(source).toHaveValue(/psycheval_scoring_items/);
+    const saved = await source.inputValue();
+    await source.fill(saved + "\n# pending edit");
+    await sidebar.locator("[data-open-main]").click();
+    const main = page.locator("#main-task-reader");
+    await expect(main.locator("[data-harbor-editor]")).toHaveValue(saved);
+    await expect(main.locator("[data-harbor-selected-meta]")).toContainText("Saved version");
+    await expect(source).toHaveValue(saved + "\n# pending edit");
+    await expect(sidebar.locator("[data-harbor-save]")).toBeEnabled();
+    await page.locator("[data-close-main]").click();
+    await expect(source).toHaveValue(saved + "\n# pending edit");
+    const detail = await (await page.request.get(`${fixture.origin}/api/harbor/datasets/native/tasks/scored`)).json();
+    expect(detail.task.custom_metadata).not.toHaveProperty("review");
+    const response = await page.request.post(`${fixture.origin}/api/harbor/task-exports`, {
+      headers: { Origin: fixture.origin },
+      data: { mode: "items", kind: "json", columns: ["id", "item-meta:review"],
+        rows: detail.task.scoring_items.map(item => ({ dataset_id: "native", task: "scored", item_key: item.key })) },
+    });
+    expect(response.ok()).toBeTruthy();
+    const exported = await response.json();
+    expect(exported.map(row => row["item-meta:review"])).toContain("verified");
+    expect(exported.map(row => row["item-meta:review"])).toContain("pending");
+
+    const grader = fixture.origin + "/api/harbor/datasets/native/tasks/scored/files/tests/grader.json";
+    const previous = await page.request.get(grader);
+    const removeCheck = await page.request.put(grader, {
+      headers: { Origin: fixture.origin, "If-Match": previous.headers().etag },
+      data: { content: JSON.stringify({ custom_checks: [] }) },
+    });
+    expect(removeCheck.ok()).toBeTruthy();
+    await expect(rows).toHaveCount(detail.task.scoring_items.filter(item => item.type !== "rule").length, { timeout: 15_000 });
+    page.once("dialog", dialog => dialog.accept());
+    await columns.locator(".column-control > summary").click();
+    await columns.locator('[data-column-action="delete"][data-column-action-target="item-meta:review"]').click();
+    await expect.poll(async () => {
+      const current = await (await page.request.get(`${fixture.origin}/api/harbor/datasets/native/tasks/scored`)).json();
+      return [...current.task.scoring_items, ...(current.task.orphaned_item_metadata || [])]
+        .some(item => item.custom_metadata?.review !== undefined);
+    }).toBe(false);
+    await expect(source).toHaveValue(saved + "\n# pending edit");
+
+  } finally { await stopFixture(fixture); }
+});

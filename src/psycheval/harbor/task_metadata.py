@@ -10,7 +10,10 @@ from datetime import date, datetime, time
 from typing import Any
 from urllib.parse import quote, unquote
 
-RESERVED_TASK_METADATA_KEYS = frozenset(("category", "difficulty", "source_case"))
+ITEM_METADATA_TABLE = "psycheval_scoring_items"
+RESERVED_TASK_METADATA_KEYS = frozenset(
+    ("category", "difficulty", "source_case", ITEM_METADATA_TABLE)
+)
 CUSTOM_COLUMN_PREFIX = "meta:"
 
 MAX_CUSTOM_METADATA_KEYS = 64

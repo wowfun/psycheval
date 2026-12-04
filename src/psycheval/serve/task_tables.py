@@ -62,14 +62,19 @@ class TaskRuleCount(_Request):
 
 CustomMetadataKey = Annotated[str, AfterValidator(validate_custom_metadata_key)]
 CustomMetadataValue = Annotated[Any, AfterValidator(validate_custom_metadata_value)]
+MAX_METADATA_TARGETS = 100_000
 
 
 class TaskMetadataPatch(_Request):
+    item_key: ScoringItemKey | None = None
     key: CustomMetadataKey
     value: CustomMetadataValue = None
 
 
 class TaskMetadataBatchItem(_Request):
+    item_keys: list[ScoringItemKey] | None = Field(
+        default=None, min_length=1, max_length=MAX_METADATA_TARGETS
+    )
     dataset_id: str
     task: str
     etag: str
@@ -79,7 +84,24 @@ class TaskMetadataBatchOperation(_Request):
     key: CustomMetadataKey
     value: CustomMetadataValue = None
     overwrite: bool = False
-    items: list[TaskMetadataBatchItem] = Field(min_length=1, max_length=100_000)
+    items: list[TaskMetadataBatchItem] = Field(
+        min_length=1, max_length=MAX_METADATA_TARGETS
+    )
+
+    @field_validator("items")
+    @classmethod
+    def _bound_targets(
+        cls, items: list[TaskMetadataBatchItem]
+    ) -> list[TaskMetadataBatchItem]:
+        if (
+            sum(len(item.item_keys) if item.item_keys else 1 for item in items)
+            > MAX_METADATA_TARGETS
+        ):
+            raise ValueError("Too many Task metadata targets")
+        for item in items:
+            if item.item_keys is not None:
+                item.item_keys = list(dict.fromkeys(item.item_keys))
+        return items
 
 
 class TaskPreview(_Request):
@@ -127,7 +149,12 @@ ITEM_COLUMNS = {
     key: value
     for key, value in TASK_COLUMNS.items()
     if key
-    not in {"rule_count", "rubric_count", "scoring_item_count", "scoring_comment_count"}
+    not in {
+        "rule_count",
+        "rubric_count",
+        "scoring_item_count",
+        "scoring_comment_count",
+    }
 } | {
     "step": ("task_scoring_step", "Step"),
     "id": ("task_scoring_id", "ID"),
@@ -223,6 +250,11 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
         for key in request.columns
         if is_custom_column_id(key)
     ]
+    item_columns = [
+        (key, parse_custom_column_id(key.removeprefix("item-")))
+        for key in request.columns
+        if _item_column(key)
+    ]
     result, seen, item_indexes = [], set(), {}
     for ref in request.rows:
         task = datasets[ref.dataset_id].get(ref.task)
@@ -284,6 +316,8 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
                     if key not in TASK_COLUMNS
                 },
             }
+            metadata = (item or {}).get("custom_metadata") or {}
+            row.update({key: metadata.get(raw_key) for key, raw_key in item_columns})
         result.append(row)
     if request.mode != "summary":
         return result
@@ -294,15 +328,25 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
     return [group for group in summary if group["group"] in selected]
 
 
+def _item_column(key: str) -> bool:
+    return key.startswith("item-meta:") and is_custom_column_id(
+        key.removeprefix("item-")
+    )
+
+
 def _valid_export_column(
     key: str, mode: str, definitions: dict[str, tuple[str, str]]
 ) -> bool:
     if key in definitions:
         return True
-    return mode in {"tasks", "items"} and is_custom_column_id(key)
+    return (mode in {"tasks", "items"} and is_custom_column_id(key)) or (
+        mode == "items" and _item_column(key)
+    )
 
 
 def _json_export_key(key: str) -> str:
+    if _item_column(key):
+        return "item-meta:" + parse_custom_column_id(key.removeprefix("item-"))
     if is_custom_column_id(key):
         return f"meta:{parse_custom_column_id(key)}"
     return key
@@ -348,7 +392,9 @@ def build_task_export(
         )
         body = workbook.add_format({"valign": "top", "text_wrap": True})
         for index, key in enumerate(columns):
-            if is_custom_column_id(key):
+            if _item_column(key):
+                title = f"{parse_custom_column_id(key.removeprefix('item-'))} · {messages['scoring_item']}"
+            elif is_custom_column_id(key):
                 title = parse_custom_column_id(key)
             else:
                 label_key, fallback = definitions[key]
@@ -480,6 +526,7 @@ def register_task_table_routes(app: FastAPI) -> None:
                 body.value,
                 expected_revision=expected,
                 overwrite=True,
+                item_keys=[body.item_key] if body.item_key is not None else None,
             )
             return library.commented_task(dataset_id, task, summary)
 
@@ -514,11 +561,12 @@ def register_task_table_routes(app: FastAPI) -> None:
                 "dataset_id": item.dataset_id,
                 "task": item.task,
                 "expected_revision": if_match_value(item.etag),
+                "item_keys": item.item_keys,
             }
             for item in body.items
         ]
 
-        def action(item: dict[str, str]) -> dict[str, Any]:
+        def action(item: dict[str, Any]) -> dict[str, Any]:
             updated = harbor_workspace(runtime.store, runtime).set_task_metadata(
                 item["dataset_id"],
                 item["task"],
@@ -526,6 +574,7 @@ def register_task_table_routes(app: FastAPI) -> None:
                 body.value,
                 expected_revision=item["expected_revision"],
                 overwrite=body.overwrite,
+                item_keys=item["item_keys"],
             )
             runtime.task_inventory.record_target(
                 item["dataset_id"], dirty=(item["task"],)

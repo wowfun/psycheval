@@ -224,11 +224,25 @@ client-supplied totals; PNG captures the displayed summary. Unknown values remai
 null or blank in data exports. Archived
 Tasks retain management controls but have no scoring view, export, or summary.
 
+New custom columns offer Task (default) or scoring-item granularity. Item
+columns appear in the flattened table and persist in native task.toml under
+`[metadata.psycheval_scoring_items]`, indexed by the canonical scoring-item key.
+Selecting scoring-item granularity opens the flattened table. Defaults target the
+visible items or the items of selected Tasks. A batch accepts at most 100,000
+Task or scoring-item positions in total and applies repeated item keys once. Clearing a cell
+removes only that item's value. Column deletion also removes values for scoring
+items that disappeared from editable Tasks. Unmatched or malformed item tables
+appear in Task diagnostics. Item metadata belongs to the source package and
+authored comments belong to the workspace overlay. The flattened table offers
+both Task and scoring-item threads. An active Datasets page periodically checks
+for comment writes from other clients and updates its readers and table. Item columns carry a scoring-item label in the table and spreadsheets, and
+use `item-meta:<key>` in JSON exports. Task summaries aggregate Task-level dimensions.
+
 Custom Task columns persist per-Task values directly under `[metadata]` in each
 native Task's `task.toml` using format-preserving `tomlkit` updates validated
 against Harbor's `TaskConfig` before atomic replacement. Reserved `[metadata]`
-keys (`category`, `difficulty`, `source_case`) cannot be overwritten as custom
-columns. Column types (`text`, `enum` with dropdown options, `number`, `boolean`,
+keys (`category`, `difficulty`, `source_case`, and `psycheval_scoring_items`)
+are excluded from custom columns. Column types (`text`, `enum` with dropdown options, `number`, `boolean`,
 `list`) and empty newly-created columns are stored as workspace-scoped browser
 preferences; in fresh browsers or guest views, populated `[metadata]` keys are
 still discovered automatically with inferred types. Creating a column with an
