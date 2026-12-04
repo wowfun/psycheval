@@ -89,7 +89,24 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       expect(filesBox.y + filesBox.height).toBeLessThanOrEqual(editorBox.y + 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`datasets-${locale}-${role}-mobile.png`) });
-      await sidebar.locator("[data-sidebar-close]").click();
+      const openMain = sidebar.locator("[data-open-main]");
+      await openMain.click();
+      const closeLabel = locale === "en" ? "Close" : "关闭";
+      const mainLabel = locale === "en" ? "Close main detail" : "关闭主区详情";
+      const mainClose = page.getByRole("button", { name: mainLabel, exact: true });
+      const sidebarClose = sidebar.getByRole("button", { name: closeLabel, exact: true });
+      for (const [button, label] of [[mainClose, mainLabel], [sidebarClose, closeLabel]]) {
+        await expect(button).toHaveText("×");
+        await expect(button).toHaveAttribute("title", label);
+      }
+      const tabBounds = await page.locator("#main-task-reader-tab").boundingBox();
+      const closeBounds = await mainClose.boundingBox();
+      expect(closeBounds.y).toBeLessThan(tabBounds.y + tabBounds.height);
+      expect(closeBounds.width).toEqual(closeBounds.height);
+      await mainClose.press("Enter");
+      await expect(openMain).toBeFocused();
+      if (role === "admin") page.once("dialog", dialog => dialog.accept());
+      await sidebarClose.click();
       await expect(first).toBeFocused();
       await page.locator('nav [data-workspace-route="jobs"]').click();
       const jobs = page.locator("[data-jobs-list]");

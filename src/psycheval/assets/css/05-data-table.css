@@ -6,6 +6,7 @@
   overflow:visible;
 }
 .table-wrap {
+  position:relative;
   max-height:var(--table-max-height);
   max-width:100%;
   overflow:auto;

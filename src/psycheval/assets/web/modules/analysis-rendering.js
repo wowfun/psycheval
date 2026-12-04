@@ -2,8 +2,7 @@ import { analysisFor, esc, fmtMs, fmtNum, fmtPct, hasMetricValue, t } from "./ru
 import { infoGrid } from "./analysis-metrics.js";
 import { tableCellContent, tableValueAttributes } from "./data-tables.js";
 
-function renderSelectedAnalysis(trialKey) {
-  const analysis = analysisFor(trialKey);
+function renderSelectedAnalysis(trialKey, analysis = analysisFor(trialKey)) {
   if (!analysis) return "";
   const summary = analysis.summary ? `<pre>${esc(analysis.summary)}</pre>` : "";
   const structured = renderStructuredAnalysis({ ...analysis, analysis_metrics:

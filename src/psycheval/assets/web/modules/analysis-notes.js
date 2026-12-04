@@ -5,10 +5,10 @@ import { serveApi } from "./serve-effects.js";
 import { applyServeMutationPayload } from "./serve-catalog.js";
 import { renderManualNote } from "./markdown.js";
 
-function renderSelectedNotes(trialKey) {
-  const notes = notesFor(trialKey);
-  const editor = renderNotesEditor(trialKey);
-  const action = renderNotesAction(trialKey);
+function renderSelectedNotes(trialKey, capturedNotes) {
+  const notes = capturedNotes ?? notesFor(trialKey);
+  const editor = capturedNotes ? "" : renderNotesEditor(trialKey);
+  const action = capturedNotes ? "" : renderNotesAction(trialKey);
   const body = notes.length ? `<div class="note-list">${notes.map(renderManualNote).join("")}</div>` : "";
   if (!body && !editor && !action) return "";
   return `<section class="selected-extra selected-notes">

@@ -30,7 +30,9 @@ stays in that group's metric cells instead of being repeated in the selector.
 
 Workspace data tables share a bounded viewport for both scroll directions and
 an opaque sticky column header without gaps at the viewport edge. The table owns
-scrolling; surrounding panels supply spacing and optional compact height limits.
+scrolling, including offscreen cell descriptions. Restoring the list after a
+comparison keeps horizontal scrolling inside the table. Surrounding panels
+supply spacing and optional compact height limits.
 Columns size adaptively to their full header controls (title, sort, and filter
 state) and visible content without header truncation or per-column fixed
 minimums; body cells of potentially long text, list, identity, path, or markup
@@ -88,6 +90,22 @@ synchronization, archive, and deletion in Actions, preserving permissions and
 disabled states. Export remains separate.
 Selecting a Task opens the shared resizable right sidebar; closing it returns
 focus to the selected row.
+On Home and Datasets, **Open in main area** opens the current Trial or Task detail
+beside the sidebar. The list and the named main detail have separate tabs. The
+list stays mounted and retains its scroll position. An explicitly opened Task file
+that disappears is shown as unavailable. The main detail starts at the sidebar's
+current position and keeps its own files, tabs, steps and scrolling as the
+sidebar changes. Each page retains one main
+detail during in-document navigation. Shared links and reloads restore the
+sidebar location. Opening a main detail keeps the sidebar on the right at its
+current width and reading position. The list and detail tabs share the space
+to its left. On phones the readers share the available height, with the main
+reader above the full-width sidebar. Each pane scrolls independently. Both readers support
+authorized comments. The Datasets sidebar owns source edits and drafts; the
+main reader shows the saved version. An inventory refresh closes a pinned Task
+that was removed or archived. The main Trial reader can inspect recorded Judge
+prompts; the Trial sidebar also supports running the Judge.
+
 File drafts survive page navigation, and replacing a dirty Task requires the
 existing discard confirmation. Jobs uses the same Task table vocabulary, with
 checkbox selection for the run draft independent of the selected detail row.

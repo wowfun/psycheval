@@ -219,6 +219,9 @@ Inventory storage separates Dataset rows and indexed Task conflict observations;
 Task detail never loads the complete inventory. Catalog operation completion
 hooks let Serve request derived Task refreshes after releasing the writer lease.
 Page activation receives the navigation layer's cancellation signal.
+Home and Datasets each retain one comparison reader across page navigation.
+The shared main-detail control owns its tabs and focus restoration. The page
+adapter disposes its reader when the page is destroyed.
 Home's detail coordinator owns the active Trial/report identity, excludes the
 other reader, validates identity before changing reader state, and commits each
 synchronous detail transition once. Readers supply

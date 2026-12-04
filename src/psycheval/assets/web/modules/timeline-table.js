@@ -5,7 +5,7 @@ import { positiveMetric } from "./analysis-metrics.js";
 import { timelineCategoryMeta } from "./timeline-model.js";
 import { openTimelineStep } from "./timeline-chart.js";
 
-function bindTimelineControls(target, trace, tableId, onChange) {
+function bindTimelineControls(target, trace, tableId, onChange, openStep = openTimelineStep) {
   const columns = timelineDetailColumns(trace.model);
   const rows = applyDataTableControls(tableId, trace.stages, columns);
   bindDataTableControls(target, {
@@ -15,7 +15,7 @@ function bindTimelineControls(target, trace, tableId, onChange) {
     rowKey: row => `${row.trial_key || ""}:${row.trajectory_id || ""}:${row.step_id || ""}:${row.tool_call_id || row.kind || ""}`,
     onChange,
   });
-  target.querySelectorAll("[data-timeline-step-id]").forEach(row => bindTableRowActivation(row, () => openTimelineStep({
+  target.querySelectorAll("[data-timeline-step-id]").forEach(row => bindTableRowActivation(row, () => openStep({
     kind: "stage", trial_key: row.dataset.trialKey || selectedKey(), step_id: row.dataset.timelineStepId,
     trajectory_id: row.dataset.trajectoryId, opener: row,
   })));
@@ -43,7 +43,7 @@ function timelineDetailColumns(model) {
     { key: "active_pct", label: t("timeline_col_total_pct", "Active Share"), valueType: "number", numeric: true, sortable: true, metric: true, value: row => timelineActivePctValue(row, model), format: value => hasMetricValue(value) ? `${Number(value).toFixed(1)}%` : "-", html: row => renderTimelineActiveShare(row, model), className: "active-share-cell" },
   ];
 }
-function renderTimelineDetailTable(rows, model, tableId = "timeline") {
+function renderTimelineDetailTable(rows, model, tableId = "timeline", selectedStep = state.selectedStep) {
   const columns = timelineDetailColumns(model);
   const visibleRows = applyDataTableControls(tableId, rows, columns);
   return renderDataTable({
@@ -54,7 +54,7 @@ function renderTimelineDetailTable(rows, model, tableId = "timeline") {
     tableClass: "timeline-table",
     shellClass: "timeline-table-shell",
     rowClass: row => {
-      const selected = state.selectedStep?.trialKey === row.trial_key && String(state.selectedStep?.stepId) === String(row.step_id);
+      const selected = selectedStep?.trialKey === row.trial_key && String(selectedStep?.stepId) === String(row.step_id);
       return `timeline-detail-${row.kind} timeline-detail-row clickable-row ${selected ? "selected-row" : ""}`;
     },
     rowAttrs: row => `data-trajectory-id="${esc(row.trajectory_id || "")}" data-timeline-step-id="${esc(row.step_id || "")}" data-trial-key="${esc(row.trial_key || "")}" tabindex="0" title="${esc(t("open_step_details", "Open step details"))}: #${esc(row.step_id || "-")}"`,

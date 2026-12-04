@@ -322,7 +322,10 @@ function createSidebarController(options) {
         const current = savedOpener?.isConnected
           ? savedOpener
           : savedSelector ? documentRef.querySelector(savedSelector) : null;
-        current?.focus?.();
+        const hiddenPanel = current?.closest?.('[role="tabpanel"][hidden]');
+        const tab = hiddenPanel && documentRef.getElementById(hiddenPanel.getAttribute("aria-labelledby"));
+        const selected = tab?.closest('[role="tablist"]')?.querySelector('[role="tab"][aria-selected="true"]');
+        (selected || current)?.focus?.();
       });
     }
     return true;

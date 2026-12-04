@@ -1,5 +1,7 @@
 // @ts-check
 
+import { disposeMainDetail } from "../modules/main-detail.js";
+
 import {
   canRestoreDatasetsLocation,
   captureDatasetsLocation,
@@ -13,8 +15,8 @@ import {
   workbenchState,
 } from "../modules/harbor-workbench.js";
 
-/** @param {import("../app/workspace-app.js").PageLoaderContext} _context */
-function createDatasetsPage(_context) {
+/** @param {import("../app/workspace-app.js").PageLoaderContext} context */
+function createDatasetsPage(context) {
   let initialized = false;
   let pendingLocation = null;
   return {
@@ -53,7 +55,7 @@ function createDatasetsPage(_context) {
       };
     },
     deactivate() { pauseTaskInventory(); suspendTaskSidebar(); },
-    destroy() { pauseTaskInventory(); },
+    destroy() { pauseTaskInventory(); disposeMainDetail(context?.root); },
   };
 }
 

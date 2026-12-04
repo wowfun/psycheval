@@ -445,9 +445,9 @@ function createTaskBrowser(options = {}) {
     return steps[0] ?? "";
   }
 
-  function applyLocalScoringComments(itemKey, comments) {
-    applyScoringCommentsToTask(browser.detail?.task, itemKey, comments);
-    if (browser.taskRef) browser.onScoringCommentsChange?.(browser.taskRef, itemKey, comments);
+  function applyLocalScoringComments(ref, itemKey, comments) {
+    if (browser.taskRef?.dataset_id === ref.dataset_id && browser.taskRef?.task === ref.task) applyScoringCommentsToTask(browser.detail?.task, itemKey, comments);
+    browser.onScoringCommentsChange?.(ref, itemKey, comments);
   }
 
   function scoringCommentOptions() {
@@ -456,7 +456,7 @@ function createTaskBrowser(options = {}) {
     const steps = scoringStepsForPath(browser.filePath);
     const actions = createScoringCommentActions(ref, {
       serveApi,
-      onUpdated: (itemKey, next) => applyLocalScoringComments(itemKey, next),
+      onUpdated: (itemKey, next) => applyLocalScoringComments(ref, itemKey, next),
     });
     return {
       commentsByKey: browser.detail.task.scoring_comments || {},

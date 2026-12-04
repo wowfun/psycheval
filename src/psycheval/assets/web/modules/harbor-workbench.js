@@ -25,6 +25,7 @@ import { watchOperation } from "./operation-feedback.js";
 import { RENDER_OPTIONS, adminMode, browserStorage, canAnnotate, esc, formatMessage, listValue, t } from "./shared.js";
 import { applyDataTableControls, applyDataTableFilters, sortDataTableRows, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "./data-tables.js";
 import { serveApi, serveEtag } from "./http.js";
+import { disposeMainDetail, openMainDetail } from "./main-detail.js";
 import { createTaskBrowser } from "./harbor-task-browser.js";
 
 const HARBOR_TABLE_ID = "harbor-datasets";
@@ -100,6 +101,35 @@ function renderTaskThread(root, detail) {
   }
 }
 
+function readTaskFile(ref, path) {
+  return serveApi(`/api/harbor/datasets/${encodeURIComponent(ref.dataset_id)}/tasks/${encodeURIComponent(ref.task)}/files/${encodeURIComponent(path)}`);
+}
+
+function openTaskInMain(opener) {
+  if (!workbenchState.taskDetail || !taskTemplate) return;
+  const selected = workbenchState.taskDetail;
+  const detail = { ...selected, task: { ...selected.task } };
+  const position = taskBrowser?.position() || {};
+  const host = openMainDetail(workbenchRoot().querySelector(".workspace-main"), {
+    id: "main-task", title: detail.task.directory, opener,
+    dispose() { mainTask?.browser.clear(); mainTask = null; },
+  });
+  const root = taskTemplate.cloneNode(true);
+  root.setAttribute("aria-labelledby", "main-task-detail-title");
+  root.querySelector("h2").id = "main-task-detail-title";
+  root.querySelector("[data-harbor-selected-title]").textContent = detail.task.directory;
+  root.querySelector("[data-harbor-selected-meta]").textContent = taskHeadingMetadata(
+    datasetForId(detail.dataset_id), detail.task, t("saved_version", "Saved version"));
+  root.querySelectorAll("[data-harbor-file-actions], .harbor-editor-actions").forEach(node => node.remove());
+  renderDiagnostics(root, detail.task);
+  host.append(root);
+  const browser = createTaskBrowser({ root: root.querySelector("[data-harbor-task-browser]"), editable: false, readFile: readTaskFile,
+    onScoringCommentsChange: (ref, item, comments) => applyTaskScoringComments(ref, item, comments, { skipBrowser: browser }) });
+  mainTask = { root, detail, browser };
+  renderTaskThread(root, detail);
+  void browser.setTaskDetail(detail, { preferredPath: position.file, preferredStep: position.step, focusItemKey: position.item,
+    resource: position.resource, strictPreferred: Boolean(position.file) });
+}
 
 const workbenchState = {
   inventory: null,
@@ -396,10 +426,10 @@ function workbenchTaskBrowser() {
       root,
       editable: canMutateSelectedTask(),
       onPositionChange: setTaskPosition,
-      readFile: (taskRef, path) => serveApi(`/api/harbor/datasets/${encodeURIComponent(taskRef.dataset_id)}/tasks/${encodeURIComponent(taskRef.task)}/files/${encodeURIComponent(path)}`),
+      readFile: readTaskFile,
       onContextMenu: canMutateSelectedTask() ? fileActionMenu : null,
       onError: error => taskFeedback("file", workbenchState.taskName, "read-file").error(error),
-      onScoringCommentsChange: (taskRef, itemKey, comments) => applyTaskScoringComments(taskRef, itemKey, comments, { syncBrowser: false }),
+      onScoringCommentsChange: (taskRef, itemKey, comments) => applyTaskScoringComments(taskRef, itemKey, comments, { skipBrowser: taskBrowser }),
     });
   } else if (taskBrowser.state.root !== root) taskBrowser.attach(root);
   return taskBrowser;
@@ -561,7 +591,7 @@ function updateInventoryTask(datasetId, taskName, updatedTask) {
   workbenchState.customMetadataVersion += 1;
 }
 
-function applyTaskScoringComments(taskRef, itemKey, comments, { syncBrowser = true } = {}) {
+function applyTaskScoringComments(taskRef, itemKey, comments, { skipBrowser = null } = {}) {
   if (!taskRef?.dataset_id || !taskRef?.task) return;
   const current = datasetForId(taskRef.dataset_id)?.tasks?.find(task => task.directory === taskRef.task);
   if (current) applyScoringCommentsToTask(current, itemKey, comments);
@@ -571,11 +601,13 @@ function applyTaskScoringComments(taskRef, itemKey, comments, { syncBrowser = tr
     && detailTask !== current
     && workbenchState.datasetId === taskRef.dataset_id
     && workbenchState.taskName === taskRef.task
-    && (syncBrowser || detailTask !== workbenchTaskBrowser()?.state?.detail?.task)
+    && (skipBrowser !== taskBrowser || detailTask !== taskBrowser?.state?.detail?.task)
   ) {
     applyScoringCommentsToTask(detailTask, itemKey, comments);
   }
-  if (syncBrowser) workbenchTaskBrowser()?.syncScoringComments(taskRef, itemKey, comments);
+  for (const browser of [taskBrowser, mainTask?.browser]) {
+    if (browser !== skipBrowser) browser?.syncScoringComments(taskRef, itemKey, comments);
+  }
   renderHarborWorkbench({ preserveEditors: true });
 }
 
@@ -1279,7 +1311,14 @@ function setDisabled(surface, selector, disabled) {
   if (control) control.disabled = Boolean(disabled);
 }
 
+function taskHeadingMetadata(dataset, task, mode) {
+  return [dataset?.id, dataset?.format || "harbor", mode, task.package_name || "-",
+    t(`harbor_status_${task.status || "draft"}`, task.status || "draft")].filter(Boolean).join(" · ");
+}
+
 function renderSelectedTaskHeading(surface) {
+  const button = surface.querySelector("[data-open-main]");
+  if (button) button.disabled = !workbenchState.taskDetail || !workbenchState.detailTarget?.task;
   renderTaskThread(surface, workbenchState.taskDetail);
   const title = surface.querySelector("[data-harbor-selected-title]");
   const meta = surface.querySelector("[data-harbor-selected-meta]");
@@ -1302,7 +1341,7 @@ function renderSelectedTaskHeading(surface) {
   if (title) title.textContent = task?.directory || trash?.directory || workbenchState.detailTarget?.task || workbenchState.detailTarget?.entry || t("harbor_task_detail_empty", "Select a Task");
   if (meta) {
     meta.textContent = task
-      ? `${workbenchState.datasetId} · ${dataset?.format || "harbor"} · ${datasetIsReadOnly(dataset) ? t("read_only", "Read-only") : t("editable", "Editable")} · ${task.package_name || "-"} · ${t(`harbor_status_${task.status || "draft"}`, task.status || "draft")}`
+      ? taskHeadingMetadata(dataset, task, datasetIsReadOnly(dataset) ? t("read_only", "Read-only") : t("editable", "Editable"))
       : trash
         ? `${workbenchState.datasetId} · ${trash.package_name || "-"} · ${t("harbor_trash", "Archived")}`
         : "";
@@ -1318,11 +1357,10 @@ function renderFileTree(surface = taskDetailRoot()) {
   browser?.setContextMenu(mutable ? fileActionMenu : null);
 }
 
-function renderDiagnostics(surface = taskDetailRoot()) {
+function renderDiagnostics(surface = taskDetailRoot(), task = workbenchState.taskDetail?.task || selectedTask()) {
   const container = surface?.querySelector?.("[data-harbor-diagnostics]");
   if (!container) return;
   container.replaceChildren();
-  const task = workbenchState.taskDetail?.task || selectedTask();
   [...listValue(task?.diagnostics), ...listValue(task?.scoring_diagnostics), ...listValue(task?.metadata_diagnostics), ...listValue(task?.resource_diagnostics)].forEach(diagnostic => container.append(textNode("p", diagnostic)));
 }
 
@@ -1439,7 +1477,7 @@ async function refreshOverviewAfterControls(onCancel) {
   if (selection.changed && selection.row?.kind === "task") await loadSelectedTask();
 }
 
-let inventoryObserver = null, inventoryTimer = null, inventoryRequest = 0, inventoryFailures = 0;
+let inventoryObserver = null, inventoryTimer = null, inventoryDelay = 0, inventoryRequest = 0, inventoryFailures = 0;
 function renderTaskInventoryStatus(error = null) {
   const root = workbenchRoot();
   if (!root) return;
@@ -1481,8 +1519,10 @@ function resumeTaskInventory() {
   inventoryFailures = 0;
   scheduleTaskInventory();
 }
-function scheduleTaskInventory() {
-  if (!inventoryObserver || inventoryTimer) return;
+function scheduleTaskInventory(delay = 500) {
+  if (!inventoryObserver || (inventoryTimer && inventoryDelay <= delay)) return;
+  if (inventoryTimer) window.clearTimeout(inventoryTimer);
+  inventoryDelay = delay;
   const observer = inventoryObserver;
   inventoryTimer = window.setTimeout(async () => {
     inventoryTimer = null;
@@ -1500,19 +1540,21 @@ function scheduleTaskInventory() {
         if (!payload && !observer.signal.aborted) throw new Error(t("feedback_refresh_failed", "Workspace refresh failed"));
       }
       else if (workbenchState.inventory) {
+        const settled = workbenchState.inventory.stale && !status.stale;
         Object.assign(workbenchState.inventory, status);
+        if (settled) syncMainTaskFromInventory(workbenchState.inventory);
         if (!status.generation && !status.checking) renderHarborWorkbench({ preserveEditors: true });
       }
       if (observer !== inventoryObserver) return;
       inventoryFailures = 0;
       renderTaskInventoryStatus();
-      if (status.checking) scheduleTaskInventory();
+      scheduleTaskInventory(status.checking ? 500 : 5000);
     } catch (error) {
       if (observer.signal.aborted) return;
       renderTaskInventoryStatus(error);
-      if (++inventoryFailures === 1) scheduleTaskInventory();
+      scheduleTaskInventory(++inventoryFailures === 1 ? 500 : 15000);
     }
-  }, 500);
+  }, delay);
 }
 function loadedTaskDetailIsCurrent() {
   const detail = workbenchState.taskDetail;
@@ -1520,23 +1562,23 @@ function loadedTaskDetailIsCurrent() {
   if (detail.dataset_id !== workbenchState.datasetId || detail.task?.directory !== workbenchState.taskName) return false;
   const current = selectedTask();
   if (!current?.revision || !detail.task?.revision || current.revision !== detail.task.revision) return false;
-  Object.assign(detail.task, {
-    status: current.status,
-    diagnostics: listValue(current.diagnostics),
-    scoring_diagnostics: listValue(current.scoring_diagnostics),
-    metadata_diagnostics: listValue(current.metadata_diagnostics),
-    resource_diagnostics: listValue(current.resource_diagnostics),
-    rule_count: current.rule_count,
-    rule_count_source: current.rule_count_source,
-    rubric_count: current.rubric_count,
-    scoring_item_count: current.scoring_item_count,
-    scoring_comments: current.scoring_comments || {},
-    scoring_comment_count: current.scoring_comment_count ?? 0,
-  });
   workbenchTaskBrowser()?.syncTaskOverlay(current);
   renderSelectedTaskHeading(taskDetailRoot());
   renderDiagnostics(taskDetailRoot());
   return true;
+}
+
+function syncMainTaskFromInventory(inventory) {
+  if (!mainTask) return;
+  const { detail, root, browser } = mainTask;
+  const dataset = datasetForId(detail.dataset_id);
+  const current = dataset?.tasks?.find(task => task.directory === detail.task.directory);
+  if (current) {
+    browser.syncTaskOverlay(current);
+    renderTaskThread(root, detail);
+  } else if (inventory.generation && !inventory.stale && !inventory.error && !dataset?.error) {
+    disposeMainDetail(workbenchRoot());
+  }
 }
 
 async function refreshHarborInventory(options = {}) {
@@ -1553,6 +1595,7 @@ async function refreshHarborInventory(options = {}) {
     const taskChangedDuringRead = startingTaskRequest !== workbenchState.taskRequestId;
     if (options.restore && !taskChangedDuringRead) restoreDatasetsLocation(options.restore);
     workbenchState.inventory = payload;
+    syncMainTaskFromInventory(payload);
     const skipUnchanged = Boolean(options.quiet || options.preserveTaskDetail) && !options.check && !options.restore;
     renderDatasetRegistry(Boolean(options.restore), { ifChanged: skipUnchanged });
     const selection = renderHarborWorkbench({ preserveEditors: !options.restore, ifChanged: skipUnchanged });
@@ -1574,7 +1617,8 @@ async function refreshHarborInventory(options = {}) {
 
 async function initializeHarborWorkbench(options = {}) {
   if (!taskSidebar) {
-    taskSidebar = createCollectionSidebar({ id: "dataset-task", pageRoot: workbenchRoot(), content: workbenchRoot().querySelector(".harbor-task-detail"), title: t("task", "Task"),
+    taskTemplate = workbenchRoot().querySelector(".harbor-task-detail")?.cloneNode(true);
+    taskSidebar = createCollectionSidebar({ id: "dataset-task", onOpenMain: openTaskInMain, pageRoot: workbenchRoot(), content: workbenchRoot().querySelector(".harbor-task-detail"), title: t("task", "Task"),
       onClose({ reason }) {
         if (reason === "navigate" || reason === "destroy") return;
         if (!confirmDiscard()) return false;
@@ -2075,7 +2119,7 @@ function bindHarborWorkbench() {
   });
   taskDetailRoot().querySelector("[data-harbor-save]")?.addEventListener("click", saveFile);
   document.addEventListener("keydown", event => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && adminMode() && !taskSidebar?.root.hidden) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && adminMode() && !event.target?.closest?.(".main-detail-reader") && !taskSidebar?.root.hidden) {
       event.preventDefault();
       saveFile();
     }

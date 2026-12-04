@@ -1,3 +1,4 @@
+import { syncMainTrialComments } from "./detail-sidebar.js";
 import { beginFeedback, pageFeedback } from "./action-feedback.js";
 import { offerRefresh } from "./operation-feedback.js";
 import { currentServeSourceMode, normalizeServeSourceMode, readableServeSources, renderComparisonPanels, selectedKey, sourceTagsFromValue, state, syncViewMetaOverlay } from "./runtime.js";
@@ -209,6 +210,7 @@ function applySourceCommentsUpdate(sourceKey, comments, artifactRevision = null)
       .map(value => ({ value, count: counts.get(value) }));
   }
   renderComparisonPanels({ refreshDetail: false });
+  syncMainTrialComments(sourceKey, next);
   if (state.detailSidebar?.reviewCommentsSourceKey === sourceKey) {
     state.detailSidebar.reviewCommentsSync?.(next);
   }

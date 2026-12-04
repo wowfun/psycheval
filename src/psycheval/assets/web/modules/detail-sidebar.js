@@ -1,5 +1,5 @@
 import { $, RENDER_OPTIONS, esc, homeDetail, listValue, renderComparisonPanels, state, t } from "./runtime.js";
-import { annotatorMode, canAnnotate } from "./shared.js";
+import { createCloseButton, canAnnotate } from "./shared.js";
 import { stepTimingStats } from "./analysis-metrics.js";
 import { renderIncompleteTrajectory, renderSelectedWarnings, renderTrialInfo } from "./analysis-selected.js";
 import { bindBlockCopyControls, bindStepToggle, renderStep, renderStepsHeader } from "./steps.js";
@@ -8,33 +8,32 @@ import { createVerificationBrowser } from "./verification-browser.js";
 import { renderVerificationSummary } from "./verification-formats.js";
 import { createTaskBrowser } from "./harbor-task-browser.js";
 import { createSourceComment, deleteSourceComment, serveApi, updateSourceComment } from "./serve-effects.js";
-import { createCommentThread } from "./comments-ui.js";
+import { createCommentDisclosure } from "./comments-ui.js";
 import { createSidebarController } from "./sidebar.js";
 import { selectedTrajectoryDetail, renderTrajectoryNavigation, bindTrajectoryNavigation } from "./trajectory-family.js";
 import { bindServeSourceStateControls } from "./source-state-controls.js";
+import { openMainDetail } from "./main-detail.js";
 import { createRecentState } from "./recent-state.js";
 
 let detailSidebarController = null;
-let timingRequest = 0;
-let timingPanel = null;
+let mainTrial = null;
 let renderedDetail = null;
-const timingDisclosures = createRecentState();
 
-function disposeTimingPanel() {
-  timingRequest += 1;
-  timingPanel?.dispose();
-  timingPanel = null;
+function disposeTimingPanel(reader) {
+  reader.timingRequest = (reader.timingRequest || 0) + 1;
+  reader.timingPanel?.dispose();
+  reader.timingPanel = null;
 }
-function loadTimingPanel(target, trajectory, trial, rootMeta, depth) {
-  if (timingPanel) return;
-  const request = ++timingRequest;
+function loadTimingPanel(reader, target, trajectory, trial, rootMeta, depth, options) {
+  if (reader.timingPanel) return;
+  const request = ++reader.timingRequest;
   target.innerHTML = `<p class="copy">${esc(t("loading", "Loading…"))}</p>`;
   void import("./timeline-shell.js").then(({ mountTimingPanel, timingIdentity }) => {
-    if (request !== timingRequest || !target.isConnected || !state.detailSidebar.open || state.detailSidebar.tab !== "timing") return;
-    const { key } = timingIdentity(trajectory, trial);
-    timingPanel = mountTimingPanel(target, trajectory, trial, { rootMeta: depth ? null : rootMeta, isRoot: !depth, disclosure: timingDisclosures.get(key) });
+    if (request !== reader.timingRequest || !target.isConnected || !reader.open || reader.tab !== "timing") return;
+    const { key } = timingIdentity(trajectory, trial, options?.scope);
+    reader.timingPanel = mountTimingPanel(target, trajectory, trial, { ...options, rootMeta: depth ? null : rootMeta, isRoot: !depth, disclosure: (reader.timingDisclosures ??= createRecentState()).get(key) });
   }).catch(error => {
-    if (request !== timingRequest || !target.isConnected) return;
+    if (request !== reader.timingRequest || !target.isConnected) return;
     target.innerHTML = `<p class="copy danger" role="alert">${esc(error.message || String(error))}</p>`;
   });
 }
@@ -105,7 +104,7 @@ function closeDetailSidebar(options = {}) {
   const surface = detailSidebarSurface();
   if (!sidebar.open && (!target || target.hidden)) return false;
   cancelTrialDetailRequest();
-  disposeTimingPanel();
+  disposeTimingPanel(sidebar);
   sidebar.open = false;
   sidebar.pendingOpener = null;
   sidebar.pendingOpenerSelector = null;
@@ -131,19 +130,15 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
     && current.every((value, index) => value === renderedDetail.state[index])
     && !state.detailSidebar?.pendingOpener && !state.detailSidebar?.pendingOpenerSelector) return;
   renderedDetail = null;
-  disposeTimingPanel();
   if (!target) return;
   const sidebar = detailSidebarState();
+  disposeTimingPanel(sidebar);
   const metas = listValue(state.view?.trajectory_meta);
   const index = metas.findIndex(meta => meta?.trial_key === state.selectedTrial);
   const rootMeta = index >= 0 ? metas[index] : null;
   const root = index >= 0 ? listValue(state.view?.trajectory)[index] : null;
-  const detail = selectedTrajectoryDetail(root, rootMeta);
-  const trial = rootMeta ? detail.meta : null;
-  const trajectory = detail.trajectory;
-  const childIds = new Set((trajectory?.subagent_trajectories || []).map(child => child.trajectory_id));
-  if (!sidebar.open || !trial) {
-    if (!trial) {
+  if (!sidebar.open || !rootMeta) {
+    if (!rootMeta) {
       sidebar.open = false;
       state.selectedStep = null;
     }
@@ -154,15 +149,55 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
     target.innerHTML = "";
     return;
   }
+  const sourceKey = sourceKeyForTrialKey(rootMeta.trial_key) || rootMeta.verifier_evidence?.source_key;
+  renderTrialPanel(target, sidebar, state, root, rootMeta, sourceKey);
+}
+
+function openTrialInMain(opener, sidebar, root, rootMeta, sourceKey) {
+  const workspace = opener.closest(".workspace-content")?.querySelector(".workspace-main");
+  if (!workspace) return;
+  const reader = {
+    open: true, tab: sidebar.tab, timingRequest: 0, sourceKey, scope: state.catalogQuery.metric_scope,
+    verificationPath: sidebar.verificationBrowser?.position(),
+    taskPosition: sidebar.tab === "task" ? sidebar.taskBrowser?.position() : null,
+    comments: listValue(catalogRowForSourceKey(sourceKey)?.review_comments),
+  };
+  const selection = {
+    selectedTrial: rootMeta.trial_key, selectedTrajectory: state.selectedTrajectory, selectedStep: state.selectedStep,
+    annotations: { notes: listValue(state.view?.annotations?.notes), analysis: listValue(state.view?.annotations?.analysis) },
+  };
+  const host = openMainDetail(workspace, { id: "main-trial", title: rootMeta.trial_key, opener, dispose() {
+    reader.open = false;
+    reader.taskBrowser?.clear();
+    reader.verificationBrowser?.clear();
+    disposeTimingPanel(reader);
+    mainTrial = null;
+  } });
+  mainTrial = reader;
+  renderTrialPanel(host, reader, selection, root, rootMeta, sourceKey, true);
+}
+
+function syncMainTrialComments(sourceKey, comments) {
+  if (!mainTrial || mainTrial.sourceKey !== sourceKey) return;
+  mainTrial.comments = comments;
+  mainTrial.reviewCommentsSync?.(comments);
+}
+
+function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey, main = false) {
+  const prefix = main ? "main-" : "";
+  const detail = selectedTrajectoryDetail(root, rootMeta, selection.selectedTrajectory);
+  const trial = detail.meta;
+  const trajectory = detail.trajectory;
+  const childIds = new Set((trajectory?.subagent_trajectories || []).map(child => child.trajectory_id));
   const steps = listValue(trajectory?.steps);
-  const selectedStepId = state.selectedStep?.trialKey === trial.trial_key
-    ? String(state.selectedStep.stepId)
+  const selectedStepId = selection.selectedStep?.trialKey === trial.trial_key
+    ? String(selection.selectedStep.stepId)
     : null;
   if (selectedStepId && !steps.some(step => String(step?.step_id) === selectedStepId)) {
-    state.selectedStep = null;
+    selection.selectedStep = null;
   }
   const timingStats = stepTimingStats(trial);
-  const task = renderDetailSidebarTask(rootMeta);
+  const task = renderDetailSidebarTask(rootMeta, prefix);
   const hasVerification = rootMeta.adapter === "harbor";
   const tabs = [];
   if (hasVerification) tabs.push(["verification", t("verification", "Verification")]);
@@ -172,37 +207,38 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
   if (tabChanged) sidebar.tab = tabs[0][0];
   if (!task) sidebar.taskBrowser?.clear();
   if (!hasVerification) sidebar.verificationBrowser?.clear();
+  const actions = main ? "" : `<button type="button" class="action-button compact" data-open-main>${esc(t("open_in_main", "Open in main area"))}</button>
+          ${createCloseButton("data-sidebar-close").outerHTML}`;
   target.innerHTML = `
-    <div class="detail-sidebar-panel" role="complementary" aria-labelledby="detail-sidebar-title">
+    <div class="detail-sidebar-panel" role="complementary" aria-labelledby="${prefix}detail-sidebar-title">
       <div class="detail-sidebar-head">
-        <h2 id="detail-sidebar-title">${esc(rootMeta.trial_key || "-")}</h2>
+        <h2 id="${prefix}detail-sidebar-title">${esc(rootMeta.trial_key || "-")}</h2>
         <div class="detail-sidebar-actions">
-
-          <button class="action-button compact" type="button" data-sidebar-close aria-label="${esc(t("close", "Close"))}">${esc(t("close", "Close"))}</button>
+          ${actions}
         </div>
         ${renderVerificationSummary(rootMeta)}
       </div>
       <div class="detail-sidebar-tabs" role="tablist" aria-label="${esc(t("selected_trial_details", "Trial details"))}">
-        ${tabs.map(([id, text]) => `<button type="button" role="tab" id="trial-tab-${id}" aria-controls="trial-panel-${id}" aria-selected="${sidebar.tab === id}" tabindex="${sidebar.tab === id ? 0 : -1}" data-trial-tab="${id}">${esc(text)}</button>`).join("")}
+        ${tabs.map(([id, text]) => `<button type="button" role="tab" id="${prefix}trial-tab-${id}" aria-controls="${prefix}trial-panel-${id}" aria-selected="${sidebar.tab === id}" tabindex="${sidebar.tab === id ? 0 : -1}" data-trial-tab="${id}">${esc(text)}</button>`).join("")}
       </div>
-      <div class="detail-sidebar-navigation" data-trial-navigation>${renderTrajectoryNavigation(root, rootMeta)}</div>
+      <div class="detail-sidebar-navigation" data-trial-navigation>${renderTrajectoryNavigation(root, rootMeta, selection.selectedTrajectory)}</div>
       <div class="detail-sidebar-body">
-        ${hasVerification ? `<section id="trial-panel-verification" role="tabpanel" aria-labelledby="trial-tab-verification" data-trial-panel="verification" ${sidebar.tab !== "verification" ? "hidden" : ""}>
+        ${hasVerification ? `<section id="${prefix}trial-panel-verification" role="tabpanel" aria-labelledby="${prefix}trial-tab-verification" data-trial-panel="verification" ${sidebar.tab !== "verification" ? "hidden" : ""}>
           <div data-trial-review-comments></div>
           <div data-verification-browser></div>
         </section>` : ""}
-        ${task ? `<section id="trial-panel-task" role="tabpanel" aria-labelledby="trial-tab-task" data-trial-panel="task" ${sidebar.tab !== "task" ? "hidden" : ""}>${task}</section>` : ""}
-        <section id="trial-panel-trajectory" role="tabpanel" aria-labelledby="trial-tab-trajectory" data-trial-panel="trajectory" class="detail-sidebar-steps" data-detail-sidebar-steps ${sidebar.tab !== "trajectory" ? "hidden" : ""}>
+        ${task ? `<section id="${prefix}trial-panel-task" role="tabpanel" aria-labelledby="${prefix}trial-tab-task" data-trial-panel="task" ${sidebar.tab !== "task" ? "hidden" : ""}>${task}</section>` : ""}
+        <section id="${prefix}trial-panel-trajectory" role="tabpanel" aria-labelledby="${prefix}trial-tab-trajectory" data-trial-panel="trajectory" class="detail-sidebar-steps" data-detail-sidebar-steps ${sidebar.tab !== "trajectory" ? "hidden" : ""}>
           ${!hasVerification ? `<div data-trial-review-comments></div>` : ""}
-          ${trial.detail_unavailable ? `<p class="copy">${esc(t("verification_trajectory_unavailable", "Trajectory unavailable; retained verification files remain accessible."))}</p>` : renderStepsHeader(trajectory, { headingId: "detail-sidebar-steps-title" })}
+          ${trial.detail_unavailable ? `<p class="copy">${esc(t("verification_trajectory_unavailable", "Trajectory unavailable; retained verification files remain accessible."))}</p>` : renderStepsHeader(trajectory, { headingId: prefix + "detail-sidebar-steps-title" })}
           <div class="detail-sidebar-step-list" data-detail-sidebar-step-list>${renderIncompleteTrajectory(trajectory)}${renderSelectedWarnings(trial)}${steps.map(step => renderStep(step, trial, timingStats, { open: String(step?.step_id) === selectedStepId, childIds })).join("")}</div>
         </section>
-        <section id="trial-panel-info" role="tabpanel" aria-labelledby="trial-tab-info" data-trial-panel="info" class="trial-info" hidden>${renderTrialInfo(trajectory, rootMeta, detail.depth, trial)}</section>
-        <section id="trial-panel-timing" role="tabpanel" aria-labelledby="trial-tab-timing" data-trial-panel="timing" hidden></section>
+        <section id="${prefix}trial-panel-info" role="tabpanel" aria-labelledby="${prefix}trial-tab-info" data-trial-panel="info" class="trial-info" hidden>${renderTrialInfo(trajectory, rootMeta, detail.depth, trial, main ? selection.annotations : undefined)}</section>
+        <section id="${prefix}trial-panel-timing" role="tabpanel" aria-labelledby="${prefix}trial-tab-timing" data-trial-panel="timing" hidden></section>
       </div>
     </div>
   `;
-  detailSidebarSurface().open({
+  if (!main) detailSidebarSurface().open({
     ...((sidebar.pendingOpener || sidebar.pendingOpenerSelector) ? {
       opener: sidebar.pendingOpener,
       openerSelector: sidebar.pendingOpenerSelector,
@@ -212,25 +248,31 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
   sidebar.pendingOpenerSelector = null;
   bindStepToggle(target, "[data-detail-sidebar-step-list]");
   bindBlockCopyControls(target);
-  bindServeSourceStateControls(target);
-  bindTrajectoryNavigation(target, root, rootMeta);
+  if (!main) bindServeSourceStateControls(target);
+  target.querySelector("[data-open-main]")?.addEventListener("click", event => openTrialInMain(event.currentTarget, sidebar, root, rootMeta, sourceKey));
+  function selectMainTrajectory(id, stepId) {
+    selection.selectedTrajectory = { trialKey: trial.trial_key, trajectoryId: id };
+    selection.selectedStep = stepId ? { trialKey: trial.trial_key, stepId: String(stepId) } : null;
+    disposeTimingPanel(sidebar);
+    renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey, true);
+  }
+  bindTrajectoryNavigation(target, root, rootMeta, main ? selectMainTrajectory : undefined);
   if (hasVerification) {
-    if (!sidebar.verificationBrowser) sidebar.verificationBrowser = createVerificationBrowser();
-    const sourceKey = sourceKeyForTrialKey(rootMeta.trial_key) || rootMeta.verifier_evidence?.source_key;
+    if (!sidebar.verificationBrowser) sidebar.verificationBrowser = createVerificationBrowser(main ? { canRunJudge: () => false } : {});
     sidebar.verificationBrowser.setSource(sourceKey, rootMeta.verifier_evidence?.revision || rootMeta.evidence_revision || state.catalogPage?.generation);
     sidebar.verificationBrowser.attach(target.querySelector("[data-verification-browser]"));
   }
-  mountTrialReviewComments(target, rootMeta, sidebar);
+  mountTrialReviewComments(target, sourceKey, sidebar);
   target.querySelectorAll("[data-detail-sidebar-step-list] .step > summary").forEach(summary => {
     summary.addEventListener("click", event => {
       if (event.target.closest("button,a,input,select")) return;
       const row = summary.parentElement;
-      state.selectedStep = row.open ? null : { trialKey: state.selectedTrial, stepId: String(row.dataset.step) };
-      homeDetail.position({ step: state.selectedStep?.stepId });
+      selection.selectedStep = row.open ? null : { trialKey: selection.selectedTrial, stepId: String(row.dataset.step) };
+      if (!main) homeDetail.position({ step: selection.selectedStep?.stepId });
     });
   });
   const activate = (id, notify = true) => {
-    if (id !== "timing") disposeTimingPanel();
+    if (id !== "timing") disposeTimingPanel(sidebar);
     sidebar.tab = id;
     target.querySelectorAll("[data-trial-tab]").forEach(button => {
       button.setAttribute("aria-selected", String(button.dataset.trialTab === id));
@@ -243,12 +285,23 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
     if (active.right > visible.right) tablist.scrollLeft += active.right - visible.right;
     else if (active.left < visible.left) tablist.scrollLeft -= visible.left - active.left;
     target.querySelector("[data-trial-navigation]").hidden = !["trajectory", "info", "timing"].includes(id) || !target.querySelector(".trajectory-navigation");
-    if (id === "timing") loadTimingPanel(target.querySelector("[data-trial-panel=timing]"), trajectory, trial, rootMeta, detail.depth);
-    if (id === "verification") void sidebar.verificationBrowser.load(rootMeta);
-    if (id === "task") bindDetailSidebarTaskBrowser(target, rootMeta);
+    if (id === "timing") {
+      const timing = main ? {
+        tablePrefix: "main:", scope: sidebar.scope, selectedStep: selection.selectedStep,
+        latency: selection.annotations.analysis.find(item => item.trial_key === rootMeta.trial_key)?.analysis_metrics?.auto?.latency || {},
+        onStep(item) {
+          if (item?.step_id == null) return;
+          sidebar.tab = "trajectory";
+          selectMainTrajectory(item.trajectory_id || trajectory.trajectory_id, item.step_id);
+        },
+      } : undefined;
+      loadTimingPanel(sidebar, target.querySelector("[data-trial-panel=timing]"), trajectory, trial, rootMeta, detail.depth, timing);
+    }
+    if (id === "verification") void sidebar.verificationBrowser.load(rootMeta, sidebar.verificationPath);
+    if (id === "task") bindDetailSidebarTaskBrowser(target, rootMeta, sidebar);
     if (id === "trajectory") focusSelectedStep(target, selectedStepId);
-    if (notify) homeDetail.position({ tab: id });
-    renderedDetail = { node: target.firstElementChild, state: detailRenderState() };
+    if (!main && notify) homeDetail.position({ tab: id });
+    if (!main) renderedDetail = { node: target.firstElementChild, state: detailRenderState() };
   };
   const buttons = [...target.querySelectorAll("[data-trial-tab]")];
   buttons.forEach((button, index) => {
@@ -262,68 +315,38 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
   activate(sidebar.tab, tabChanged);
 }
 
-function mountTrialReviewComments(target, rootMeta, sidebar) {
+function mountTrialReviewComments(target, sourceKey, sidebar) {
   const host = target.querySelector("[data-trial-review-comments]");
   sidebar.reviewCommentsSourceKey = null;
   sidebar.reviewCommentsSync = null;
   if (!host) return;
-  const sourceKey = sourceKeyForTrialKey(rootMeta.trial_key) || state.selectedSourceKey;
   if (!sourceKey) {
     host.replaceChildren();
     return;
   }
   const catalogRow = catalogRowForSourceKey(sourceKey);
-  const initialComments = listValue(catalogRow?.review_comments);
+  const initialComments = listValue(sidebar.comments ?? catalogRow?.review_comments);
   if (!initialComments.length && !canAnnotate()) {
     host.replaceChildren();
     return;
   }
-  const box = document.createElement("details");
-  box.className = "trial-comments-bar";
-  box.open = initialComments.length > 0 || annotatorMode();
-  const summary = document.createElement("summary");
-  const title = document.createElement("span");
-  title.textContent = t("comments", "Comments");
-  const pill = document.createElement("span");
-  pill.className = "comment-count-pill";
-  pill.textContent = String(initialComments.length);
-  summary.append(title, pill);
-
-  const thread = createCommentThread({
-    comments: initialComments,
-    canCreate: canAnnotate(),
-    onCreate: async body => {
-      const next = await createSourceComment(sourceKey, body);
-      pill.textContent = String(next.length);
-      return next;
-    },
-    onUpdate: async (comment, body) => {
-      const next = await updateSourceComment(sourceKey, comment, body);
-      pill.textContent = String(next.length);
-      return next;
-    },
-    onDelete: async comment => {
-      const next = await deleteSourceComment(sourceKey, comment);
-      pill.textContent = String(next.length);
-      return next;
-    },
+  const disclosure = createCommentDisclosure(t("comments", "Comments"), {
+    comments: initialComments, canCreate: canAnnotate(),
+    onCreate: body => createSourceComment(sourceKey, body),
+    onUpdate: (comment, body) => updateSourceComment(sourceKey, comment, body),
+    onDelete: comment => deleteSourceComment(sourceKey, comment),
   });
-  box.append(summary, thread.element);
-  host.replaceChildren(box);
+  host.replaceChildren(disclosure.element);
   sidebar.reviewCommentsSourceKey = sourceKey;
-  sidebar.reviewCommentsSync = next => {
-    const items = listValue(next);
-    pill.textContent = String(items.length);
-    thread.setComments(items);
-  };
+  sidebar.reviewCommentsSync = disclosure.setComments;
 }
 
-function renderDetailSidebarTask(trial) {
+function renderDetailSidebarTask(trial, prefix = "") {
   if (trial?.adapter !== "harbor" || !trial?.task_name) return "";
   const metadata = trial.task_metadata && typeof trial.task_metadata === "object" ? trial.task_metadata : {};
   if (metadata.status === "not_configured") return "";
-  return `<section class="detail-sidebar-task" data-detail-sidebar-task aria-labelledby="detail-sidebar-task-title">
-    <div class="detail-sidebar-section-head"><div><p class="eyebrow">${esc(t("task", "Task"))}</p><h3 id="detail-sidebar-task-title">${esc(metadata.name || trial.task_name)}</h3></div><span class="chip">${esc(metadata.status || "-")}</span></div>
+  return `<section class="detail-sidebar-task" data-detail-sidebar-task aria-labelledby="${prefix}detail-sidebar-task-title">
+    <div class="detail-sidebar-section-head"><div><p class="eyebrow">${esc(t("task", "Task"))}</p><h3 id="${prefix}detail-sidebar-task-title">${esc(metadata.name || trial.task_name)}</h3></div><span class="chip">${esc(metadata.status || "-")}</span></div>
     <div class="harbor-task-browser detail-sidebar-task-browser" data-detail-sidebar-task-browser>
       <section class="harbor-files-pane" aria-label="${esc(t("harbor_files", "Files"))}">
         <div class="harbor-file-tree" data-harbor-file-tree></div>
@@ -336,9 +359,8 @@ function renderDetailSidebarTask(trial) {
   </section>`;
 }
 
-function bindDetailSidebarTaskBrowser(target, trial) {
+function bindDetailSidebarTaskBrowser(target, trial, sidebar = detailSidebarState()) {
   const root = target.querySelector("[data-detail-sidebar-task-browser]");
-  const sidebar = detailSidebarState();
   if (!root) {
     sidebar.taskBrowser?.clear();
     return;
@@ -347,6 +369,11 @@ function bindDetailSidebarTaskBrowser(target, trial) {
     sidebar.taskBrowser = createTaskBrowser({
       root,
       editable: false,
+      onScoringCommentsChange(ref, itemKey, comments) {
+        for (const reader of [mainTrial, state.detailSidebar]) {
+          if (reader !== sidebar) reader?.taskBrowser?.syncScoringComments(ref, itemKey, comments);
+        }
+      },
       loadTask: taskRef => serveApi(`/api/harbor/datasets/${encodeURIComponent(taskRef.dataset_id)}/tasks/${encodeURIComponent(taskRef.task)}`),
       readFile: (taskRef, path) => serveApi(`/api/harbor/datasets/${encodeURIComponent(taskRef.dataset_id)}/tasks/${encodeURIComponent(taskRef.task)}/files/${encodeURIComponent(path)}`),
     });
@@ -354,16 +381,23 @@ function bindDetailSidebarTaskBrowser(target, trial) {
   const metadata = trial.task_metadata && typeof trial.task_metadata === "object" ? trial.task_metadata : {};
   const taskRef = metadata.task_ref && typeof metadata.task_ref === "object" ? metadata.task_ref : null;
   const stepName = String(trial?.harbor_step?.name || "").trim();
-  const preferredPath = stepName ? `steps/${stepName}/instruction.md` : null;
+  const position = sidebar.taskPosition;
+  const preferredPath = position?.file || (stepName ? `steps/${stepName}/instruction.md` : null);
   if (!taskRef) {
     sidebar.taskBrowser.clear(t("task_files_unavailable", "Task files unavailable"));
     return;
   }
-  void sidebar.taskBrowser.loadTask(taskRef, {
+  const loading = sidebar.taskBrowser.loadTask(taskRef, {
     preferredPath,
-    preferredStep: stepName || "",
-    strictPreferred: Boolean(stepName),
-    contextKey: `${trial.trial_key || ""}\u0000${taskRef.dataset_id || ""}\u0000${taskRef.task || ""}\u0000${preferredPath || ""}`,
+    preferredStep: position?.step || stepName || "",
+    focusItemKey: position?.item,
+    resource: position?.resource,
+    strictPreferred: Boolean(preferredPath),
+    unavailableMessage: position?.file ? t("task_file_unavailable", "Task file unavailable") : undefined,
+    contextKey: `${trial.trial_key || ""}\u0000${taskRef.dataset_id || ""}\u0000${taskRef.task || ""}\u0000${stepName}`,
+  });
+  if (position) void loading.then(detail => {
+    if (detail) sidebar.taskPosition = null;
   });
 }
 
@@ -390,6 +424,7 @@ function invalidateDetailSidebarTask() {
 }
 
 export {
+  syncMainTrialComments,
   requestDetailSidebarLocation,
   closeDetailSidebar,
   detailSidebarState,

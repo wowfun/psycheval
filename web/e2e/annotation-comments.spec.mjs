@@ -39,6 +39,7 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     await login.click();
     const dialog = page.locator("[data-admin-login-dialog]");
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Close", exact: true })).toHaveText("×");
     await dialog.locator('input[name="role"][value="annotator"]').check();
     await expect(dialog.locator('input[name="user_id"]')).toBeVisible();
     await dialog.locator('input[name="user_id"]').fill("alice");
@@ -55,6 +56,58 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     // 3. Datasets -> Tasks flattened scoring-item comments CRUD + inline judge.yaml sync.
     await page.goto(`${fixture.origin}/datasets`);
     await page.locator('[data-dataset-row="native"] [data-table-column-key="id"]').click();
+    const taskRow = page.locator("[data-harbor-overview-row]").filter({ has: page.getByRole("cell", { name: "scored", exact: true }) });
+    await taskRow.locator('[data-table-column-key="task"]').click();
+    const right = page.locator('[data-sidebar-id="dataset-task"]');
+    await page.setViewportSize({ width: 390, height: 850 });
+    const originalDrawer = await right.boundingBox();
+    await page.setViewportSize({ width: 1024, height: 850 });
+    const separator = right.getByRole("separator");
+    await separator.press("ArrowRight");
+    const before = await right.boundingBox();
+    expect(before.width).toBe(Number(await separator.getAttribute("aria-valuenow")));
+    await right.locator("[data-open-main]").click();
+    const main = page.locator("#main-task-reader");
+    expect(await right.boundingBox()).toEqual(before);
+    const left = await main.boundingBox();
+    expect(left.x + left.width).toBeLessThanOrEqual(before.x);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await main.locator("[data-task-review-comments] [data-comment-composer-open]").click();
+    await main.locator("[data-comment-composer] textarea").fill("Overall task review");
+    await main.locator("[data-comment-submit]").click();
+    await expect(right.locator("[data-task-review-comments]")).toContainText("Overall task review");
+    const pinnedPath = await main.locator("[data-harbor-editor-path]").textContent();
+    await right.locator('button[title="task.toml"]').click();
+    await expect(right.locator("[data-harbor-editor-path]")).toHaveText("task.toml");
+    await expect(main.locator("[data-harbor-editor-path]")).toHaveText(pinnedPath);
+    await page.setViewportSize({ width: 390, height: 850 });
+    const phoneMain = await main.boundingBox(), phoneSidebar = await right.boundingBox();
+    expect(phoneMain.width).toBeGreaterThan(320);
+    expect(phoneSidebar.width).toBeGreaterThan(320);
+    expect(phoneMain.y + phoneMain.height).toBeLessThanOrEqual(phoneSidebar.y + 1);
+    expect(phoneSidebar.y + phoneSidebar.height).toBeLessThanOrEqual(850);
+    for (const pane of [main, right]) {
+      await expect(pane.locator("[data-harbor-editor-path]")).toBeVisible();
+      expect((await pane.locator(".harbor-editor-head").boundingBox()).width).toBeGreaterThan(250);
+    }
+    await page.locator("#main-task-list-tab").click();
+    expect(await right.boundingBox()).toEqual(phoneSidebar);
+    await page.locator("#main-task-reader-tab").click();
+    await expect(main.locator("[data-harbor-editor-path]")).toHaveText(pinnedPath);
+    await expect(right.locator("[data-harbor-editor-path]")).toHaveText("task.toml");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-workspace-route="home"]').first().click();
+    await page.locator('[data-workspace-route="datasets"]').first().click();
+    await expect(main.locator("[data-harbor-editor-path]")).toHaveText(pinnedPath);
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.locator("[data-close-main]").click();
+    expect(await right.boundingBox()).toEqual(originalDrawer);
+    await expect(right.locator("[data-harbor-editor-path]")).toHaveText("task.toml");
+    await page.setViewportSize({ width: 1024, height: 850 });
+    expect((await right.boundingBox()).width).toBe(before.width);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await right.locator("[data-sidebar-close]").click();
+    await expect(taskRow.locator("[data-task-comments-open]")).toContainText("Overall task review");
     await page.locator(".harbor-workbench-tools .toolbar-view-menu > summary").click();
     await page.locator("[data-task-flatten]").check();
     await page.locator("[data-task-flatten]").press("Escape");
@@ -151,4 +204,30 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     await contextB.close();
     await stopFixture(fixture);
   }
+});
+
+
+test("active Task readers receive another client's comments and release a renamed Task", async ({ page, request }) => {
+  test.setTimeout(45_000);
+  const fixture = await startFixture({ PEVAL_E2E_TASK_SCORING: "1", PYTHONPATH: process.cwd() });
+  try {
+    await page.goto(fixture.origin + "/datasets");
+    const row = page.locator("[data-harbor-overview-row]").filter({ has: page.getByRole("cell", { name: "scored", exact: true }) });
+    await row.locator('[data-table-column-key="task"]').click();
+    const sidebar = page.locator('[data-sidebar-id="dataset-task"]');
+    await sidebar.locator("[data-open-main]").click();
+    const main = page.locator("#main-task-reader");
+    await expect(main.locator("[data-harbor-selected-meta]")).toContainText("Saved version");
+    const base = fixture.origin + "/api/harbor/datasets/native/tasks/scored";
+    const headers = { Origin: fixture.origin };
+    expect((await request.post(base + "/comments", { headers, data: { body: "Remote review" } })).status()).toBe(201);
+    for (const pane of [sidebar, main]) {
+      await expect(pane.locator("[data-task-review-comments]")).toContainText("Remote review", { timeout: 15_000 });
+    }
+    const task = await request.get(base);
+    expect((await request.patch(base, { headers: { ...headers, "If-Match": task.headers().etag },
+      data: { new_directory: "renamed-externally" } })).status()).toBe(202);
+    await expect(main).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.locator("[data-harbor-overview]")).toContainText("renamed-externally");
+  } finally { await stopFixture(fixture); }
 });

@@ -144,8 +144,8 @@ function singleTimelineTrace(trajectory, meta) {
   return { stages: displayStages, markers: displayMarkers, model, partial: stages.filter(stage => stage.kind === "agent" || stage.kind === "tool").length < expected };
 }
 
-function timelineTrace(trajectory, meta) {
-  if (state.catalogQuery?.metric_scope === "root" || !trajectory?.subagent_trajectories?.length) return singleTimelineTrace(trajectory, meta);
+function timelineTrace(trajectory, meta, scope = state.catalogQuery?.metric_scope) {
+  if (scope === "root" || !trajectory?.subagent_trajectories?.length) return singleTimelineTrace(trajectory, meta);
   const members = [];
   const visit = (body, sidecar) => {
     members.push({ body, sidecar });

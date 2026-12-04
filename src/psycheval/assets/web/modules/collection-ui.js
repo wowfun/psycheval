@@ -1,4 +1,4 @@
-import { adminMode, esc, RENDER_OPTIONS, t } from "./shared.js";
+import { createCloseButton, adminMode, esc, RENDER_OPTIONS, t } from "./shared.js";
 import { serveApi } from "./http.js";
 import { createSidebarController } from "./sidebar.js";
 import { encodeWorkspaceLocation } from "../app/workspace-location.js";
@@ -34,13 +34,18 @@ function reportsColumn(kind) {
 }
 
 /** Page-owned content with the workspace's shared sidebar lifecycle and layout. */
-function createCollectionSidebar({ id, pageRoot, content, title, onClose = () => {} }) {
+function createCollectionSidebar({ id, pageRoot, content, title, onOpenMain = null, onClose = () => {} }) {
   let region = pageRoot.querySelector(".workspace-side-region");
   if (!region) {
     const layout = document.createElement("div"), main = document.createElement("div");
     layout.className = "workspace-content";
     main.className = "workspace-main";
-    main.append(...pageRoot.childNodes);
+    if (onOpenMain) {
+      const list = document.createElement("div");
+      list.className = "main-detail-list";
+      list.append(...pageRoot.childNodes);
+      main.append(list);
+    } else main.append(...pageRoot.childNodes);
     region = document.createElement("div");
     region.className = "workspace-side-region";
     layout.append(main, region);
@@ -50,7 +55,8 @@ function createCollectionSidebar({ id, pageRoot, content, title, onClose = () =>
   root.className = "detail-sidebar collection-sidebar";
   root.hidden = true;
   root.setAttribute("aria-label", title);
-  root.innerHTML = `<div class="collection-sidebar-panel"><header class="detail-sidebar-head"><h2>${esc(title)}</h2><button class="action-button" type="button" data-sidebar-close>${esc(t("close", "Close"))}</button></header><div class="collection-sidebar-body"></div></div>`;
+  root.innerHTML = `<div class="collection-sidebar-panel"><header class="detail-sidebar-head"><h2>${esc(title)}</h2><div class="detail-sidebar-actions">${onOpenMain ? `<button class="action-button" type="button" data-open-main>${esc(t("open_in_main", "Open in main area"))}</button>` : ""}${createCloseButton("data-sidebar-close").outerHTML}</div></header><div class="collection-sidebar-body"></div></div>`;
+  root.querySelector("[data-open-main]")?.addEventListener("click", event => onOpenMain(event.currentTarget));
   root.querySelector(".collection-sidebar-body").append(content);
   region.append(root);
   let wanted = false, lastOpen = {};

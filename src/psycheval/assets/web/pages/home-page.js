@@ -1,5 +1,7 @@
 // @ts-check
 
+import { disposeMainDetail } from "../modules/main-detail.js";
+
 import { ensureEcharts } from "../app/echarts.js";
 import { RENDER_OPTIONS, render, state } from "../modules/runtime.js";
 import {
@@ -27,8 +29,8 @@ const EMPTY_REPORT = Object.freeze({
   annotations: { notes: [], analysis: [], report_notes: [] },
 });
 
-/** @param {import("../app/workspace-app.js").PageLoaderContext} _context */
-function createHomePage(_context) {
+/** @param {import("../app/workspace-app.js").PageLoaderContext} context */
+function createHomePage(context) {
   let initialized = false;
   let pendingLocation = null;
   return {
@@ -113,6 +115,7 @@ function createHomePage(_context) {
       };
     },
     destroy() {
+      disposeMainDetail(context?.root);
       stopCatalogStatusObservation();
       disposeLeaderboardRadar();
       clearLeaderboardRenderCache();

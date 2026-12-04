@@ -29,16 +29,16 @@ function renderPhaseTiming(meta) {
   return rows.length ? `<dl class="trial-info-rows">${rows.join("")}</dl>` : "";
 }
 function renderTimelineDiagnostics(trajectory, meta, options = {}) {
-  const trace = options.trace || timelineTrace(trajectory, meta);
+  const trace = options.trace || timelineTrace(trajectory, meta, options.scope);
   const disclosure = options.disclosure || {};
   const body = trace.stages.length ? `<section class="timeline-waterfall-section">
     <div class="timeline-head"><h3>${esc(t("timeline_waterfall", "Timeline Waterfall"))}</h3><button type="button" class="action-button compact" data-timeline-expand title="${esc(t("timeline_expand", "Expand waterfall"))}" aria-label="${esc(t("timeline_expand", "Expand waterfall"))}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 3l6 6m12-6-6 6M3 21l6-6m12 6-6-6"/></svg></button></div>
     <p class="timeline-total">${esc(t("timeline_active_total", "Cumulative active duration"))}: ${trace.model.active_total_ms === null ? "—" : esc(fmtTimelineDuration(trace.model.active_total_ms))}</p>
     <p class="copy">${esc(timingCoverage(trace))}</p>${renderTimelineWaterfall(trace)}</section>
-    ${renderTimelineSection("timeline-table-section", t("timeline_detail_table", "Timeline Detail Table"), renderTimelineDetailTable(trace.stages, trace.model, options.tableId), disclosure.table)}`
+    ${renderTimelineSection("timeline-table-section", t("timeline_detail_table", "Timeline Detail Table"), renderTimelineDetailTable(trace.stages, trace.model, options.tableId, options.selectedStep), disclosure.table)}`
     : `<p class="timeline-empty">${esc(t("timeline_empty", "No timed step or tool durations available."))}</p>`;
   const phases = options.rootMeta ? renderPhaseTiming(options.rootMeta) : "";
-  const latency = options.isRoot ? renderLatencyComparison(analysisFor(meta.trial_key)?.analysis_metrics?.auto?.latency || {}) : "";
+  const latency = options.isRoot ? renderLatencyComparison(options.latency ?? analysisFor(meta.trial_key)?.analysis_metrics?.auto?.latency ?? {}) : "";
   return `<div class="timeline-diagnostics">${phases ? renderTimelineSection("timeline-phases-section", t("phase_timing", "Phase timing"), phases, disclosure.phases) : ""}${body}${latency ? renderTimelineSection("timeline-distribution-section", t("metric_group_latency", "Latency"), latency, disclosure.distribution) : ""}</div>`;
 }
 function createWaterfall(root, trace, onStep) {
@@ -77,9 +77,9 @@ function timingIdentity(trajectory, meta, scope = state.catalogQuery.metric_scop
   };
 }
 function mountTimingPanel(target, trajectory, meta, options = {}) {
-  const trace = timelineTrace(trajectory, meta);
-  const identity = timingIdentity(trajectory, meta);
-  const tableId = identity.key;
+  const trace = timelineTrace(trajectory, meta, options.scope);
+  const identity = timingIdentity(trajectory, meta, options.scope);
+  const tableId = (options.tablePrefix || "") + identity.key;
   let waterfall = null, modal = null, expanded = null, disposed = false;
   const disclosure = options.disclosure || {};
   function closeExpanded(restoreFocus = true) {
@@ -88,7 +88,7 @@ function mountTimingPanel(target, trajectory, meta, options = {}) {
     closeModalSurface(surface, { restoreFocus });
     return true;
   }
-  function openStep(item) { closeExpanded(false); openTimelineStep(item); }
+  function openStep(item) { closeExpanded(false); (options.onStep || openTimelineStep)(item); }
   function expand(opener) {
     if (modal) return;
     modal = document.createElement("div");
@@ -120,12 +120,12 @@ function mountTimingPanel(target, trajectory, meta, options = {}) {
   const table = target.querySelector(".timeline-table-section > .timeline-section-body");
   function renderTable() {
     const scrollLeft = table.querySelector(".table-wrap")?.scrollLeft || 0;
-    table.innerHTML = renderTimelineDetailTable(trace.stages, trace.model, tableId);
-    bindTimelineControls(table, trace, tableId, renderTable);
+    table.innerHTML = renderTimelineDetailTable(trace.stages, trace.model, tableId, options.selectedStep);
+    bindTimelineControls(table, trace, tableId, renderTable, openStep);
     const wrap = table.querySelector(".table-wrap");
     if (wrap) wrap.scrollLeft = scrollLeft;
   }
-  if (table) bindTimelineControls(table, trace, tableId, renderTable);
+  if (table) bindTimelineControls(table, trace, tableId, renderTable, openStep);
   for (const [key, selector] of [["table", ".timeline-table-section"], ["phases", ".timeline-phases-section"], ["distribution", ".timeline-distribution-section"]]) {
     const section = target.querySelector(selector);
     section?.addEventListener("toggle", () => { if (section.isConnected) disclosure[key] = section.open; });

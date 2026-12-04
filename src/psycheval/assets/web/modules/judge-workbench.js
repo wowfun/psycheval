@@ -41,7 +41,7 @@ function download(value) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function createJudgeWorkbench({ request }) {
+function createJudgeWorkbench({ request, canRunJudge = adminMode }) {
   let sourceKey = null, generation = 0, modal = null, active = null, refresh = null;
   const drafts = new Map();
   const base = () => `/api/judge/${encodeURIComponent(sourceKey)}`;
@@ -174,7 +174,7 @@ function createJudgeWorkbench({ request }) {
       const download = document.createElement("a"); download.className = "action-button"; download.textContent = t("download", "Download"); download.href = `${endpoint}?download=true`;
       actions.append(copy);
       if (data.can_download_files) actions.append(download);
-      if (adminMode()) actions.append(button(label("draft", "Create draft"), () => draft([id])));
+      if (canRunJudge()) actions.append(button(label("draft", "Create draft"), () => draft([id])));
       view.body.append(actions); messages(view.body, data.messages, data.truncated);
       view.body.append(details(label("attempts", "Request attempts and responses"), data.attempts));
       if (data.settings != null) view.body.append(details(label("settings", "Recorded settings"), data.settings));
@@ -202,7 +202,7 @@ function createJudgeWorkbench({ request }) {
     draw(); container.append(block);
   }
   async function draft(ids) {
-    if (!adminMode()) return;
+    if (!canRunJudge()) return;
     const view = surface(label("try_rubrics", "Try rubrics")); const key = sourceKey;
     view.status.textContent = t("loading", "Loading…");
     try {

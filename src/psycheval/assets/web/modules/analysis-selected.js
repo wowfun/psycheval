@@ -31,7 +31,7 @@ function renderSelectedUsage(trajectory, auto = {}) {
     ...autoMetricScalarRows("cost", { cost_per_1k_tokens: auto.cost?.cost_per_1k_tokens }),
   ]));
 }
-function renderTrialInfo(trajectory, rootMeta, depth = 0, sessionMeta = rootMeta) {
+function renderTrialInfo(trajectory, rootMeta, depth = 0, sessionMeta = rootMeta, annotations) {
   const provenance = rootMeta.harbor_provenance || {};
   const sessionInTree = trajectory?.session_id === trajectory?.trajectory_id && (depth
     || trajectory?.subagent_trajectories?.length
@@ -52,13 +52,14 @@ function renderTrialInfo(trajectory, rootMeta, depth = 0, sessionMeta = rootMeta
     [t("task_source", "Task source"), provenance.task_source],
     [t("regrade_source", "Regrade source"), provenance.regrade],
   ]);
-  const refresh = renderSourceRefreshControl(rootMeta.trial_key);
-  const auto = depth ? {} : analysisFor(rootMeta.trial_key)?.analysis_metrics?.auto;
+  const refresh = annotations ? "" : renderSourceRefreshControl(rootMeta.trial_key);
+  const analysis = annotations ? annotations.analysis.find(item => item.trial_key === rootMeta.trial_key) || null : analysisFor(rootMeta.trial_key);
+  const auto = depth ? {} : analysis?.analysis_metrics?.auto;
   return renderSelectedUsage(trajectory, auto)
     + informationSection(t("session", "Session"), session)
     + informationSection(t("recorded_provenance", "Recorded provenance"), source + refresh)
-    + renderSelectedAnalysis(rootMeta.trial_key)
-    + renderSelectedNotes(rootMeta.trial_key);
+    + renderSelectedAnalysis(rootMeta.trial_key, analysis)
+    + renderSelectedNotes(rootMeta.trial_key, annotations?.notes.filter(item => item.trial_key === rootMeta.trial_key));
 }
 function renderSelectedWarnings(meta) {
   const warnings = meta.warnings || [];

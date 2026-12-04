@@ -9,9 +9,8 @@ function trajectoryFamily(trajectory, meta, depth = 0, parent = null) {
   )];
 }
 
-function selectedTrajectoryDetail(trajectory, meta) {
+function selectedTrajectoryDetail(trajectory, meta, selected = state.selectedTrajectory) {
   const entries = trajectoryFamily(trajectory, meta);
-  const selected = state.selectedTrajectory;
   const entry = selected && meta?.trial_key && selected.trialKey === meta.trial_key
     ? entries.find(item => item.trajectory?.trajectory_id === selected.trajectoryId) || entries[0]
     : entries[0];
@@ -31,11 +30,11 @@ function lastAgentMessage(trajectory) {
     : "";
 }
 
-function renderTrajectoryNavigation(trajectory, meta) {
+function renderTrajectoryNavigation(trajectory, meta, selection = state.selectedTrajectory) {
   const entries = trajectoryFamily(trajectory, meta);
   const missing = (trajectory?.extra?.family?.members || []).filter(member => member.content_status === "missing");
   if (entries.length < 2 && !missing.length) return "";
-  const selected = selectedTrajectoryDetail(trajectory, meta);
+  const selected = selectedTrajectoryDetail(trajectory, meta, selection);
   const parent = selected.parent;
   const parentStep = parent?.trajectory?.steps?.find(step =>
     (step.observation?.results || []).some(result =>
@@ -63,7 +62,7 @@ function renderTrajectoryNavigation(trajectory, meta) {
     <ul class="trajectory-tree">${renderBranch(entries[0])}${missing.map(member => `<li class="copy">${esc(member.session_id || member.trajectory_id)} · ${esc(t("family_member_missing", "Evidence missing"))}</li>`).join("")}</ul>${back}</nav>`;
 }
 
-function bindTrajectoryNavigation(target, trajectory, meta) {
+function bindTrajectoryNavigation(target, trajectory, meta, onSelect) {
   const entries = trajectoryFamily(trajectory, meta);
   target?.querySelectorAll("[data-trajectory-copy]").forEach(button => {
     const entry = entries.find(item => item.trajectory?.trajectory_id === button.dataset.trajectoryCopy);
@@ -71,6 +70,7 @@ function bindTrajectoryNavigation(target, trajectory, meta) {
   });
   const select = (id, stepId = null, open = false) => {
     if (!entries.some(entry => entry.trajectory?.trajectory_id === id)) return;
+    if (onSelect) { onSelect(id, stepId); return; }
     state.selectedTrajectory = { trialKey: meta.trial_key, trajectoryId: id };
     state.selectedStep = stepId ? { trialKey: meta.trial_key, stepId: String(stepId) } : null;
     if (open) state.detailSidebar.open = true;

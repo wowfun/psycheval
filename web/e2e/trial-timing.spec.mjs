@@ -237,3 +237,19 @@ for (const surface of ["catalog", "timing table"]) {
     }
   });
 }
+
+
+test("Opening a timing step in the main Trial keeps the sidebar position", async ({ page }) => {
+  await openTrial(page);
+  await page.locator("[data-trial-tab=timing]").click();
+  await page.locator("#detail-sidebar [data-open-main]").click();
+  const main = page.locator("#main-trial-reader");
+  const right = page.locator("#detail-sidebar");
+  const row = main.locator("[data-timeline-step-id]").first();
+  const step = await row.getAttribute("data-timeline-step-id");
+  await row.click();
+  await expect(main.locator("[data-trial-panel=trajectory]")).toBeVisible();
+  await expect(main.locator(`.step[data-step="${step}"]`)).toHaveAttribute("open", "");
+  await expect(right.locator("[data-trial-panel=timing]")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("tab")).toBe("timing");
+});

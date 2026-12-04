@@ -16,8 +16,8 @@ import {
   previewKindLabel,
 } from "./media-preview.js";
 
-function createVerificationBrowser({ request = serveApi, canReveal = localFileRevealEnabled } = {}) {
-  const judge = createJudgeWorkbench({ request });
+function createVerificationBrowser({ request = serveApi, canReveal = localFileRevealEnabled, canRunJudge = adminMode } = {}) {
+  const judge = createJudgeWorkbench({ request, canRunJudge });
   const element = document.createElement("div"); element.className = "verification-browser";
   element.innerHTML = `<section class="verification-files"><input type="search" data-verification-search><div class="harbor-file-tree" data-verification-tree></div></section>
     <section class="verification-preview"><header class="verification-file-head"><strong data-verification-path></strong><span data-verification-size></span><div data-verification-actions></div></header><p class="verification-notice" data-verification-notice hidden></p><div class="verification-content" data-verification-content></div></section>`;
@@ -207,7 +207,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     const model = interpretVerificationFile(selected.path, payload.content, payload.truncated);
     const markdown = createFileMarkdown(selected.path, payload.content, payload.truncated);
     const documentView = markdown || (model ? renderVerificationDocument(model, evidence, {
-      onPrompt: judge.prompt, onTry: adminMode() ? judge.draft : null, onResume: adminMode() ? judge.draft : null,
+      onPrompt: judge.prompt, onTry: canRunJudge() ? judge.draft : null, onResume: canRunJudge() ? judge.draft : null,
     }) : null);
     const hasJson = !payload.truncated && /\.json$/i.test(selected.path);
     let json = null;
@@ -265,7 +265,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     treeRead.invalidate(); fileRead.invalidate(); tree = []; selected = null; payload = null;
     collapsed.clear(); search.value = ""; notice(""); renderTree(); renderPreview();
   }
-  async function load(meta) {
+  async function load(meta, preferredPath = null) {
     if (!sourceKey) { notice(t("verification_no_files", "No retained verification files")); return; }
     if (loaded) { syncDownloads(); return; }
     if (loading) return loading;
@@ -283,7 +283,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
         const path = preferred.find(path => tree.some(item => item.path === path && item.previewable))
           || tree.find(item => item.kind === "file" && item.previewable)?.path
           || tree.find(item => item.kind === "file")?.path;
-        const selectedFile = selectFile(tree, { defaultPath: path });
+        const selectedFile = selectFile(tree, { preferredPath, defaultPath: path });
         if (selectedFile) await open(selectedFile);
         else notice(meta?.adapter === "harbor" && meta.status === "running" ? t("verification_not_generated", "Not generated yet") : t("verification_no_files", "No retained verification files"));
       } catch (error) { if (isCurrent()) notice(error.message); }
@@ -293,7 +293,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     finally { if (loading === operation) loading = null; }
   }
   return { attach(root) { root?.replaceChildren(element); }, setSource, load,
-    clear() { setSource(null); }, open, element };
+    clear() { setSource(null); }, position: () => selected?.path, open, element };
 }
 
 export { createVerificationBrowser };

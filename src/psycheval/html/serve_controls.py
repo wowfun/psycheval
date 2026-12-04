@@ -73,10 +73,12 @@ def render_serve_home() -> str:
     <div class="workspace-description note-body" data-workspace-description hidden></div>
   <div class="workspace-content">
     <main class="workspace-main">
-      <section id="report-notes"></section>
-      <div class="workspace-main-scroll" data-workspace-main-scroll>
-        <section class="panel-stack workspace-leaderboard-region" id="leaderboard-region"></section>
-        <section class="panel-stack" id="comparison"></section>
+      <div class="main-detail-list">
+        <section id="report-notes"></section>
+        <div class="workspace-main-scroll" data-workspace-main-scroll>
+          <section class="panel-stack workspace-leaderboard-region" id="leaderboard-region"></section>
+          <section class="panel-stack" id="comparison"></section>
+        </div>
       </div>
     </main>
     <div class="workspace-side-region" id="workspace-side-region">
