@@ -10,6 +10,7 @@ from psycheval.serve.path_inputs import required_path_token, source_path_lines
 from psycheval.timezones import validate_timezone
 
 BrowserPath = Annotated[str, AfterValidator(required_path_token)]
+ScoringItemKey = Annotated[str, Field(min_length=1, max_length=1024)]
 
 
 class StrictRequest(BaseModel):

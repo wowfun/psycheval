@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from threading import RLock, Thread
+from uuid import uuid4
 
 from psycheval.state.task_catalog import TaskCatalog
 
@@ -19,6 +20,7 @@ class TaskInventory:
         self._lock = RLock()
         self._thread = None
         self._epoch = 0
+        self._comments_revision = uuid4().hex
         self._pending = False
         self._full_pending = False
         self._active_full = False
@@ -67,12 +69,17 @@ class TaskInventory:
             ],
         }
 
+    def comments_changed(self):
+        with self._lock:
+            self._comments_revision = uuid4().hex
+
     def status(self):
         with self._lock:
             generation = self.cache.generation(self._configs)
             checking = self._thread is not None or bool(self._mutations)
             return {
                 "generation": generation,
+                "comments_revision": self._comments_revision,
                 "checking": checking,
                 "stale": bool(generation and (checking or self._error)),
                 "error": self._error,

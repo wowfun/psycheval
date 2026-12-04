@@ -23,7 +23,7 @@ consumes the relocatable Harbor integration. See the [Jobs contract](reference/j
 services return native results; the serve boundary adds workspace Trial links.
 `state.collections` owns workspace Dataset/Job notes and Job archival overlays;
 source discovery consumes that archival state before reading Trial directories.
-`state.comments` owns workspace-owned plain-text comment threads for Dataset
+`state.comments` owns workspace-owned plain-text comment threads for Dataset Tasks, their
 scoring items and retained-source scoring results, including file leases,
 concurrency checks, and author ownership rules; `serve.comments` owns their HTTP
 routes and catalog/task invalidation boundaries.

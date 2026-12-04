@@ -1,4 +1,4 @@
-"""Workspace-owned plain-text comment threads for scoring items and Trial results."""
+"""Workspace-owned plain-text comment threads for Tasks, scoring items and Trial results."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import tomllib
 import unicodedata
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -278,11 +280,33 @@ def _check_file_size(payload: dict[str, Any]) -> None:
         )
 
 
-def attach_task_scoring_comments(
+@dataclass
+class TaskThreads:
+    items: dict[str, list[dict[str, Any]]] = dataclass_field(default_factory=dict)
+    task_comments: list[dict[str, Any]] = dataclass_field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.items or self.task_comments)
+
+    def thread(self, item_key: str | None) -> list[dict[str, Any]]:
+        return self.task_comments if item_key is None else self.items.get(item_key, [])
+
+    def replace(self, item_key: str | None, comments: list[dict[str, Any]]) -> None:
+        if item_key is None:
+            self.task_comments = comments
+        elif comments:
+            self.items[item_key] = comments
+        else:
+            self.items.pop(item_key, None)
+
+
+def attach_task_comments(
     task_summary: dict[str, Any],
-    task_comments: dict[str, list[dict[str, Any]]],
+    threads: TaskThreads | None,
 ) -> dict[str, Any]:
-    """Return a shallow copy of task_summary with scoring-item comments merged."""
+    """Return a shallow copy of task_summary with Task and scoring-item comments merged."""
+    threads = threads or TaskThreads()
+    task_comments = threads.items
     raw_items = task_summary.get("scoring_items")
     items = raw_items if isinstance(raw_items, list) else []
     attached_items = []
@@ -301,6 +325,7 @@ def attach_task_scoring_comments(
             key: list(value) for key, value in task_comments.items() if value
         },
         "scoring_comment_count": total,
+        "task_comments": threads.task_comments,
     }
 
 
@@ -402,23 +427,26 @@ def _validate_task_segment(task_directory: str) -> str:
     return name
 
 
-def _extract_scoring_items(data: Any) -> dict[str, Any] | None:
+def _split_task_threads(data: Any, *, strict: bool) -> tuple[dict, Any] | None:
     if not isinstance(data, dict):
         return None
-    if "schema_version" in data:
-        if data.get("schema_version") != COMMENT_SCHEMA_VERSION or not isinstance(
-            data.get("items"), dict
+    versioned = "schema_version" in data
+    if versioned and data["schema_version"] != COMMENT_SCHEMA_VERSION:
+        return None
+    wrapped = isinstance(data.get("items"), dict) or set(data) == {"task_comments"}
+    if versioned or wrapped:
+        if not versioned and data.keys() - {"items", "task_comments"}:
+            return None
+        items = data.get("items", {}) if "task_comments" in data else data.get("items")
+        if not isinstance(items, dict):
+            return None
+        if (strict or not versioned) and not all(
+            isinstance(value, list) for value in items.values()
         ):
             return None
-        return data["items"]
-    if (
-        set(data) == {"items"}
-        and isinstance(data["items"], dict)
-        and all(isinstance(value, list) for value in data["items"].values())
-    ):
-        return data["items"]
+        return items, data.get("task_comments", [])
     if all(isinstance(value, list) for value in data.values()):
-        return data
+        return data, []
     return None
 
 
@@ -428,7 +456,7 @@ def _store_lock_path(workspace: Path, filename: str) -> Path:
     return safe_path(lock_root, filename)
 
 
-class ScoringCommentStore:
+class TaskCommentStore:
     """Per-Task comment store at .peval/datasets/<dataset>/<task>/scoring_comments.json."""
 
     def __init__(self, workspace: Path) -> None:
@@ -452,7 +480,7 @@ class ScoringCommentStore:
     def _lock_path(self) -> Path:
         return _store_lock_path(self.workspace, SCORING_COMMENTS_LOCK)
 
-    def lease(self, label: str = "Scoring comment update"):
+    def lease(self, label: str = "Task comment update"):
         return blocking_file_lease(self._lock_path(), label=label)
 
     def _remove_empty_dataset_dirs(self, leaf: Path) -> None:
@@ -465,40 +493,43 @@ class ScoringCommentStore:
                 break
             current = current.parent
 
-    def _read_target(
-        self, target: Path, *, strict: bool = False
-    ) -> dict[str, list[dict[str, Any]]]:
+    def _read_target(self, target: Path, *, strict: bool = False) -> TaskThreads:
         try:
             raw = read_bytes(target, COMMENTS_FILE_MAX_BYTES)
         except FileNotFoundError:
-            return {}
+            return TaskThreads()
         except (OSError, ValueError) as exc:
             if strict:
-                raise ValueError(f"Invalid scoring comments overlay: {exc}") from exc
-            return {}
+                raise ValueError(f"Invalid Task comments overlay: {exc}") from exc
+            return TaskThreads()
         try:
             data = json.loads(raw)
         except (ValueError, UnicodeError) as exc:
             if strict:
-                raise ValueError("Scoring comments overlay is not valid JSON") from exc
-            return {}
-        raw_items = _extract_scoring_items(data)
-        if raw_items is None:
+                raise ValueError("Task comments overlay is not valid JSON") from exc
+            return TaskThreads()
+        threads = _split_task_threads(data, strict=strict)
+        if threads is None:
             if strict:
-                raise ValueError("Invalid scoring comments overlay structure")
-            return {}
+                raise ValueError("Invalid Task comments overlay structure")
+            return TaskThreads()
         result: dict[str, list[dict[str, Any]]] = {}
+        raw_items, whole = threads
         for item_key, raw_comments in raw_items.items():
             if not isinstance(item_key, str):
                 continue
             parsed = _parse_comment_list(raw_comments)
             if parsed:
                 result[item_key] = parsed
-        return result
+        if not isinstance(whole, list):
+            if strict:
+                raise ValueError("Invalid Task comments array")
+            whole = []
+        return TaskThreads(result, _parse_comment_list(whole))
 
-    def _read_task_raw(
+    def read_threads(
         self, dataset_key: str, task_directory: str, *, strict: bool = False
-    ) -> dict[str, list[dict[str, Any]]]:
+    ) -> TaskThreads:
         return self._read_target(
             self._task_file_path(dataset_key, task_directory), strict=strict
         )
@@ -506,31 +537,33 @@ class ScoringCommentStore:
     def _write_target(
         self,
         target: Path,
-        items: dict[str, list[dict[str, Any]]],
+        threads: TaskThreads,
     ) -> None:
         cleaned = {
             item_key: [_strip_revision(comment) for comment in comments]
-            for item_key, comments in items.items()
+            for item_key, comments in threads.items.items()
             if comments
         }
-        if not cleaned:
+        if not cleaned and not threads.task_comments:
             target.unlink(missing_ok=True)
             self._remove_empty_dataset_dirs(target.parent)
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         payload = {"schema_version": COMMENT_SCHEMA_VERSION, "items": cleaned}
+        if threads.task_comments:
+            payload["task_comments"] = [
+                _strip_revision(c) for c in threads.task_comments
+            ]
         _check_file_size(payload)
         write_json(target, payload)
 
-    def read_dataset(
-        self, dataset_key: str
-    ) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    def read_dataset(self, dataset_key: str) -> dict[str, TaskThreads]:
         dataset_dir = self._dataset_dir(dataset_key)
         try:
             entries = sorted(dataset_dir.iterdir(), key=lambda item: item.name)
         except (FileNotFoundError, OSError):
             return {}
-        result: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        result: dict[str, TaskThreads] = {}
         for entry in entries:
             if entry.is_symlink() or not entry.is_dir():
                 continue
@@ -546,7 +579,7 @@ class ScoringCommentStore:
     def read_task(
         self, dataset_key: str, task_directory: str
     ) -> dict[str, list[dict[str, Any]]]:
-        return self._read_task_raw(dataset_key, task_directory, strict=False)
+        return self.read_threads(dataset_key, task_directory).items
 
     def move_task_comments_locked(
         self, dataset_key: str, old_task: str, new_task: str
@@ -555,23 +588,36 @@ class ScoringCommentStore:
         new_name = _validate_task_segment(new_task)
         if old_name == new_name:
             return
+
+        def read_for_move(path: Path) -> TaskThreads:
+            try:
+                return self._read_target(path, strict=True)
+            except ValueError as exc:
+                relative = path.relative_to(self.workspace).as_posix()
+                raise ValueError(
+                    f"Repair {relative} before renaming the Task: {exc}"
+                ) from exc
+
         old_file = self._task_file_path(dataset_key, old_name)
-        if not old_file.exists():
-            return
         new_file = self._task_file_path(dataset_key, new_name)
-        old_items = self._read_target(old_file, strict=False)
+        old_items = read_for_move(old_file)
+        merged = read_for_move(new_file)
         if not old_items:
-            old_file.unlink(missing_ok=True)
-            self._remove_empty_dataset_dirs(old_file.parent)
+            if old_file.exists():
+                old_file.unlink()
+                self._remove_empty_dataset_dirs(old_file.parent)
             return
-        merged = self._read_target(new_file, strict=False)
-        for item_key, comments in old_items.items():
-            existing = merged.setdefault(item_key, [])
+        for item_key, comments in [
+            (None, old_items.task_comments),
+            *old_items.items.items(),
+        ]:
+            existing = merged.thread(item_key)
             seen_ids = {item["id"] for item in existing}
             for comment in comments:
                 if comment["id"] not in seen_ids:
                     existing.append(comment)
                     seen_ids.add(comment["id"])
+            merged.replace(item_key, existing)
         self._write_target(new_file, merged)
         old_file.unlink(missing_ok=True)
         self._remove_empty_dataset_dirs(old_file.parent)
@@ -583,12 +629,12 @@ class ScoringCommentStore:
         new_name = _validate_task_segment(new_task)
         if old_name == new_name:
             return
-        with self.lease("Scoring comment move"):
+        with self.lease("Task comment move"):
             self.move_task_comments_locked(dataset_key, old_name, new_name)
 
     def delete_task_comments(self, dataset_key: str, task_directory: str) -> None:
         target = self._task_file_path(dataset_key, task_directory)
-        with self.lease("Scoring comment delete"):
+        with self.lease("Task comment delete"):
             if not target.exists():
                 return
             target.unlink(missing_ok=True)
@@ -598,30 +644,30 @@ class ScoringCommentStore:
         self,
         dataset_key: str,
         task_directory: str,
-        item_key: str,
+        item_key: str | None,
         body: str,
         *,
         author_id: str,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         validated = validate_comment_body(body)
         target = self._task_file_path(dataset_key, task_directory)
-        with self.lease("Scoring comment update"):
-            item_map = self._read_target(target, strict=True)
+        with self.lease("Task comment update"):
+            threads = self._read_target(target, strict=True)
             created, updated_list = _append_comment(
-                item_map.get(item_key, []),
+                threads.thread(item_key),
                 validated,
                 author_id=author_id,
-                target_label="scoring item",
+                target_label="Task" if item_key is None else "scoring item",
             )
-            item_map[item_key] = updated_list
-            self._write_target(target, item_map)
+            threads.replace(item_key, updated_list)
+            self._write_target(target, threads)
             return created, list(updated_list)
 
     def update_comment(
         self,
         dataset_key: str,
         task_directory: str,
-        item_key: str,
+        item_key: str | None,
         comment_id: str,
         body: str,
         *,
@@ -631,25 +677,25 @@ class ScoringCommentStore:
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         validated = validate_comment_body(body)
         target = self._task_file_path(dataset_key, task_directory)
-        with self.lease("Scoring comment update"):
-            item_map = self._read_target(target, strict=True)
+        with self.lease("Task comment update"):
+            threads = self._read_target(target, strict=True)
             updated, updated_list = _edit_comment(
-                item_map.get(item_key, []),
+                threads.thread(item_key),
                 comment_id,
                 validated,
                 role=role,
                 user_id=user_id,
                 expected_revision=expected_revision,
             )
-            item_map[item_key] = updated_list
-            self._write_target(target, item_map)
+            threads.replace(item_key, updated_list)
+            self._write_target(target, threads)
             return updated, list(updated_list)
 
     def delete_comment(
         self,
         dataset_key: str,
         task_directory: str,
-        item_key: str,
+        item_key: str | None,
         comment_id: str,
         *,
         role: str,
@@ -657,17 +703,17 @@ class ScoringCommentStore:
         expected_revision: str,
     ) -> list[dict[str, Any]]:
         target = self._task_file_path(dataset_key, task_directory)
-        with self.lease("Scoring comment update"):
-            item_map = self._read_target(target, strict=True)
+        with self.lease("Task comment update"):
+            threads = self._read_target(target, strict=True)
             remaining = _remove_comment(
-                item_map.get(item_key, []),
+                threads.thread(item_key),
                 comment_id,
                 role=role,
                 user_id=user_id,
                 expected_revision=expected_revision,
             )
-            item_map[item_key] = remaining
-            self._write_target(target, item_map)
+            threads.replace(item_key, remaining)
+            self._write_target(target, threads)
             return remaining
 
 

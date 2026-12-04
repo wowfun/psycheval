@@ -26,8 +26,8 @@ from psycheval.state.collections import (
     directory_identity,
 )
 from psycheval.state.comments import (
-    ScoringCommentStore,
-    attach_task_scoring_comments,
+    TaskCommentStore,
+    attach_task_comments,
     resolve_dataset_comment_key,
 )
 from psycheval.state.jobs import managed_config
@@ -87,12 +87,12 @@ class WorkspaceCollections:
                 dataset_id=dataset.id,
                 dataset_format=dataset.format,
             )
-            dataset_comments = ScoringCommentStore(self.workspace).read_dataset(
+            dataset_comments = TaskCommentStore(self.workspace).read_dataset(
                 dataset_key
             )
             projected["tasks"] = [
-                attach_task_scoring_comments(
-                    task, dataset_comments.get(str(task.get("directory") or ""), {})
+                attach_task_comments(
+                    task, dataset_comments.get(str(task.get("directory") or ""))
                 )
                 for task in projected.get("tasks", [])
                 if isinstance(task, dict)
@@ -119,7 +119,10 @@ class WorkspaceCollections:
                     projected.pop(field, None)
             items.append(projected)
         return {
-            **{key: inventory[key] for key in ("generation", "checking", "stale")},
+            **{
+                key: inventory[key]
+                for key in ("generation", "checking", "stale", "comments_revision")
+            },
             "error": inventory.get("error")
             if role == "admin"
             else ("Dataset unavailable" if inventory.get("error") else None),

@@ -37,6 +37,7 @@ from psycheval.serve.api_http import (
     operation_payload,
     operation_response,
 )
+from psycheval.serve.api_models import ScoringItemKey
 from psycheval.serve.api_support import harbor_workspace, writable_runtime
 from psycheval.serve.harbor_workspace import HarborWorkspaceError, config_revision
 from psycheval.serve.summary_xlsx import EXCEL_CONTENT_TYPE
@@ -119,6 +120,7 @@ TASK_COLUMNS = {
     "rule_count": ("task_rules", "Rules"),
     "rubric_count": ("task_rubrics", "Rubrics"),
     "scoring_item_count": ("task_scoring_items", "Scoring items"),
+    "task_comments": ("task_comments", "Task comments"),
     "scoring_comment_count": ("scoring_comments", "Scoring comments"),
 }
 ITEM_COLUMNS = {
@@ -179,14 +181,14 @@ def task_summary(rows: list[dict[str, Any]], group_by: str) -> list[dict[str, An
 
 def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, Any]]:
     from psycheval.state.comments import (
-        ScoringCommentStore,
-        attach_task_scoring_comments,
+        TaskCommentStore,
+        attach_task_comments,
         resolve_dataset_comment_key,
     )
 
     config_path = getattr(library, "config_path", None)
     comment_store = (
-        ScoringCommentStore(config_path.parent) if config_path is not None else None
+        TaskCommentStore(config_path.parent) if config_path is not None else None
     )
     harbor_datasets = getattr(getattr(library, "config", None), "harbor_datasets", ())
     datasets = {}
@@ -211,8 +213,8 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
                 else {}
             )
             datasets[ref.dataset_id] = {
-                task["directory"]: attach_task_scoring_comments(
-                    task, dataset_comments.get(str(task.get("directory") or ""), {})
+                task["directory"]: attach_task_comments(
+                    task, dataset_comments.get(str(task.get("directory") or ""))
                 )
                 for task in projected["datasets"][0]["tasks"]
             }
@@ -363,6 +365,7 @@ def build_task_export(
                     "pass_criteria",
                     "fail_criteria",
                     "scope_limits",
+                    "task_comments",
                     "scoring_comments",
                 }
                 else 24,
@@ -375,7 +378,9 @@ def build_task_export(
                         value = messages["summary_overall"]
                     elif value is None:
                         value = messages["task_group_unset"]
-                if key == "scoring_comments" and isinstance(value, list):
+                if key in {"task_comments", "scoring_comments"} and isinstance(
+                    value, list
+                ):
                     from psycheval.state.comments import format_comments_for_export
 
                     value = format_comments_for_export(value)
@@ -425,8 +430,9 @@ def register_task_table_routes(app: FastAPI) -> None:
                 dataset_id, task, body.count, expected_revision=expected
             )
             runtime.set_config(config)
-            return harbor_workspace(runtime.store, runtime).task_scoring(
-                dataset_id, task
+            library = harbor_workspace(runtime.store, runtime)
+            return library.commented_task(
+                dataset_id, task, library.task_scoring(dataset_id, task)
             )
 
         result = runtime.mutate_with_background_reconcile(
@@ -466,7 +472,8 @@ def register_task_table_routes(app: FastAPI) -> None:
         expected = expect_revision(if_match, current_revision)
 
         def update():
-            return harbor_workspace(runtime.store, runtime).set_task_metadata(
+            library = harbor_workspace(runtime.store, runtime)
+            summary = library.set_task_metadata(
                 dataset_id,
                 task,
                 body.key,
@@ -474,6 +481,7 @@ def register_task_table_routes(app: FastAPI) -> None:
                 expected_revision=expected,
                 overwrite=True,
             )
+            return library.commented_task(dataset_id, task, summary)
 
         result = runtime.mutate_with_background_reconcile(
             "harbor-task-metadata",

@@ -388,17 +388,19 @@ class HarborWorkspace:
         target = root / new_name
         if target.exists():
             raise HarborConflictError(f"Task directory already exists: {new_name}")
-        from psycheval.state.comments import ScoringCommentStore
+        from psycheval.state.comments import TaskCommentStore
 
         dataset_key = self._dataset_comment_key(dataset)
-        store = ScoringCommentStore(self.config_path.parent)
-        with store.lease("Scoring comment move"):
+        store = TaskCommentStore(self.config_path.parent)
+        with store.lease("Task comment move"):
             source.replace(target)
             try:
                 store.move_task_comments_locked(dataset_key, source.name, new_name)
-            except Exception:
+            except Exception as exc:
                 if target.exists() and not source.exists():
                     target.replace(source)
+                if isinstance(exc, ValueError):
+                    raise HarborConflictError(str(exc)) from exc
                 raise
         return self.task_detail(dataset_id, new_name)
 
@@ -497,10 +499,10 @@ class HarborWorkspace:
             ) from exc
         original_name = str(metadata["directory"])
         if original_name != target_name:
-            from psycheval.state.comments import ScoringCommentStore
+            from psycheval.state.comments import TaskCommentStore
 
             dataset_key = self._dataset_comment_key(dataset)
-            ScoringCommentStore(self.config_path.parent).move_task_comments(
+            TaskCommentStore(self.config_path.parent).move_task_comments(
                 dataset_key, original_name, target_name
             )
         return self.task_detail(dataset_id, target_name)
@@ -520,10 +522,10 @@ class HarborWorkspace:
         shutil.rmtree(entry)
         if original_dir and not (root / original_dir).exists():
             if not self._other_trash_references_directory(root, original_dir):
-                from psycheval.state.comments import ScoringCommentStore
+                from psycheval.state.comments import TaskCommentStore
 
                 dataset_key = self._dataset_comment_key(dataset)
-                ScoringCommentStore(self.config_path.parent).delete_task_comments(
+                TaskCommentStore(self.config_path.parent).delete_task_comments(
                     dataset_key, original_dir
                 )
         return {"dataset_id": dataset_id, "entry_id": entry_id}
@@ -540,10 +542,10 @@ class HarborWorkspace:
         task_dir = self._task_path(root, task)
         self._expect_revision(task_dir, expected_revision)
         shutil.rmtree(task_dir)
-        from psycheval.state.comments import ScoringCommentStore
+        from psycheval.state.comments import TaskCommentStore
 
         dataset_key = self._dataset_comment_key(dataset)
-        ScoringCommentStore(self.config_path.parent).delete_task_comments(
+        TaskCommentStore(self.config_path.parent).delete_task_comments(
             dataset_key, task_dir.name
         )
         return {"dataset_id": dataset_id, "task": task}
@@ -606,6 +608,32 @@ class HarborWorkspace:
             }
         return dataset_key, task_dir.name, valid_keys
 
+    def commented_task(
+        self,
+        dataset_id: str,
+        task: str,
+        summary: dict[str, Any],
+        *,
+        resolved: ResolvedHarborDataset | None = None,
+    ) -> dict[str, Any]:
+        from psycheval.state.comments import TaskCommentStore, attach_task_comments
+
+        dataset = self._dataset(dataset_id)
+        source_root = (
+            resolved.source_root
+            if resolved
+            else locate_harbor_dataset(dataset.path, dataset.format)[0]
+        )
+        dataset_key = self._dataset_comment_key(
+            dataset,
+            source_root=source_root,
+            manifest=resolved.manifest if resolved else None,
+        )
+        threads = TaskCommentStore(self.config_path.parent).read_threads(
+            dataset_key, task
+        )
+        return attach_task_comments(summary, threads)
+
     def task_location(self, dataset_id: str, task: str) -> dict[str, Path]:
         dataset = self._dataset(dataset_id)
         self._validate_dataset_directory(Path(dataset.path))
@@ -622,18 +650,9 @@ class HarborWorkspace:
             root = resolved.task_root
             task_dir = self._task_path(root, task)
             summary = self._task_projection(dataset, task_dir, resolved)
-        from psycheval.state.comments import (
-            ScoringCommentStore,
-            attach_task_scoring_comments,
+        summary = self.commented_task(
+            dataset_id, task_dir.name, summary, resolved=resolved
         )
-
-        dataset_key = self._dataset_comment_key(
-            dataset, source_root=resolved.source_root, manifest=resolved.manifest
-        )
-        task_comments = ScoringCommentStore(self.config_path.parent).read_task(
-            dataset_key, str(summary.get("directory") or task)
-        )
-        summary = attach_task_scoring_comments(summary, task_comments)
         tree = self._file_tree(task_dir, editable=not resolved.read_only)
         return {
             "dataset_id": dataset_id,
@@ -1061,6 +1080,7 @@ class HarborWorkspace:
         *,
         expected_revision: str,
         overwrite: bool = True,
+        item_keys: list[str] | None = None,
     ) -> dict[str, Any]:
         dataset = self._dataset(dataset_id)
         resolved = self._resolved_dataset(dataset)
@@ -1069,12 +1089,22 @@ class HarborWorkspace:
         self._expect_revision(task_dir, expected_revision)
         config_path = self._safe_task_file(task_dir, "task.toml", must_exist=True)
         content = _read_regular_file(config_path, limit=TEXT_EDIT_LIMIT)
+        if item_keys is not None:
+            scoring = self._task_scoring(dataset, task_dir)
+            valid_keys = {item["key"] for item in scoring["scoring_items"]}
+            if value is None:
+                valid_keys.update(
+                    item["key"] for item in scoring.get("orphaned_item_metadata", ())
+                )
+            if not item_keys or not set(item_keys) <= valid_keys:
+                raise HarborWorkspaceError("Scoring item not found in Task")
         try:
             updated, changed = update_task_toml_metadata(
                 content,
                 key,
                 value,
                 overwrite=overwrite,
+                item_keys=item_keys,
                 max_bytes=TEXT_EDIT_LIMIT,
             )
         except ValueError as exc:

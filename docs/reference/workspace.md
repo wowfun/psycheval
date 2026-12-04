@@ -217,7 +217,8 @@ still discovered automatically with inferred types. Creating a column with an
 optional default value batch-writes only editable Tasks without overwriting
 existing values; leaving the default blank displays an empty column whose values
 persist when individual cells are edited. Inline cell edits require the Task's
-current revision (`If-Match`), preserve drafts on revision conflicts with a
+current revision (`If-Match`). Metadata and manual rule-count responses include
+the current Task and scoring-item comment threads. Cell edits preserve drafts on revision conflicts with a
 current-value preview, and remove the key from `[metadata]` when cleared.
 Deleting a custom column removes its browser preference and, when confirmed for
 populated keys, batch-removes the key from editable Tasks' `task.toml`. Guests
@@ -798,7 +799,7 @@ self-asserted attribution rather than per-user cryptographic authentication.
 
 Guests receive allowlisted, path-safe projections and read-only exports.
 Annotators receive the same path-safe projections as guests plus CRUD access only
-to workspace-overlay scoring-item comments and Trial scoring-result comments
+to workspace-overlay Task comments, scoring-item comments and Trial scoring-result comments
 (restricted to editing or deleting comments matching their own annotator
 `user_id`); configuration, source paths, Task/Dataset file edits, `task.toml`
 metadata writes, Trial notes/tags/state edits, Job execution, Judge runs, ACP

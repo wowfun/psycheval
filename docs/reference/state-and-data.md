@@ -251,10 +251,18 @@ path, moving a Dataset or sharing `.peval/datasets/` across machines preserves
 its comments, and read-only WorkBuddy Datasets support scoring-item comments
 identically to native Harbor Datasets without affecting Task content digests.
 Renaming a Task moves its comment file to the new `<task>` directory under the
-comment store lease, rolling back the rename if the comment move fails. Archiving
+comment store lease, rolling back the rename if the comment move fails. An
+unreadable source or destination overlay blocks the rename with a conflict that
+identifies the file to repair before retrying. Archiving
 a Task to trash preserves its comments for restore; permanently deleting a Task,
 or purging a trashed Task when no active or other trashed Task shares that
 directory name, removes its scoring-comment overlay.
+The same envelope stores the whole-Task thread in a separate `task_comments`
+array. A file containing only `{"task_comments": [...]}` is a whole-Task
+thread. Either thread may be omitted in the envelope. A Task may have whole-Task
+comments even when it has no scoring items. Both threads participate in the
+same lease, lifecycle and cleanup. The Task comments endpoint under the Task
+resource exposes collection GET/POST and revision-checked member PATCH/DELETE.
 Scoring-item comments are merged into Dataset inventories, Task detail, and
 flattened Task exports at read time.
 

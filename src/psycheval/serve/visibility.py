@@ -300,6 +300,7 @@ def _project_harbor_task_summary(value: dict[str, Any]) -> dict[str, Any]:
                 "rule_count_source",
                 "scoring_items",
                 "scoring_paths",
+                "task_comments",
                 "scoring_comments",
                 "scoring_comment_count",
             )

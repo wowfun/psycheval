@@ -1,10 +1,10 @@
-"""HTTP routes for workspace-overlay scoring-item and Trial review comments."""
+"""HTTP routes for workspace-overlay Task, scoring-item, and Trial review comments."""
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi import Depends, FastAPI, Header, Request
 from pydantic import Field
 
 from psycheval.serve.access import SessionIdentity
@@ -21,30 +21,36 @@ from psycheval.serve.api_http import (
     if_match_value,
     json_response,
 )
-from psycheval.serve.api_models import StrictRequest
+from psycheval.serve.api_models import ScoringItemKey, StrictRequest
 from psycheval.serve.api_support import harbor_workspace, writable_runtime
 from psycheval.serve.runtime import ServeRuntime
 from psycheval.state.comments import (
     CommentConflict,
     CommentForbidden,
     CommentNotFound,
-    ScoringCommentStore,
     SourceCommentStore,
+    TaskCommentStore,
 )
 
+COMMENT_WRITE_ERRORS = (CommentConflict, CommentForbidden, CommentNotFound, ValueError)
 
-class ScoringCommentCreateRequest(StrictRequest):
-    item_key: str = Field(min_length=1, max_length=1024)
+
+class CommentWriteRequest(StrictRequest):
     body: str = Field(min_length=1)
 
 
-class ScoringCommentUpdateRequest(StrictRequest):
-    item_key: str = Field(min_length=1, max_length=1024)
-    body: str = Field(min_length=1)
+class ScoringCommentWriteRequest(CommentWriteRequest):
+    item_key: ScoringItemKey
 
 
-class SourceCommentWriteRequest(StrictRequest):
-    body: str = Field(min_length=1)
+def _task_comment_response(runtime, comments, *, comment=None, status=200, **target):
+    runtime.task_inventory.comments_changed()
+    payload = {**target, "comments": comments}
+    headers = {"X-Peval-Invalidations": "tasks"}
+    if comment is not None:
+        payload["comment"] = comment
+        headers["ETag"] = etag(comment["revision"])
+    return json_response(payload, status=status, headers=headers)
 
 
 def _translate_comment_error(exc: Exception) -> ProblemException:
@@ -62,15 +68,26 @@ def register_comment_routes(app: FastAPI) -> None:
     annotator_mutation = [Depends(mutation_guard)]
     scoring_base = "/api/harbor/datasets/{dataset_id}/tasks/{task}/scoring-comments"
 
+    def task_store(
+        runtime: ServeRuntime,
+        dataset_id: str,
+        task: str,
+        *,
+        item_key: str | None = None,
+    ):
+        workspace = harbor_workspace(runtime.store, runtime)
+        key, name, valid_keys = workspace.resolve_task_for_comments(
+            dataset_id, task, include_scoring_keys=item_key is not None
+        )
+        if item_key is not None and item_key not in valid_keys:
+            raise ProblemException(404, "Scoring item not found in Task")
+        return TaskCommentStore(runtime.store.paths.root), key, name
+
     @app.get(scoring_base)
     @access(GUEST_ACCESS)
     def list_scoring_comments(request: Request, dataset_id: str, task: str) -> Any:
         runtime: ServeRuntime = request.app.state.runtime
-        workspace = harbor_workspace(runtime.store, runtime)
-        dataset_key, task_name, _ = workspace.resolve_task_for_comments(
-            dataset_id, task
-        )
-        store = ScoringCommentStore(runtime.store.paths.root)
+        store, dataset_key, task_name = task_store(runtime, dataset_id, task)
         comments = store.read_task(dataset_key, task_name)
         return json_response(
             {
@@ -86,18 +103,14 @@ def register_comment_routes(app: FastAPI) -> None:
         request: Request,
         dataset_id: str,
         task: str,
-        body: ScoringCommentCreateRequest,
+        body: ScoringCommentWriteRequest,
         identity: Annotated[SessionIdentity, Depends(require_annotator)],
     ) -> Any:
         runtime = writable_runtime(request)
-        workspace = harbor_workspace(runtime.store, runtime)
-        dataset_key, task_name, valid_keys = workspace.resolve_task_for_comments(
-            dataset_id, task, include_scoring_keys=True
+        store, dataset_key, task_name = task_store(
+            runtime, dataset_id, task, item_key=body.item_key
         )
-        if body.item_key not in valid_keys:
-            raise ProblemException(404, "Scoring item not found in Task")
         assert identity.user_id is not None
-        store = ScoringCommentStore(runtime.store.paths.root)
         try:
             created, comments = store.add_comment(
                 dataset_key,
@@ -106,21 +119,16 @@ def register_comment_routes(app: FastAPI) -> None:
                 body.body,
                 author_id=identity.user_id,
             )
-        except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
+        except COMMENT_WRITE_ERRORS as exc:
             raise _translate_comment_error(exc) from exc
-        return json_response(
-            {
-                "dataset_id": dataset_id,
-                "task": task_name,
-                "item_key": body.item_key,
-                "comment": created,
-                "comments": comments,
-            },
+        return _task_comment_response(
+            runtime,
+            comments,
+            comment=created,
             status=201,
-            headers={
-                "ETag": etag(created["revision"]),
-                "X-Peval-Invalidations": "tasks",
-            },
+            dataset_id=dataset_id,
+            task=task_name,
+            item_key=body.item_key,
         )
 
     @app.patch(scoring_base + "/{comment_id}", dependencies=annotator_mutation)
@@ -130,17 +138,13 @@ def register_comment_routes(app: FastAPI) -> None:
         dataset_id: str,
         task: str,
         comment_id: str,
-        body: ScoringCommentUpdateRequest,
+        body: ScoringCommentWriteRequest,
         identity: Annotated[SessionIdentity, Depends(require_annotator)],
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> Any:
         runtime = writable_runtime(request)
         expected = if_match_value(if_match)
-        workspace = harbor_workspace(runtime.store, runtime)
-        dataset_key, task_name, _ = workspace.resolve_task_for_comments(
-            dataset_id, task
-        )
-        store = ScoringCommentStore(runtime.store.paths.root)
+        store, dataset_key, task_name = task_store(runtime, dataset_id, task)
         try:
             updated, comments = store.update_comment(
                 dataset_key,
@@ -152,20 +156,15 @@ def register_comment_routes(app: FastAPI) -> None:
                 user_id=identity.user_id,
                 expected_revision=expected,
             )
-        except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
+        except COMMENT_WRITE_ERRORS as exc:
             raise _translate_comment_error(exc) from exc
-        return json_response(
-            {
-                "dataset_id": dataset_id,
-                "task": task_name,
-                "item_key": body.item_key,
-                "comment": updated,
-                "comments": comments,
-            },
-            headers={
-                "ETag": etag(updated["revision"]),
-                "X-Peval-Invalidations": "tasks",
-            },
+        return _task_comment_response(
+            runtime,
+            comments,
+            comment=updated,
+            dataset_id=dataset_id,
+            task=task_name,
+            item_key=body.item_key,
         )
 
     @app.delete(scoring_base + "/{comment_id}", dependencies=annotator_mutation)
@@ -175,17 +174,13 @@ def register_comment_routes(app: FastAPI) -> None:
         dataset_id: str,
         task: str,
         comment_id: str,
-        item_key: Annotated[str, Query(min_length=1, max_length=1024)],
+        item_key: ScoringItemKey,
         identity: Annotated[SessionIdentity, Depends(require_annotator)],
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> Any:
         runtime = writable_runtime(request)
         expected = if_match_value(if_match)
-        workspace = harbor_workspace(runtime.store, runtime)
-        dataset_key, task_name, _ = workspace.resolve_task_for_comments(
-            dataset_id, task
-        )
-        store = ScoringCommentStore(runtime.store.paths.root)
+        store, dataset_key, task_name = task_store(runtime, dataset_id, task)
         try:
             remaining = store.delete_comment(
                 dataset_key,
@@ -196,17 +191,95 @@ def register_comment_routes(app: FastAPI) -> None:
                 user_id=identity.user_id,
                 expected_revision=expected,
             )
-        except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
+        except COMMENT_WRITE_ERRORS as exc:
             raise _translate_comment_error(exc) from exc
-        return json_response(
-            {
-                "dataset_id": dataset_id,
-                "task": task_name,
-                "item_key": item_key,
-                "comments": remaining,
-            },
-            headers={"X-Peval-Invalidations": "tasks"},
+        return _task_comment_response(
+            runtime, remaining, dataset_id=dataset_id, task=task_name, item_key=item_key
         )
+
+    task_base = "/api/harbor/datasets/{dataset_id}/tasks/{task}/comments"
+
+    @app.get(task_base)
+    @access(GUEST_ACCESS)
+    def list_task_comments(request: Request, dataset_id: str, task: str):
+        store, key, name = task_store(request.app.state.runtime, dataset_id, task)
+        return json_response({"comments": store.read_threads(key, name).task_comments})
+
+    @app.post(task_base, dependencies=annotator_mutation)
+    @access(ANNOTATOR_ACCESS)
+    def add_task_comment(
+        request: Request,
+        dataset_id: str,
+        task: str,
+        body: CommentWriteRequest,
+        identity: Annotated[SessionIdentity, Depends(require_annotator)],
+    ):
+        runtime = writable_runtime(request)
+        store, key, name = task_store(runtime, dataset_id, task)
+        assert identity.user_id is not None
+        try:
+            created, comments = store.add_comment(
+                key, name, None, body.body, author_id=identity.user_id
+            )
+        except COMMENT_WRITE_ERRORS as exc:
+            raise _translate_comment_error(exc) from exc
+        return _task_comment_response(runtime, comments, comment=created, status=201)
+
+    @app.patch(task_base + "/{comment_id}", dependencies=annotator_mutation)
+    @access(ANNOTATOR_ACCESS)
+    def edit_task_comment(
+        request: Request,
+        dataset_id: str,
+        task: str,
+        comment_id: str,
+        body: CommentWriteRequest,
+        identity: Annotated[SessionIdentity, Depends(require_annotator)],
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ):
+        runtime = writable_runtime(request)
+        store, key, name = task_store(runtime, dataset_id, task)
+        expected = if_match_value(if_match)
+        try:
+            updated, comments = store.update_comment(
+                key,
+                name,
+                None,
+                comment_id,
+                body.body,
+                role=identity.role,
+                user_id=identity.user_id,
+                expected_revision=expected,
+            )
+        except COMMENT_WRITE_ERRORS as exc:
+            raise _translate_comment_error(exc) from exc
+        return _task_comment_response(runtime, comments, comment=updated)
+
+    @app.delete(task_base + "/{comment_id}", dependencies=annotator_mutation)
+    @access(ANNOTATOR_ACCESS)
+    def remove_task_comment(
+        request: Request,
+        dataset_id: str,
+        task: str,
+        comment_id: str,
+        identity: Annotated[SessionIdentity, Depends(require_annotator)],
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ):
+        runtime = writable_runtime(request)
+        store, key, name = task_store(runtime, dataset_id, task)
+        expected = if_match_value(if_match)
+        try:
+            comments = store.delete_comment(
+                key,
+                name,
+                None,
+                comment_id,
+                role=identity.role,
+                user_id=identity.user_id,
+                expected_revision=expected,
+            )
+        except COMMENT_WRITE_ERRORS as exc:
+            raise _translate_comment_error(exc) from exc
+        return _task_comment_response(runtime, comments)
 
     source_base = "/api/source-comments/{source_key}"
 
@@ -227,7 +300,7 @@ def register_comment_routes(app: FastAPI) -> None:
     def create_source_comment(
         request: Request,
         source_key: str,
-        body: SourceCommentWriteRequest,
+        body: CommentWriteRequest,
         identity: Annotated[SessionIdentity, Depends(require_annotator)],
     ) -> Any:
         runtime = writable_runtime(request)
@@ -255,7 +328,7 @@ def register_comment_routes(app: FastAPI) -> None:
             artifact_revision = runtime.catalog.resolve_key_revisions([source_key]).get(
                 source_key
             )
-        except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
+        except COMMENT_WRITE_ERRORS as exc:
             raise _translate_comment_error(exc) from exc
         return json_response(
             {
@@ -277,7 +350,7 @@ def register_comment_routes(app: FastAPI) -> None:
         request: Request,
         source_key: str,
         comment_id: str,
-        body: SourceCommentWriteRequest,
+        body: CommentWriteRequest,
         identity: Annotated[SessionIdentity, Depends(require_annotator)],
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> Any:
@@ -309,7 +382,7 @@ def register_comment_routes(app: FastAPI) -> None:
             artifact_revision = runtime.catalog.resolve_key_revisions([source_key]).get(
                 source_key
             )
-        except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
+        except COMMENT_WRITE_ERRORS as exc:
             raise _translate_comment_error(exc) from exc
         return json_response(
             {
@@ -358,7 +431,7 @@ def register_comment_routes(app: FastAPI) -> None:
             artifact_revision = runtime.catalog.resolve_key_revisions([source_key]).get(
                 source_key
             )
-        except (CommentConflict, CommentForbidden, CommentNotFound, ValueError) as exc:
+        except COMMENT_WRITE_ERRORS as exc:
             raise _translate_comment_error(exc) from exc
         return json_response(
             {

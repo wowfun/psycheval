@@ -23,8 +23,8 @@ from psycheval.state.comments import (
     COMMENT_BODY_MAX_BYTES,
     CommentConflict,
     CommentForbidden,
-    ScoringCommentStore,
     SourceCommentStore,
+    TaskCommentStore,
     format_comments_for_export,
     normalize_dataset_comment_key,
     resolve_dataset_comment_key,
@@ -144,7 +144,7 @@ def test_comment_body_validation_and_store_ownership(tmp_path: Path) -> None:
     plain_dir.mkdir()
     assert resolve_dataset_comment_key(plain_dir, dataset_id="pbench") == "pbench-v1.0"
 
-    store = ScoringCommentStore(tmp_path)
+    store = TaskCommentStore(tmp_path)
     first, items = store.add_comment(
         "org/pbench",
         "task-a",
@@ -402,7 +402,7 @@ def test_manual_minimal_scoring_comments_json_and_task_detail_sync(
     runtime.catalog.reconcile()
     access = ServeAccess("admin-secret", annotator_password="ann-secret")
     app = create_app(runtime, access)
-    store = ScoringCommentStore(tmp_path)
+    store = TaskCommentStore(tmp_path)
 
     try:
         with TestClient(app) as client:
@@ -608,7 +608,7 @@ def test_manual_minimal_scoring_comments_json_and_task_detail_sync(
             )
             assert store.read_dataset(native_key) == {}
             with pytest.raises(ValueError, match="structure"):
-                store._read_task_raw(native_key, "scored-renamed", strict=True)
+                store.read_threads(native_key, "scored-renamed", strict=True)
     finally:
         runtime.close()
         state.close()
@@ -715,6 +715,36 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
 
             # Strict least-privilege boundary for Annotator (non-expired 403 must NOT use session-expired).
             assert alice.get("/config").status_code == 403
+            task_url = "/api/harbor/datasets/native/tasks/scored/comments"
+            assert guest.post(
+                task_url, json={"body": "guest"}, headers=origin
+            ).status_code in (401, 403)
+            whole = alice.post(task_url, json={"body": "Whole Task"}, headers=origin)
+            assert whole.status_code == 201
+            comment = whole.json()["comment"]
+            member = f"{task_url}/{comment['id']}"
+            headers = {**origin, "If-Match": whole.headers["ETag"]}
+            assert guest.get(task_url).json()["comments"] == [comment]
+            assert bob.delete(member, headers=headers).status_code == 403
+            request = {
+                "mode": "tasks",
+                "rows": [{"dataset_id": "native", "task": "scored"}],
+                "columns": ["task_comments"],
+            }
+            exported = guest.post(
+                "/api/harbor/task-exports",
+                json={**request, "kind": "json"},
+                headers=origin,
+            )
+            assert exported.json() == [{"task_comments": [comment]}]
+            sheet = guest.post(
+                "/api/harbor/task-exports",
+                json={**request, "kind": "xlsx"},
+                headers=origin,
+            )
+            assert "Whole Task" in _xlsx_shared_text(sheet.content)
+            assert alice.delete(member, headers=headers).status_code == 200
+
             admin_route_as_annotator = alice.get("/api/config")
             assert admin_route_as_annotator.status_code == 403
             assert (
@@ -933,7 +963,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
 
             # Scoring-item comments live at .peval/datasets/<dataset>/<task>/scoring_comments.json,
             # independent of local absolute path and peval.toml dataset ID.
-            store = ScoringCommentStore(tmp_path)
+            store = TaskCommentStore(tmp_path)
             office_key = resolve_dataset_comment_key(
                 office, dataset_id="renamed-office", dataset_format="workbuddy.v1"
             )
@@ -1151,6 +1181,46 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
         state.close()
 
 
+@pytest.mark.parametrize("corrupt", ["scored", "renamed"])
+@pytest.mark.parametrize(
+    "invalid", [b"{invalid", b'{"schema_version":1,"items":{"broken":42}}']
+)
+def test_rename_reports_corrupt_overlay_and_preserves_both_files(
+    tmp_path, corrupt, invalid
+):
+    native, *_ = _setup_workspace(tmp_path)
+    state = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
+    key = resolve_dataset_comment_key(native, dataset_id="native")
+    store = TaskCommentStore(tmp_path)
+    paths = {}
+    for name in ("scored", "renamed"):
+        store.add_comment(key, name, None, name, author_id="admin")
+        paths[name] = (
+            tmp_path / ".peval" / "datasets" / key / name / "scoring_comments.json"
+        )
+    paths[corrupt].write_bytes(invalid)
+    original = {name: path.read_bytes() for name, path in paths.items()}
+    try:
+        with TestClient(create_app(runtime, ServeAccess(None))) as client:
+            base = "/api/harbor/datasets/native/tasks/scored"
+            result = client.patch(
+                base,
+                json={"new_directory": "renamed"},
+                headers={"If-Match": client.get(base).headers["etag"]},
+            )
+            assert result.status_code == 409, result.text
+            assert (
+                paths[corrupt].relative_to(tmp_path).as_posix()
+                in result.json()["detail"]
+            )
+            assert (native / "scored").is_dir() and not (native / "renamed").exists()
+            assert {name: path.read_bytes() for name, path in paths.items()} == original
+    finally:
+        runtime.close()
+        state.close()
+
+
 def test_delete_purge_and_failed_rename_maintain_scoring_comment_integrity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1160,7 +1230,7 @@ def test_delete_purge_and_failed_rename_maintain_scoring_comment_integrity(
     runtime.catalog.reconcile()
     access = ServeAccess("admin-secret")
     app = create_app(runtime, access)
-    store = ScoringCommentStore(tmp_path)
+    store = TaskCommentStore(tmp_path)
     dataset_key = resolve_dataset_comment_key(native, dataset_id="native")
 
     try:
@@ -1180,7 +1250,7 @@ def test_delete_purge_and_failed_rename_maintain_scoring_comment_integrity(
         def boom(*_args, **_kwargs):
             raise OSError("simulated comment move failure")
 
-        monkeypatch.setattr(ScoringCommentStore, "move_task_comments_locked", boom)
+        monkeypatch.setattr(TaskCommentStore, "move_task_comments_locked", boom)
         with pytest.raises(OSError, match="simulated comment move failure"):
             workspace.rename_task(
                 dataset_id="native",
@@ -1477,6 +1547,127 @@ def test_deleting_last_comment_on_missing_retained_trial_returns_200_and_prunes_
                 ]
             }
             assert source_key not in remaining_keys
+    finally:
+        runtime.close()
+        state.close()
+
+
+@pytest.mark.parametrize(
+    "dataset,task", [("native", "scored"), ("office", "office-one")]
+)
+def test_task_mutation_returns_current_comment_threads(tmp_path, dataset, task):
+    _setup_workspace(tmp_path)
+    state = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
+    try:
+        with TestClient(create_app(runtime, ServeAccess(None))) as client:
+            base = f"/api/harbor/datasets/{dataset}/tasks/{task}"
+            before = client.get(base).json()["task"]
+            key = before["scoring_items"][0]["key"]
+            revision = client.get("/api/collections/datasets/status").json()[
+                "comments_revision"
+            ]
+            whole = client.post(f"{base}/comments", json={"body": "Whole"}).json()[
+                "comment"
+            ]
+            item = client.post(
+                f"{base}/scoring-comments", json={"item_key": key, "body": "Item"}
+            ).json()["comment"]
+            latest = client.get("/api/collections/datasets/status").json()[
+                "comments_revision"
+            ]
+            assert latest != revision
+            assert (
+                client.get("/api/collections/datasets").json()["comments_revision"]
+                == latest
+            )
+            if dataset == "office":
+                response = client.put(
+                    f"{base}/rule-count",
+                    json={"count": 5},
+                    headers={"If-Match": client.get("/api/config").headers["ETag"]},
+                )
+            else:
+                response = client.patch(
+                    f"{base}/metadata",
+                    json={"key": "status", "value": "complete"},
+                    headers={"If-Match": f'"{before["revision"]}"'},
+                )
+            assert response.status_code == 202, response.text
+            saved = response.json()["task"]
+            assert saved["task_comments"] == [whole]
+            assert saved["scoring_items"][0]["comments"] == [item]
+            assert saved["scoring_comment_count"] == 1
+    finally:
+        runtime.close()
+        state.close()
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_standalone_task_comment_envelope_survives_scoring_mutation(
+    tmp_path, versioned
+):
+    store = TaskCommentStore(tmp_path)
+    path = tmp_path / ".peval" / "datasets" / "native" / "one" / "scoring_comments.json"
+    path.parent.mkdir(parents=True)
+    data = {"task_comments": [{"id": "whole", "body": "Whole task"}]}
+    if versioned:
+        data["schema_version"] = 1
+    path.write_text(json.dumps(data), encoding="utf-8")
+    threads = store.read_threads("native", "one", strict=True)
+    assert threads.items == {}
+    assert [comment["id"] for comment in threads.task_comments] == ["whole"]
+    store.add_comment("native", "one", "first", "Review", author_id="alice")
+    saved = store.read_threads("native", "one", strict=True)
+    assert saved.task_comments == threads.task_comments
+    assert list(saved.items) == ["first"]
+
+
+def test_task_review_thread_is_separate_from_items_and_follows_renames(tmp_path):
+    native, office, _, _ = _setup_workspace(tmp_path)
+    state = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
+    try:
+        with TestClient(create_app(runtime, ServeAccess(None))) as client:
+            base = "/api/harbor/datasets/office/tasks/office-one"
+            endpoint = f"{base}/comments"
+            before = client.get(base).json()["task"]
+            assert client.get(endpoint).json()["comments"] == []
+            result = client.post(endpoint, json={"body": "Review the whole task"})
+            assert result.status_code == 201, result.text
+            comment = result.json()["comment"]
+            saved = client.get(base).json()["task"]
+            assert saved["task_comments"] == [comment]
+            assert saved["scoring_comment_count"] == 0
+            assert saved["revision"] == before["revision"]
+            member = f"{endpoint}/{comment['id']}"
+            assert (
+                client.patch(
+                    member, json={"body": "Draft"}, headers={"If-Match": '"old"'}
+                ).status_code
+                == 412
+            )
+            updated = client.patch(
+                member,
+                json={"body": "Reviewed"},
+                headers={"If-Match": result.headers["ETag"]},
+            )
+            assert updated.status_code == 200
+            assert (
+                client.delete(
+                    member, headers={"If-Match": updated.headers["ETag"]}
+                ).json()["comments"]
+                == []
+            )
+        store = TaskCommentStore(tmp_path)
+        key = resolve_dataset_comment_key(native, dataset_id="native")
+        store.add_comment(key, "a", None, "whole", author_id="alice")
+        store.add_comment(key, "a", "one", "single", author_id="alice")
+        store.move_task_comments(key, "a", "b")
+        moved = store.read_threads(key, "b")
+        assert moved.task_comments[0]["body"] == "whole"
+        assert moved.items["one"][0]["body"] == "single"
+        assert not store.read_threads(key, "a")
     finally:
         runtime.close()
         state.close()
