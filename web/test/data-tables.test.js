@@ -692,6 +692,43 @@ test("row activation waits for editable clicks and cancels for double click, Ent
   assert.equal(activations, 1);
 });
 
+test("two clicks on the same cell recognize edit intent even without a native dblclick", context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = document.querySelector("#table-root");
+  const columns = [
+    { key: "label", label: "Label", value: row => row.label },
+    { key: "edit", label: "Edit", value: row => row.label, edit: { commit() {} } },
+    { key: "detail", label: "Details", value: () => "", html: () => "<button>Details</button>" },
+  ];
+  const rows = [{ id: "row", label: "Example" }];
+  const table = { tableId: "double-clicks", columns, rows, rowKey: row => row.id };
+  root.innerHTML = tables.renderDataTable(table);
+  tables.bindDataTableControls(root, table);
+  const row = root.querySelector("tbody tr");
+  const [plain, editable] = row.cells;
+  const button = row.querySelector("button");
+  const opened = [];
+  tables.bindTableRowActivation(row, event => opened.push(event.target.closest("td")));
+  tables.bindTableDetailAction(button, () => opened.push(button));
+  const click = node => node.dispatchEvent(new window.MouseEvent("click", { bubbles: true, detail: 1 }));
+  for (const node of [plain, button]) {
+    click(node);
+    context.mock.timers.tick(100);
+    click(node);
+    context.mock.timers.tick(300);
+    assert.equal(opened.length, 0);
+  }
+  click(plain);
+  click(editable);
+  context.mock.timers.tick(250);
+  assert.deepEqual(opened, [editable]);
+  click(editable.firstElementChild);
+  click(editable);
+  context.mock.timers.tick(250);
+  assert.ok(editable.querySelector("[data-table-cell-editor]"));
+  assert.deepEqual(opened, [editable]);
+});
+
 test("a second pointer press cancels row activation before release", context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const root = document.querySelector("#table-root");

@@ -432,27 +432,67 @@ function isTableControlEvent(event, boundary) {
   const control = event.target?.closest?.(TABLE_CONTROL_SELECTOR);
   return control && boundary.contains(control);
 }
+function tableCellGestures(node) {
+  const scope = node.closest("[data-table-id], table") || node;
+  if (tableRowActivations.has(scope)) return tableRowActivations.get(scope);
+  const gesture = { pending: null, doubleClick: null };
+  let pressedAgain = null;
+  function cancel() {
+    clearTimeout(gesture.pending?.timer);
+    gesture.pending = null;
+    pressedAgain = null;
+    gesture.doubleClick = null;
+  }
+  function cellFor(event) {
+    const cell = event.target.closest?.("td");
+    if (!cell || !scope.contains(cell)) return null;
+    return isTableControlEvent(event, cell) && !event.target.closest("[data-table-detail-action]") ? null : cell;
+  }
+  scope.addEventListener("pointerdown", event => {
+    const cell = cellFor(event);
+    const repeat = cell && gesture.pending?.cell === cell;
+    cancel();
+    if (repeat) pressedAgain = cell;
+  }, true);
+  scope.addEventListener("click", event => {
+    const cell = cellFor(event);
+    const repeat = cell && (pressedAgain === cell || gesture.pending?.cell === cell);
+    cancel();
+    if (!cell) return;
+    if (repeat) {
+      gesture.doubleClick = event;
+      return;
+    }
+    const pending = { cell, event, activate: null, timer: null };
+    pending.timer = setTimeout(() => {
+      gesture.pending = null;
+      if (cell.isConnected && !cell.closest("[hidden]") && !cell.querySelector("[data-table-cell-editor]")) pending.activate?.();
+    }, 250);
+    gesture.pending = pending;
+  }, true);
+  for (const type of ["dblclick", "keydown", "pointercancel"]) scope.addEventListener(type, cancel, true);
+  tableRowActivations.set(scope, gesture);
+  return gesture;
+}
+
+function bindTableDetailAction(button, activate) {
+  button.dataset.tableDetailAction = "";
+  const gesture = tableCellGestures(button);
+  button.addEventListener("click", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.detail) activate(event);
+    else if (gesture.pending?.event === event) gesture.pending.activate = () => activate(event);
+  });
+}
+
 function bindTableRowActivation(node, activate) {
   if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "0");
-  const scope = node.closest("[data-table-id]") || node;
-  let activation = tableRowActivations.get(scope);
-  if (!activation) {
-    activation = { pending: null };
-    tableRowActivations.set(scope, activation);
-    const cancel = () => { clearTimeout(activation.pending); activation.pending = null; };
-    for (const event of ["pointerdown", "click", "dblclick", "keydown"]) scope.addEventListener(event, cancel, true);
-  }
+  const gesture = tableCellGestures(node);
   node.addEventListener("click", event => {
-    if (event.defaultPrevented || isTableControlEvent(event, node)) return;
-    if (event.detail > 1) return;
-    if (event.target?.closest?.(".table-cell-editable")) {
-      activation.pending = setTimeout(() => {
-        activation.pending = null;
-        if (node.isConnected && !node.querySelector("[data-table-cell-editor]")) activate(event);
-      }, 250);
-    } else {
-      activate(event);
-    }
+    if (event.defaultPrevented || isTableControlEvent(event, node) || gesture.doubleClick === event) return;
+    if (gesture.pending?.event === event) gesture.pending.activate = () => activate(event);
+    else if (!event.target.closest?.("td")) activate(event);
   });
   node.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.repeat || event.target !== node || !["Enter", " "].includes(event.key)) return;
@@ -470,12 +510,15 @@ function bindDataTableEditors(root, { tableId, columns, rows, rowKey, onChange }
     const column = columnByKey.get(cell.dataset.tableColumnKey);
     const row = rowByKey.get(cell.closest("[data-table-row-key]")?.dataset?.tableRowKey || "");
     if (!row || !resolveTableCellEdit(column, row)) return;
-    cell.addEventListener("dblclick", event => {
+    const gesture = tableCellGestures(cell);
+    const edit = event => {
       if (isTableControlEvent(event, cell)) return;
       event.preventDefault();
       event.stopPropagation();
       beginTableCellEdit(cell, { tableId, column, row, onChange });
-    });
+    };
+    cell.addEventListener("dblclick", edit);
+    cell.addEventListener("click", event => { if (gesture.doubleClick === event) edit(event); });
     cell.addEventListener("keydown", event => {
       if (event.key !== "Enter" || event.currentTarget !== event.target) return;
       event.preventDefault();
@@ -784,4 +827,4 @@ function setDataTableFilterApplyDisabled(root, disabled) {
   root?.querySelectorAll?.("[data-filter-apply]").forEach(button => { button.disabled = disabled; });
 }
 
-export { renderTableShell, configureDataTable, activeFilterValues, agentNameFor, applyDataTableControls, sortDataTableRows, applyDataTableFilters, beginTableCellEdit, bindDataTableControls, bindDataTableSelection, bindDataTableEditors, bindTableRowActivation, clearFilter, compareTableValues, dataTableFilterDraftValues, dataTableFilterMenu, filterLabel, filterValue, filterValues, filterableColumns, metricCellShade, normalizeTableEditValue, normalizeTableListValue, normalizeTableScalarListValue, renderDataCell, renderDataSelection, renderDataTable, renderFilterControl, renderSelectionHeader, renderTableHeader, renderTableRow, renderTableScalarListSuggestions, renderTableSuggestions, resetDataTableFilterDraft, resolveTableCellEdit, rowToolSuccessRate, sameDataTableFilterValues, selectionColumn, selectionKeyForRow, selectionSetForColumn, setDataTableFilterApplyDisabled, setFilterValue, setFilterValues, setVisibleSelection, syncDataTableSelection, syncDataTableFilterDraft, tableControls, tableCellContent, tableFullText, tableOptionValue, tableSortType, tableText, tableValueType, tableValueAttributes, toggleDataTableSort, visibleSelectionState };
+export { renderTableShell, configureDataTable, activeFilterValues, agentNameFor, applyDataTableControls, sortDataTableRows, applyDataTableFilters, beginTableCellEdit, bindDataTableControls, bindDataTableSelection, bindDataTableEditors, bindTableRowActivation, bindTableDetailAction, clearFilter, compareTableValues, dataTableFilterDraftValues, dataTableFilterMenu, filterLabel, filterValue, filterValues, filterableColumns, metricCellShade, normalizeTableEditValue, normalizeTableListValue, normalizeTableScalarListValue, renderDataCell, renderDataSelection, renderDataTable, renderFilterControl, renderSelectionHeader, renderTableHeader, renderTableRow, renderTableScalarListSuggestions, renderTableSuggestions, resetDataTableFilterDraft, resolveTableCellEdit, rowToolSuccessRate, sameDataTableFilterValues, selectionColumn, selectionKeyForRow, selectionSetForColumn, setDataTableFilterApplyDisabled, setFilterValue, setFilterValues, setVisibleSelection, syncDataTableSelection, syncDataTableFilterDraft, tableControls, tableCellContent, tableFullText, tableOptionValue, tableSortType, tableText, tableValueType, tableValueAttributes, toggleDataTableSort, visibleSelectionState };

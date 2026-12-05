@@ -1,5 +1,5 @@
 // @ts-check
-import { renderDataTable, bindTableRowActivation } from "./data-tables.js";
+import { renderDataTable, bindTableDetailAction, bindTableRowActivation } from "./data-tables.js";
 import { beginFeedback } from "./action-feedback.js";
 import { renderDateTime } from "./date-time.js";
 import { serveApi } from "./http.js";
@@ -196,6 +196,7 @@ function renderReportManagerPage() {
     rowAttrs: report => `tabindex="0" data-report-row="${esc(report.report_ref)}"`,
     emptyText: store.loading ? t("loading", "Loading") : t("report_no_reports", "No reports found") });
   const reportRows = /** @type {NodeListOf<HTMLTableRowElement>} */ (inventory.querySelectorAll("tr[data-report-row]"));
+  inventory.querySelectorAll("[data-report-select]").forEach(button => bindTableDetailAction(button, () => openReportPreview(button.getAttribute("data-report-select"), { opener: button })));
   reportRows.forEach(row => bindTableRowActivation(row, () => openReportPreview(row.dataset.reportRow, { opener: row })));
   const pagination = document.querySelector("[data-report-pagination]");
   if (pagination) pagination.innerHTML = `<button class="action-button" type="button" data-report-prev ${store.page <= 1 ? "disabled" : ""} aria-label="${esc(t("previous", "Previous"))}">‹</button><span>${store.page} / ${Math.max(1, Math.ceil(store.total / store.pageSize))} · ${store.total}</span><button class="action-button" type="button" data-report-next ${store.page * store.pageSize >= store.total ? "disabled" : ""} aria-label="${esc(t("next", "Next"))}">›</button>`;
@@ -398,8 +399,6 @@ async function deleteReport() {
 
 function onClick(event) {
   const target = event.target;
-  const select = target.closest("[data-report-select]");
-  if (select) openReportPreview(select.getAttribute("data-report-select") || select.getAttribute("data-report-row"), { opener: target });
   const tab = target.closest("[data-report-tab]");
   if (tab) { store.tab = tab.getAttribute("data-report-tab"); store.locationTarget = { report: store.activeRef, tab: store.tab }; renderDetail(); workspaceLocationChanged("reports"); }
   const remove = target.closest("[data-binding-remove]");

@@ -13,6 +13,9 @@ test("Home editable cells activate the row on click and edit on double click", a
   const row = page.locator('#leaderboard tbody tr').filter({ hasText: 'office-one' });
   const sourceKey = await row.getAttribute('data-source-key');
   const cell = page.locator(`#leaderboard [data-source-key="${sourceKey}"] [data-table-column-key="task_name"]`);
+  const score = row.locator('[data-table-column-key="score"]');
+  await score.dblclick({ delay: 80 });
+  await expect(page.locator('#detail-sidebar')).toBeHidden();
   await cell.click();
   await expect(page.locator('#detail-sidebar')).toBeVisible();
   await page.locator('#detail-sidebar [data-sidebar-close]').click();

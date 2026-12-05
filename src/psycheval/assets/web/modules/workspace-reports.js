@@ -1,3 +1,4 @@
+import { bindTableDetailAction } from "./data-tables.js";
 import { createCloseButton } from "./shared.js";
 import { beginFeedback } from "./action-feedback.js";
 import { $, adminMode, esc, homeDetail, listValue, renderComparisonPanels, state, t } from "./runtime.js";
@@ -135,11 +136,7 @@ function bindWorkspaceReportLeaderboardControls(target) {
     control.addEventListener("click", event => event.stopPropagation());
   });
   target.querySelectorAll("[data-report-preview]").forEach(button => {
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      openWorkspaceReportReader(button.dataset.reportPreview, { opener: button });
-    });
+    bindTableDetailAction(button, () => openWorkspaceReportReader(button.dataset.reportPreview, { opener: button }));
   });
   target.querySelectorAll("[data-report-preview-select]").forEach(select => {
     select.addEventListener("change", event => {
