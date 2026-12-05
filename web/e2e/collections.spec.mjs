@@ -110,8 +110,16 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await expect(first).toBeFocused();
       await page.locator('nav [data-workspace-route="jobs"]').click();
       const jobs = page.locator("[data-jobs-list]");
+      const toolbar = page.locator("[data-jobs-collection] .table-region-actions");
       await expect(jobs.locator("tbody tr")).toHaveCount(2);
+      await expect(jobs.locator('[data-table-column-key="actions"]')).toHaveCount(0);
+      await toolbar.locator("[data-jobs-columns] summary").click();
+      await expect(toolbar.locator('[data-column-visible="actions"]')).toHaveCount(0);
+      await expect(toolbar.locator('[data-column-visible="harness"]')).not.toBeChecked();
+      await toolbar.locator("[data-column-search]").press("Escape");
       if (role === "guest") {
+        await expect(toolbar.locator(".toolbar-menu")).toHaveCount(0);
+        await expect(toolbar.locator('[data-column-visible="mounts"]')).toHaveCount(0);
         await expect(jobs.locator('[data-table-column-key="path"], [data-table-column-key="mounts"], [data-table-row-select]')).toHaveCount(0);
         await expect(page.locator("[data-jobs-mounts]")).toHaveCount(0);
       }
@@ -142,17 +150,24 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await page.locator("[data-job-search]").fill("");
       await expect(check).toBeChecked();
       if (role === "admin") {
+        await page.locator("[data-jobs-collection] .toolbar-actions-menu > summary").click();
+        await expect(toolbar.locator("[data-jobs-archive-selected]")).toBeDisabled();
+        await expect(toolbar.locator("[data-jobs-restore-selected]")).toBeDisabled();
         await page.locator("[data-jobs-mounts]").click();
         await expect(page.locator("[data-harbor-mount-config]")).toContainText("collections");
         await page.locator(".registry-manager-panel [data-close]").click();
+        await expect(toolbar.locator(".toolbar-actions-menu > summary")).toBeFocused();
         const before = (await (await page.request.get(`${fixture.origin}/api/catalog`)).json()).total;
         await ended.locator(".select-box").click();
+        await page.locator("[data-jobs-collection] .toolbar-actions-menu > summary").click();
         await page.locator("[data-jobs-archive-selected]").click();
         await expect(jobs.locator("tbody tr")).toHaveCount(1);
         expect((await (await page.request.get(`${fixture.origin}/api/catalog`)).json()).total).toBe(before - 1);
+        await page.locator("[data-jobs-collection] .toolbar-view-menu > summary").click();
         await page.locator("[data-jobs-show-archived]").check();
         await expect(jobs.locator("tbody tr")).toHaveCount(2);
         await ended.locator(".select-box").click();
+        await page.locator("[data-jobs-collection] .toolbar-actions-menu > summary").click();
         await page.locator("[data-jobs-restore-selected]").click();
         await expect.poll(async () => (await (await page.request.get(`${fixture.origin}/api/catalog`)).json()).total).toBe(before);
       }

@@ -146,7 +146,7 @@ and their four Simplified Chinese counterparts are separate assets, so each can
 be customized or restored without changing its translation.
 
 Manage Dataset registrations above the Tasks table on **Datasets**. Open
-**Harbor mounts** above the Jobs table to manage mounted result directories.
+**Actions → Harbor mounts** above the Jobs table to manage mounted result directories.
 Dataset IDs and paths are edited directly in the registry table. Registering an existing Dataset
 requires only its path; adding a Jobs mount likewise requires only the Jobs path.
 Each generated ID uses the directory basename when it is path-safe and unique,
@@ -177,7 +177,11 @@ sum numbers, count true values, or count each dropdown option or list entry.
 **Restore defaults** returns to Tasks, Rules, Rubrics, and Scoring items.
 
 The **Jobs** table combines managed runs and individual mounted Jobs, deduplicated
-by result directory. Click a row for progress, logs and paged results; mounted
+by result directory. Use the Datasets, Agents and Models header filters to select
+individual names. Use **Columns** to change visibility and order. Administrators
+can show archived Jobs under **View** and archive or restore checked Jobs under
+**Actions**.
+Click a row for its names, execution times, progress, logs and paged results. Mounted
 Jobs expose retained results without process controls. Below it, **New run** uses
 the same searchable, sortable Task table. Checkboxes select Tasks across filters;
 clicking a row opens read-only details without changing the run selection.

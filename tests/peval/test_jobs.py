@@ -526,6 +526,8 @@ def test_direct_start_validates_before_allocation_and_deduplicates(jobs):
     assert not list(jobs.root.glob("*/state.json"))
     payload = request()
     run = jobs.start(payload, None, "direct-start")
+    assert run["datasets"] == ["Fixture Dataset"]
+    assert jobs.list()[0]["datasets"] == ["Fixture Dataset"]
     assert jobs.start(payload, None, "direct-start")["id"] == run["id"]
     assert wait_for(jobs, run["id"], terminal=True)["state"] == "completed"
 

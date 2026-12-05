@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from psycheval.file_access import file_change_stamp
+from psycheval.harbor.atif import iso_timestamp_ms
 from psycheval.jobs.storage import read_object, safe_path
 from psycheval.serve.api_access import (
     ADMIN_ACCESS,
@@ -34,6 +36,151 @@ from psycheval.state.jobs import managed_config
 from psycheval.state.task_columns import TaskColumns
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+
+
+def _names(values):
+    return list(
+        dict.fromkeys(v.strip() for v in values if isinstance(v, str) and v.strip())
+    )
+
+
+def _records(values):
+    return (
+        [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+    )
+
+
+def _latest(*times):
+    return max((v for v in times if v is not None), default=None)
+
+
+def _managed_summary(run):
+    request = run.get("request") or {}
+    variants = _records(request.get("variants"))
+    datasets = run.get("datasets")
+    if run.get("harness") == "harbor":
+        # Harbor validates these qualified references against its Dataset registry.
+        tasks = request.get("tasks")
+        datasets = (
+            [
+                ref.partition("/")[0]
+                for ref in tasks
+                if isinstance(ref, str) and "/" in ref
+            ]
+            if isinstance(tasks, list)
+            else []
+        )
+    submitted = iso_timestamp_ms(run.get("submitted_at"))
+    heartbeat = run.get("heartbeat")
+    heartbeat_ms = (
+        int(heartbeat * 1000)
+        if type(heartbeat) in (float, int) and 0 < heartbeat < 1e12
+        else None
+    )
+    return {
+        "datasets": _names(datasets) if isinstance(datasets, list) else [],
+        "agents": _names(v.get("agent") for v in variants),
+        "models": _names(v.get("model") for v in variants),
+        "created_at_ms": submitted,
+        "updated_at_ms": _latest(
+            submitted,
+            heartbeat_ms,
+            iso_timestamp_ms(run.get("started_at")),
+            iso_timestamp_ms(run.get("finished_at")),
+        ),
+    }
+
+
+def _native_job_record(path):
+    try:
+        return read_object(path, {})
+    except (ValueError, OSError):
+        return {}
+
+
+@lru_cache(maxsize=256)
+def _mounted_result(path, stamp):
+    result = _native_job_record(path)
+    started = iso_timestamp_ms(result.get("started_at"))
+    finished = iso_timestamp_ms(result.get("finished_at"))
+    status = result.get("status")
+    return {
+        "state": "completed"
+        if finished is not None
+        else "unfinished"
+        if result.get("started_at")
+        else "unknown",
+        "ended": finished is not None,
+        "created_at_ms": started,
+        "updated_at_ms": _latest(
+            started,
+            finished,
+            iso_timestamp_ms(result.get("updated_at")),
+            iso_timestamp_ms(status.get("updated_at"))
+            if isinstance(status, dict)
+            else None,
+        ),
+    }
+
+
+@lru_cache(maxsize=256)
+def _mounted_configuration(path, stamp):
+    config = _native_job_record(path)
+    agents = _records(config.get("agents"))
+    datasets = [
+        (
+            d.get("name") if isinstance(d.get("name"), str) else None,
+            d.get("path") if isinstance(d.get("path"), str) else None,
+        )
+        for d in _records(config.get("datasets"))
+    ]
+    return (
+        datasets,
+        _names(v.get("name") or v.get("import_path") for v in agents),
+        _names(v.get("model_name") for v in agents),
+    )
+
+
+def _mounted_summary(path, dataset_paths):
+    def stamp(file):
+        try:
+            return file_change_stamp(file)
+        except OSError:
+            return None
+
+    result, config = path / "result.json", path / "config.json"
+    metadata = _mounted_result(result, stamp(result))
+    datasets, agents, models = _mounted_configuration(config, stamp(config))
+    names = []
+    for name, directory in datasets:
+        if directory and Path(directory).is_absolute():
+            name = dataset_paths.get(directory_identity(Path(directory))) or name
+        names.append(name)
+    return {**metadata, "datasets": _names(names), "agents": agents, "models": models}
+
+
+def _job_summary(job, trials):
+    created = job["created_at_ms"]
+    if created is None and not job["run_id"]:
+        created = min(
+            (
+                r["trial_started_at_ms"]
+                for r in trials
+                if r.get("trial_started_at_ms") is not None
+            ),
+            default=None,
+        )
+    return {
+        "datasets": _names([*job["datasets"], *(r.get("dataset_id") for r in trials)]),
+        "agents": _names([*job["agents"], *(r.get("agent_name") for r in trials)]),
+        "models": _names([*job["models"], *(r.get("model") for r in trials)]),
+        "created_at_ms": created,
+        "updated_at_ms": _latest(
+            job["updated_at_ms"],
+            created,
+            *(r.get("trial_updated_at_ms") for r in trials),
+        ),
+    }
 
 
 class NoteWrite(BaseModel):
@@ -137,6 +284,7 @@ class WorkspaceCollections:
             name = run.get("job_name")
             path = safe_path(self.workspace, "jobs", name) if name else None
             result[directory_identity(path) if path else run["id"]] = {
+                **_managed_summary(run),
                 "id": self.store.key(path) if path else "managed:" + run["id"],
                 "name": name or run["id"],
                 "path": str(path) if path else None,
@@ -149,6 +297,10 @@ class WorkspaceCollections:
                 "ended": path is not None and run["state"] in TERMINAL,
             }
         effective = managed_config(self.runtime.config, self.workspace)
+        dataset_paths = {}
+        for dataset in effective.harbor_datasets:
+            key = directory_identity(Path(dataset.path))
+            dataset_paths[key] = dataset.id if key not in dataset_paths else None
         for mount in effective.harbor_mounts:
             root = safe_path(Path(mount.path))
             if not root.is_dir():
@@ -162,34 +314,21 @@ class WorkspaceCollections:
                 if not path.is_dir():
                     continue
                 key = directory_identity(path)
-                value = result.setdefault(
-                    key,
-                    {
+                if key not in result:
+                    result[key] = {
+                        **_mounted_summary(path, dataset_paths),
                         "id": self.store.key(path),
                         "name": path.name,
                         "path": str(path),
                         "run_id": None,
                         "report_ref": f"harbor:{mount.id}/{path.name}",
                         "harness": "harbor",
-                        "state": "unknown",
-                        "ended": False,
                         "mount_ids": [],
                         "job_refs": [],
-                    },
-                )
+                    }
+                value = result[key]
                 value["mount_ids"].append(mount.id)
                 value["job_refs"].append(f"harbor/{mount.id}/{path.name}/")
-                if value["run_id"] is None:
-                    try:
-                        native = read_object(path / "result.json", {})
-                        finished = native.get("finished_at")
-                        if isinstance(finished, str):
-                            datetime.fromisoformat(finished.replace("Z", "+00:00"))
-                            value.update(state="completed", ended=True)
-                        elif native.get("started_at"):
-                            value["state"] = "unfinished"
-                    except (ValueError, OSError):
-                        pass
         return list(result.values())
 
     def resolve(self, kind, identity):
@@ -217,8 +356,10 @@ class WorkspaceCollections:
             groups.setdefault(prefix, []).append(row)
         return groups
 
-    def _trials(self, job, groups):
+    def _job_trials(self, job, groups):
+        """Group mount aliases under one Trial, preferring root projections to steps."""
         found = {}
+        roots = set()
         prefixes = job["job_refs"]
         if job["run_id"]:
             prefixes = [*prefixes, f"runs/jobs/{job['harness']}/{job['run_id']}/"]
@@ -227,9 +368,15 @@ class WorkspaceCollections:
                 parts = row["source_ref"].split("/")
                 key = parts[3] if parts[0] == "harbor" else row["source_ref"]
                 is_root = parts[0] != "harbor" or len(parts) == 4
-                if key not in found or is_root:
-                    found[key] = row
-        return list(found.values())
+                if is_root and key not in roots:
+                    found[key] = []
+                    roots.add(key)
+                if is_root or key not in roots:
+                    found.setdefault(key, []).append(row)
+        return found.values()
+
+    def _trials(self, job, groups):
+        return [rows[0] for rows in self._job_trials(job, groups)]
 
     def jobs(self, role, state="active", *, runs=None):
         rows = self.runtime.catalog.collection_rows()
@@ -257,14 +404,14 @@ class WorkspaceCollections:
                 and not archived
             ):
                 continue
-            count = (
-                overlay["trial_count"] if archived else len(self._trials(job, groups))
-            )
+            trials = [] if archived else self._job_trials(job, groups)
+            count = overlay["trial_count"] if archived else len(trials)
             if not archived and job["path"] and not Path(job["path"]).is_dir():
                 count = None
             value = {
                 **job,
                 **overlay,
+                **_job_summary(job, [row for aliases in trials for row in aliases]),
                 "trial_count": count,
                 "count_retained": archived,
                 "report_count": counts.get(("job", job["report_ref"]), 0),

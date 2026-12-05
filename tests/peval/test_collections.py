@@ -82,6 +82,80 @@ def test_collection_jobs_counts_and_guest_projection(collection_runtime):
     assert service.detail(admin["id"], "guest", 0)["results"][0]["score"] == 0.75
 
 
+def test_mounted_job_names_and_execution_times(collection_runtime, monkeypatch):
+    from psycheval.harbor.atif import iso_timestamp_ms
+
+    runtime, trial = collection_runtime
+    service = WorkspaceCollections(runtime)
+    native = trial.parent / "result.json"
+    native.write_text('{"status":{"updated_at":"2026-08-08T01:00:04Z"}}')
+    (trial.parent / "config.json").write_text(
+        json.dumps(
+            {
+                "agents": [{"name": "opencode", "model_name": "other-model"}],
+                "datasets": [
+                    {"path": runtime.config.harbor_datasets[0].path},
+                    {"name": "remote"},
+                    {"path": "/unregistered"},
+                    {"name": "remote"},
+                ],
+            }
+        )
+    )
+    runtime.catalog.reconcile()
+    job = service.jobs("guest")["items"][0]
+    assert job["datasets"] == ["dataset", "remote"]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "psycheval.serve.collections._native_job_record",
+            lambda *_: pytest.fail("unchanged mounted Job reread"),
+        )
+        assert service.jobs("guest")["items"][0] == job
+    assert job["agents"] == ["opencode"]
+    assert job["models"] == ["other-model", "test-model"]
+    assert job["created_at_ms"] == iso_timestamp_ms("2026-08-08T01:00:00Z")
+    assert job["updated_at_ms"] == iso_timestamp_ms("2026-08-08T01:00:04Z")
+    native.write_text('{"started_at":"2026-08-07T22:00:00Z","updated_at":"invalid"}')
+    job = service.jobs("admin")["items"][0]
+    assert job["created_at_ms"] == iso_timestamp_ms("2026-08-07T22:00:00Z")
+    assert job["updated_at_ms"] == iso_timestamp_ms("2026-08-08T01:00:02Z")
+    service.store.save_note("job", trial.parent, "new note", job["collection_revision"])
+    assert service.jobs("guest")["items"][0]["updated_at_ms"] == job["updated_at_ms"]
+    native.unlink()
+    (trial / "result.json").unlink()
+    runtime.catalog.reconcile()
+    job = service.jobs("guest")["items"][0]
+    assert job["created_at_ms"] == iso_timestamp_ms("2026-08-08T01:00:00Z")
+    assert job["updated_at_ms"] == iso_timestamp_ms("2026-08-08T01:00:01Z")
+
+
+def test_pending_harbor_job_summary_uses_submission_not_directory_or_clock(
+    collection_runtime,
+):
+    runtime, _trial = collection_runtime
+    run = {
+        "id": "pending",
+        "harness": "harbor",
+        "state": "preparing",
+        "submitted_at": "1970-01-01T00:00:01+00:00",
+        "heartbeat": 2.125,
+        "request": {
+            "tasks": ["d1/task", "d2/task", "d1/another"],
+            "variants": [
+                {"agent": "agent", "model": "b"},
+                {"agent": "agent", "model": "a"},
+            ],
+        },
+    }
+    rows = WorkspaceCollections(runtime).jobs("guest", runs=[run])["items"]
+    job = next(row for row in rows if row["run_id"] == "pending")
+    assert job["datasets"] == ["d1", "d2"]
+    assert job["agents"] == ["agent"]
+    assert job["models"] == ["b", "a"]
+    assert job["created_at_ms"] == 1000
+    assert job["updated_at_ms"] == 2125
+
+
 def test_archive_skips_trial_reads_and_retained_overlays_then_restores(
     collection_runtime,
 ):

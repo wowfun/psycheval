@@ -15,7 +15,13 @@
 .job-task-list { min-width:0; margin-top:10px; }
 .job-task-list .table-shell { --table-max-height:min(360px,42dvh); }
 [data-jobs-collection] { min-width:0; }
-[data-jobs-collection] > .table-region-head { flex-wrap:wrap; gap:12px; }
+[data-jobs-collection] > .table-region-head { position:relative; flex-wrap:wrap; gap:12px; }
+[data-jobs-columns] .column-control { position:static; }
+[data-jobs-columns] .column-control-panel { max-width:100%; }
+[data-jobs-list] .job-names .table-cell-content { white-space:normal; overflow-wrap:anywhere; }
+.job-summary { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 14px; font-size:13px; }
+.job-summary dt { color:var(--muted); }
+.job-summary dd { margin:0; overflow-wrap:anywhere; }
 [data-job-task-count] { color:var(--muted); font:12px var(--mono); }
 .job-variant { border:1px solid var(--rule); border-left:3px solid var(--focus); border-radius:5px; padding:12px; margin-bottom:10px; }
 .job-variant-fields { display:grid; grid-template-columns:65px minmax(100px,1fr) minmax(145px,1.6fr) auto auto; gap:8px; align-items:end; }

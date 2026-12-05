@@ -11,6 +11,7 @@ test("Jobs mount management preserves concurrent associations, rename focus and 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${fixture.origin}/jobs`);
   await expect(page.locator("[data-jobs-list] tbody tr")).toHaveCount(2);
+  await page.locator("[data-jobs-collection] .toolbar-actions-menu > summary").click();
   await page.locator("[data-jobs-mounts]").click();
   const panel = page.locator(".registry-manager-panel");
   await expect.poll(async () => (await (await page.request.get(`${fixture.origin}/api/catalog-status`)).json()).checking).toBe(false);

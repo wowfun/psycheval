@@ -167,13 +167,74 @@ test("Jobs tolerates malformed links and polling preserves the reading state", a
   } finally { await stopFixture(fixture); }
 });
 
+test("Jobs filters individual names and remembers its column layout", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_JOBS: "1", PYTHONPATH: process.cwd(), UV_NO_SYNC: "1" });
+  try {
+    const items = [
+      { id: "one", datasets: ["Research, v2", "Office"], agents: ["A", "B"], models: ["X", "<Y>"], created_at_ms: 3000 },
+      { id: "two", datasets: ["Office"], agents: ["B"], models: ["X"], created_at_ms: 1000 },
+      { id: "three", datasets: ["Third"], agents: ["A"], models: ["<Y>"], created_at_ms: 2000 },
+    ].map(row => ({ ...row, name: row.id, harness: "fixture", mount_ids: ["local"], state: "completed", updated_at_ms: row.created_at_ms + 2000 }));
+    await page.route("**/api/collections/jobs?*", route => route.fulfill({ json: { items } }));
+    await page.route("**/api/collections/jobs/one?*", route => route.fulfill({ json: { name: "one", state: "completed", results: [], result_count: 0 } }));
+    await page.goto(`${fixture.origin}/jobs`);
+    const table = page.locator("[data-jobs-list]");
+    const rows = table.locator("[data-select-job]");
+    const first = table.locator('[data-select-job="one"]');
+    const manager = page.locator("[data-jobs-columns]");
+    const cell = key => first.locator(`[data-table-column-key="${key}"]`);
+    await expect(cell("datasets")).toHaveText("Research, v2, Office");
+    await expect(cell("agents")).toHaveText("A, B");
+    await expect(cell("models")).toHaveText("X, <Y>");
+    await expect(cell("harness")).toHaveCount(0);
+    await expect(cell("mounts")).toHaveCount(0);
+    await table.locator('[data-table-sort="created_at_ms"]').click();
+    await expect(rows.first()).toHaveAttribute("data-select-job", "two");
+    async function include(key, ...values) {
+      const menu = table.locator(`[data-filter-menu="${key}"]`);
+      await menu.locator("summary").click();
+      for (const value of values) await menu.getByRole("checkbox", { name: value, exact: true }).check();
+      await menu.locator("[data-filter-apply]").click();
+    }
+    await include("datasets", "Research, v2", "Third");
+    await expect(rows).toHaveCount(2);
+    await include("models", "<Y>");
+    await expect(rows).toHaveCount(2);
+    await include("agents", "B");
+    await expect(table.locator('[data-filter-menu="datasets"] input[value="Office"]')).toHaveCount(1);
+    await expect(rows).toHaveCount(1);
+    await expect(first).toBeVisible();
+    await manager.locator("summary").click();
+    await manager.locator('[data-column-visible="models"]').uncheck();
+    await manager.locator('[data-column-visible="harness"]').check();
+    await manager.locator("[data-column-apply]").click();
+    await expect(cell("models")).toHaveCount(0);
+    await expect(cell("harness")).toHaveText("fixture");
+    await cell("name").click();
+    const summary = page.locator(".job-summary");
+    await expect(summary.locator("dd")).toHaveCount(5);
+    await expect(summary).toContainText("X, <Y>");
+    await expect(summary.locator("time").first()).toHaveAttribute("datetime", "1970-01-01T00:00:05.000Z");
+    await page.reload();
+    await expect(cell("harness")).toBeVisible();
+    await expect(cell("models")).toHaveCount(0);
+    await manager.locator("summary").click();
+    await manager.locator("[data-column-reset]").click();
+    await manager.locator("[data-column-apply]").click();
+    await expect(cell("harness")).toHaveCount(0);
+    await expect(cell("models")).toBeVisible();
+  } finally { await stopFixture(fixture); }
+});
+
 test("Jobs loads live details when a selected mounted row becomes managed", async ({ page }) => {
   const fixture = await startFixture({ PEVAL_E2E_JOBS: "1", PYTHONPATH: process.cwd(), UV_NO_SYNC: "1" });
   try {
     let runId = null;
     const item = { id: "job", name: "Job output", harness: "fixture" };
+    let updated = 1000;
     await page.route("**/api/collections/jobs?*", route => route.fulfill({ json: { items: [{
       ...item, run_id: runId, state: runId ? "running" : "unfinished",
+      models: [runId ? "managed model" : "mounted model"], updated_at_ms: updated,
       report_ref: runId ? "managed:run" : "harbor:mount/job",
     }] } }));
     await page.route("**/api/collections/jobs/job?*", route => route.fulfill({ json: {
@@ -190,10 +251,20 @@ test("Jobs loads live details when a selected mounted row becomes managed", asyn
     const sidebar = page.locator('[data-sidebar-id="jobs-detail"]');
     await row.locator('[data-table-column-key="name"]').click();
     await expect(sidebar).toContainText("Unfinished native record");
+    await expect(sidebar.locator(".job-summary")).toContainText("mounted model");
     runId = "run";
     await page.locator("[data-jobs-refresh]").click();
     await expect(sidebar.getByRole("region", { name: "Run log" })).toContainText("live worker output");
     await expect(row).toHaveClass(/selected-row/);
+    await expect(sidebar.locator(".job-summary")).toContainText("managed model");
+    const columns = page.locator("[data-jobs-columns]");
+    await columns.locator("summary").click();
+    await columns.locator('[data-column-visible="models"]').uncheck();
+    updated = 5000;
+    await expect(sidebar.locator(".job-summary time")).toHaveAttribute("datetime", "1970-01-01T00:00:05.000Z");
+    await expect(columns.locator('[data-column-visible="models"]')).not.toBeChecked();
+    await columns.locator("[data-column-apply]").click();
+    await expect(row.locator('[data-table-column-key="models"]')).toHaveCount(0);
   } finally { await stopFixture(fixture); }
 });
 

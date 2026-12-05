@@ -66,7 +66,7 @@ from psycheval.state.workspace_sources import (
 )
 
 CATALOG_SCHEMA_VERSION = 23
-CATALOG_PROJECTION_VERSION = 17
+CATALOG_PROJECTION_VERSION = 18
 CATALOG_BUSY_TIMEOUT_SEC = 5.0
 _ACTIVE_SCAN_PHASES = frozenset({"discovering", "checking", "committing"})
 _REQUIRED_TABLES = frozenset(
@@ -784,6 +784,10 @@ class WorkspaceCatalog:
                     "json_extract(row_json, '$.score') AS score, "
                     "json_extract(row_json, '$.status') AS result, "
                     "json_extract(row_json, '$.dataset_id') AS dataset_id, "
+                    "json_extract(row_json, '$.agent_name') AS agent_name, "
+                    "json_extract(row_json, '$.model') AS model, "
+                    "json_extract(row_json, '$.trial_started_at_ms') AS trial_started_at_ms, "
+                    "json_extract(row_json, '$.trial_updated_at_ms') AS trial_updated_at_ms, "
                     "json_extract(row_json, '$.trial_name') AS trial_name "
                     "FROM cells WHERE last_status != 'missing' ORDER BY source_ref"
                 )

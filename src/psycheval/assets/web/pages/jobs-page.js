@@ -1,14 +1,19 @@
 // @ts-check
 
+import { bindToolbarMenus } from "../modules/toolbar-menu.js";
+import { createColumnControl } from "../modules/column-control.js";
+import { loadColumnLayout, normalizeColumnLayout, presenceForColumns, resolveColumns } from "../modules/table-columns.js";
+import { createDeferredRenderRegion } from "../modules/deferred-render.js";
+import { fmtDate, renderDateTime } from "../modules/date-time.js";
 import { noteColumn, reportsColumn, createCollectionSidebar } from "../modules/collection-ui.js";
 import { createRegistryManager } from "../modules/registry-manager.js";
 import { taskColumns, renderTaskTable } from "../modules/task-table.js";
 import { createTaskBrowser } from "../modules/harbor-task-browser.js";
-import { applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn } from "../modules/data-tables.js";
+import { filterActive, applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "../modules/data-tables.js";
 import { beginFeedback } from "../modules/action-feedback.js";
 import { watchOperation } from "../modules/operation-feedback.js";
 import { serveApi } from "../modules/http.js";
-import { adminMode, t } from "../modules/shared.js";
+import { adminMode, browserStorage, RENDER_OPTIONS, t } from "../modules/shared.js";
 import { invalidateWorkspace } from "../app/workspace-runtime.js";
 
 const ACTIVE = new Set(["preparing", "running", "stopping"]);
@@ -60,11 +65,45 @@ function summarizeVariants(results) {
   return [...groups.values()].map(group => ({ ...group, mean: group.scored ? group.total / group.scored : null }));
 }
 
+function jobSummaryColumns() {
+  const formatNames = values => values?.join(", ") || "—";
+  const names = [
+    ["datasets", t("harbor_datasets", "Datasets")],
+    ["agents", t("jobs_agents", "Agents")],
+    ["models", t("jobs_models", "Models")],
+  ].map(([key, label]) => ({
+    key, label, valueType: "list", className: "job-names", filterable: true,
+    value: row => row?.[key] || [], filterValues: row => row?.[key] || [],
+    format: formatNames,
+    html: row => esc(formatNames(row?.[key])),
+  }));
+  const times = [
+    ["updated_at_ms", t("jobs_last_updated", "Last updated")],
+    ["created_at_ms", t("jobs_created_at", "Created at")],
+  ].map(([key, label]) => ({
+    key, label, valueType: "datetime", sortable: true, value: row => row?.[key],
+    format: value => value == null ? "—" : fmtDate(value),
+    html: row => row?.[key] == null ? "—" : renderDateTime(row[key]),
+  }));
+  return [...names, ...times];
+}
+
 /** @param {import("../app/workspace-app.js").PageLoaderContext} context */
 function createJobsPage({ root, app }) {
   let jobSidebar = null, taskSidebar = null, registryManager = null, taskBrowser = null;
   let selectedJob = null, selectedTaskKey = null, showArchived = false, jobsSearch = "", renderedJobs = null;
   const jobSelection = new Set();
+  const summaryColumns = jobSummaryColumns();
+  const columnState = { layout: null, draft: null, search: "" };
+  const columnOptions = { workspaceId: RENDER_OPTIONS?.workspace_id, tableId: "jobs", storage: browserStorage() };
+  const deferredRuns = createDeferredRenderRegion({
+    root: () => root.querySelector("[data-jobs-collection]"),
+    selector: "[data-table-cell-editor], .column-control[open], .filter-control[open]",
+    onFlush: () => renderRuns(),
+  });
+  function summaryHtml(row) {
+    return summaryColumns.map(col => `<dt>${esc(col.label)}</dt><dd>${col.html(row)}</dd>`).join("");
+  }
   const q = selector => root.querySelector(selector) || jobSidebar?.root.querySelector(selector);
   const nodes = selector => /** @type {any[]} */ ([...root.querySelectorAll(selector), ...(jobSidebar?.root.querySelectorAll(selector) || [])]);
   let initialized = false, disposed = false, generation = 0, selectionGeneration = 0;
@@ -183,15 +222,15 @@ function createJobsPage({ root, app }) {
   }
   function renderRuns(force = false) {
     const target = q("[data-jobs-list]");
-    if (!force && target.querySelector("[data-table-cell-editor]")) return;
     const signature = JSON.stringify([runs, selectedJob, showArchived, jobsSearch, [...jobSelection]]);
     if (!force && signature === renderedJobs) return;
+    if (!force && deferredRuns.defer()) return;
+    deferredRuns.clear();
     renderedJobs = signature;
-    const columns = [
-      ...(adminMode() ? [selectionColumn({ key: "__job_select", selectionKey: row => row.id, selectionSet: () => jobSelection,
-        selectable: row => row.archived || row.can_archive })] : []),
+    const business = [
       { key: "name", label: "Job", valueType: "identity", sortable: true, filterable: true, value: row => row.name },
-      { key: "harness", label: "Harness", valueType: "identity", sortable: true, filterable: true, value: row => row.harness },
+      ...summaryColumns,
+      { key: "harness", label: "Harness", defaultVisible: false, valueType: "identity", sortable: true, filterable: true, value: row => row.harness },
       { key: "status", label: t("report_state", "Status"), valueType: "status", sortable: true, filterable: true, value: row => row.state_error ? t("harbor_status_unavailable", "Unavailable") : stateLabel(row.state), cellTitle: row => row.state_error || stateLabel(row.state) },
       { key: "trials", label: "Trials", valueType: "number", sortable: true, value: row => row.trial_count,
         cellTitle: row => row.count_retained ? t("jobs_root_trial_count_retained_at_archival", "Root Trial count retained at archival") : t("jobs_discovered_root_trial_count", "Discovered root Trial count") },
@@ -199,13 +238,32 @@ function createJobsPage({ root, app }) {
       reportsColumn("job"),
       ...(adminMode() ? [
         { key: "path", label: t("jobs_path", "Path"), valueType: "path", value: row => row.path },
-        { key: "mounts", label: t("jobs_mounts", "Mounts"), valueType: "list", value: row => row.mount_ids },
+        { key: "mounts", defaultVisible: false, label: t("jobs_mounts", "Mounts"), valueType: "list", value: row => row.mount_ids },
         { key: "archived", label: t("jobs_archived", "Archived"), valueType: "status", value: row => row.archived ? t("acp_archived", "Archived") : t("report_state_active", "Active") },
-        { key: "actions", label: t("jobs_manage", "Manage"), value: () => "", html: row => `<button class="action-button" data-job-archive="${esc(row.id)}" ${row.archived || row.can_archive ? "" : "disabled"} title="${esc(row.can_archive || row.archived ? "" : t("jobs_only_jobs_with_verified_terminal_state_can_be_archived", "Only Jobs with verified terminal state can be archived"))}">${row.archived ? t("jobs_restore", "Restore") : t("jobs_archive", "Archive")}</button>` },
       ] : []),
     ];
     const filtered = runs.filter(row => !jobsSearch || `${row.name} ${row.harness} ${row.note || ""}`.toLowerCase().includes(jobsSearch.toLowerCase()));
-    const rows = applyDataTableControls("job-collections", filtered, columns);
+    const rows = applyDataTableControls("job-collections", filtered, business);
+    const keys = business.map(col => col.key);
+    columnState.layout ||= loadColumnLayout(keys, columnOptions);
+    const layout = normalizeColumnLayout(keys, columnState.layout);
+    const controls = tableControls("job-collections");
+    const presence = presenceForColumns(business, rows, null, controls.filters);
+    const columns = resolveColumns(business, layout, presence);
+    if (adminMode()) columns.unshift(selectionColumn({ key: "__job_select",
+      selectionKey: row => row.id, selectionSet: () => jobSelection,
+      selectable: row => row.archived || row.can_archive,
+      selectionDisabledReason: () => t("job_archive_terminal", "Only Jobs with a verified terminal state can be archived"),
+    }));
+    const manager = createColumnControl({
+      id: "jobs", state: columnState, options: columnOptions,
+      context: () => ({ columns: business, layout, presence }),
+      conditionText: col => [controls.sort === col.key ? controls.direction : "", filterActive(controls.filters[col.key]) ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · "),
+      onRender: () => { renderRuns(true); return root; },
+    });
+    const toolbar = q("[data-jobs-columns]");
+    toolbar.innerHTML = manager.render(rows);
+    manager.bind(toolbar);
     target.innerHTML = renderDataTable({ tableId: "job-collections", columns, rows, rowKey: row => row.id,
       rowAttrs: row => `tabindex="0" data-select-job="${esc(row.id)}" data-job-row-token="${encodeURIComponent(row.id)}"`, rowClass: row => row.id === selectedJob ? "selected-row" : "",
       emptyText: t("jobs_no_jobs_start_a_run_or_mount_retained_results", "No Jobs. Start a run or mount retained results."),
@@ -229,7 +287,8 @@ function createJobsPage({ root, app }) {
       const detail = await serveApi(`/api/collections/jobs/${encodeURIComponent(id)}?offset=${resultOffset}`);
       if (disposed || epoch !== selectionGeneration || selectedJob !== id) return;
       const pane = q("[data-job-detail]"); pane.hidden = false;
-      pane.innerHTML = `<header class="jobs-heading"><h3>${esc(detail.name)}</h3><span>${esc(stateLabel(detail.state))}</span></header><p>${esc(row.trial_count ?? "—")} Trials${row.archived ? ` · ${t("jobs_archived_restore_to_browse_trials", "Archived; restore to browse Trials")}` : ""}</p><div class="job-results">${detail.results.map(result => `<div class="job-result job-result-external"><strong>${esc(result.task || result.trial_name || "—")}</strong><span>${esc(result.score ?? "—")}</span><a href="/?source=${encodeURIComponent(result.source_key)}" data-workspace-route="home">${t("jobs_view_trial", "View Trial")}</a></div>`).join("")}</div>${detail.result_count > 50 ? `<div class="jobs-actions"><button class="action-button" data-job-page="previous" ${resultOffset === 0 ? "disabled" : ""}>${t("previous", "Previous")}</button><span>${Math.min(resultOffset + 1, detail.result_count)}–${Math.min(resultOffset + 50, detail.result_count)} / ${detail.result_count}</span><button class="action-button" data-job-page="next" ${resultOffset + 50 >= detail.result_count ? "disabled" : ""}>${t("next", "Next")}</button></div>` : ""}`;
+      const current = runs.find(item => item.id === id) || row;
+      pane.innerHTML = `<header class="jobs-heading"><h3>${esc(detail.name)}</h3><span>${esc(stateLabel(detail.state))}</span></header><dl class="job-summary">${summaryHtml(current)}</dl><p>${esc(current.trial_count ?? "—")} Trials${current.archived ? ` · ${t("jobs_archived_restore_to_browse_trials", "Archived; restore to browse Trials")}` : ""}</p><div class="job-results">${detail.results.map(result => `<div class="job-result job-result-external"><strong>${esc(result.task || result.trial_name || "—")}</strong><span>${esc(result.score ?? "—")}</span><a href="/?source=${encodeURIComponent(result.source_key)}" data-workspace-route="home">${t("jobs_view_trial", "View Trial")}</a></div>`).join("")}</div>${detail.result_count > 50 ? `<div class="jobs-actions"><button class="action-button" data-job-page="previous" ${resultOffset === 0 ? "disabled" : ""}>${t("previous", "Previous")}</button><span>${Math.min(resultOffset + 1, detail.result_count)}–${Math.min(resultOffset + 50, detail.result_count)} / ${detail.result_count}</span><button class="action-button" data-job-page="next" ${resultOffset + 50 >= detail.result_count ? "disabled" : ""}>${t("next", "Next")}</button></div>` : ""}`;
     }
   }
   async function archiveJobs(rows, archived) {
@@ -302,11 +361,15 @@ function createJobsPage({ root, app }) {
     if (epoch !== selectionGeneration || selectedRun !== id || disposed) return;
     const pane = q("[data-job-detail]");
     const signature = JSON.stringify({ ...detail, heartbeat: undefined });
+    const row = runs.find(item => item.run_id === id);
     const sameRun = renderedRun === id;
     const logSection = sameRun ? pane.querySelector("[data-job-log-section]") : null;
     const log = logSection?.querySelector(".job-log");
     if (log?.clientHeight) logPosition = [log.scrollTop, log.scrollLeft];
     if (sameRun && renderedDetail === signature) {
+      const summary = pane.querySelector(".job-summary");
+      const html = summaryHtml(row);
+      if (summary && summary.innerHTML !== html) summary.innerHTML = html;
       renderLog(logs, true);
       return;
     }
@@ -315,7 +378,7 @@ function createJobsPage({ root, app }) {
     const focusedFilter = sameRun && document.activeElement === pane.querySelector("[data-filter-variant]");
     renderedRun = id; renderedDetail = signature;
     pane.hidden = false;
-    pane.innerHTML = `<header class="jobs-heading"><div><p class="eyebrow">${esc(stateLabel(detail.state))}</p><h3>${esc(detail.job_name || detail.id)}</h3></div>${adminMode() && ACTIVE.has(detail.state) ? `<button type="button" class="action-button" data-job-stop>${t("jobs_stop_run", "Stop run")}</button>` : ""}</header><p class="job-progress">${esc(detail.trials_completed ?? 0)} / ${esc(detail.trials_total ?? detail.prepared?.trial_count ?? "—")} Trials</p>${detail.error || detail.result_error ? `<p class="error">${esc(detail.error || detail.result_error)}</p>` : ""}<div class="job-results">${(detail.results || []).map(result => `<div class="job-result"><span>${esc(result.variant_label || result.variant_id || "")}</span><strong>${esc(result.task || result.id)}</strong><span>${esc(result.score ?? "—")}</span><small>${esc(result.score_source || stateLabel(result.state))}</small>${result.source_key ? `<a href="/?source=${encodeURIComponent(result.source_key)}" data-workspace-route="home">${t("jobs_view_trial", "View Trial")}</a>` : ""}</div>`).join("")}</div><details><summary>${t("jobs_run_configuration", "Run configuration")}</summary><pre>${esc(JSON.stringify(detail.request, null, 2))}</pre></details><details open data-job-log-section><summary>${t("jobs_run_log", "Run log")}</summary><button type="button" class="action-button" data-job-log-latest hidden>${t("jobs_back_to_latest", "Back to latest")}</button><p data-job-log-truncated hidden>${t("jobs_earlier_log_omitted_showing_the_last_128_kib_the_first_line_may_be_incomplete", "Earlier log omitted. Showing the last 128 KiB; the first line may be incomplete.")}</p><div class="job-log" tabindex="0" role="region" aria-label="${t("jobs_run_log", "Run log")}"></div></details>`;
+    pane.innerHTML = `<header class="jobs-heading"><div><p class="eyebrow">${esc(stateLabel(detail.state))}</p><h3>${esc(detail.job_name || detail.id)}</h3></div>${adminMode() && ACTIVE.has(detail.state) ? `<button type="button" class="action-button" data-job-stop>${t("jobs_stop_run", "Stop run")}</button>` : ""}</header><dl class="job-summary">${summaryHtml(row)}</dl><p class="job-progress">${esc(detail.trials_completed ?? 0)} / ${esc(detail.trials_total ?? detail.prepared?.trial_count ?? "—")} Trials</p>${detail.error || detail.result_error ? `<p class="error">${esc(detail.error || detail.result_error)}</p>` : ""}<div class="job-results">${(detail.results || []).map(result => `<div class="job-result"><span>${esc(result.variant_label || result.variant_id || "")}</span><strong>${esc(result.task || result.id)}</strong><span>${esc(result.score ?? "—")}</span><small>${esc(result.score_source || stateLabel(result.state))}</small>${result.source_key ? `<a href="/?source=${encodeURIComponent(result.source_key)}" data-workspace-route="home">${t("jobs_view_trial", "View Trial")}</a>` : ""}</div>`).join("")}</div><details><summary>${t("jobs_run_configuration", "Run configuration")}</summary><pre>${esc(JSON.stringify(detail.request, null, 2))}</pre></details><details open data-job-log-section><summary>${t("jobs_run_log", "Run log")}</summary><button type="button" class="action-button" data-job-log-latest hidden>${t("jobs_back_to_latest", "Back to latest")}</button><p data-job-log-truncated hidden>${t("jobs_earlier_log_omitted_showing_the_last_128_kib_the_first_line_may_be_incomplete", "Earlier log omitted. Showing the last 128 KiB; the first line may be incomplete.")}</p><div class="job-log" tabindex="0" role="region" aria-label="${t("jobs_run_log", "Run log")}"></div></details>`;
     if (!ACTIVE.has(detail.state)) invalidateWorkspace("catalog");
     const results = pane.querySelector(".job-results");
     const groups = detail.variant_summary || summarizeVariants(detail.results || []);
@@ -345,7 +408,13 @@ function createJobsPage({ root, app }) {
       if (selectedRun) selectedJob = selectedRow?.id || null;
       renderRuns();
       const runId = selectedRun || selectedRow?.run_id;
-      if (runId && !jobSidebar.root.hidden) await selectRun(runId);
+      if (!jobSidebar.root.hidden) {
+        if (runId) await selectRun(runId);
+        else if (selectedRow) {
+          const summary = q("[data-job-detail] .job-summary");
+          if (summary) summary.innerHTML = summaryHtml(selectedRow);
+        }
+      }
     } finally { schedule(); }
   }
   function schedule() {
@@ -385,8 +454,7 @@ function createJobsPage({ root, app }) {
       else { const source = variants.find(item => item.id === id) || variants.at(-1); variants.push({ ...structuredClone(source), id: identity(), label: String.fromCharCode(65 + variants.length) }); }
       renderVariants(); invalidated(); return;
     }
-    if (button.matches("[data-jobs-mounts]")) { await registryManager.openMounts(button); return; }
-    if (button.matches("[data-job-archive]")) { const row = runs.find(item => item.id === button.dataset.jobArchive); if (row) await archiveJobs([row], !row.archived); return; }
+    if (button.matches("[data-jobs-mounts]")) { await registryManager.openMounts(button.closest("details").querySelector("summary")); return; }
     if (button.matches("[data-jobs-archive-selected], [data-jobs-restore-selected]")) {
       const restoring = button.matches("[data-jobs-restore-selected]");
       await archiveJobs(runs.filter(item => jobSelection.has(item.id) && (restoring ? item.archived : !item.archived && item.can_archive)), !restoring);
@@ -427,8 +495,28 @@ function createJobsPage({ root, app }) {
       } else if (button.matches("[data-jobs-refresh]")) await refreshRuns();
     } finally { busy = false; if (button.isConnected) button.disabled = false; updateComposer(); }
   }
+  function jobToolbar() {
+    const menus = adminMode() ? `
+      <details class="toolbar-menu toolbar-view-menu">
+        <summary class="action-button">${esc(t("view_options", "View"))}</summary>
+        <div class="toolbar-menu-panel"><label class="toolbar-menu-check"><input type="checkbox" data-jobs-show-archived><span>${esc(t("show_archived", "Show archived"))}</span></label></div>
+      </details>
+      <details class="toolbar-menu toolbar-actions-menu">
+        <summary class="action-button">${esc(t("actions", "Actions"))}</summary>
+        <div class="toolbar-menu-panel">
+          <button type="button" data-jobs-mounts>${esc(t("serve_harbor_mounts", "Harbor mounts"))}</button>
+          <button type="button" data-jobs-archive-selected disabled>${esc(t("archive_selected", "Archive selected"))}</button>
+          <button type="button" data-jobs-restore-selected disabled>${esc(t("restore_selected", "Restore selected"))}</button>
+        </div>
+      </details>` : "";
+    return `<div class="table-region-actions">
+      <button class="action-button" data-jobs-refresh>${esc(t("serve_refresh", "Refresh"))}</button>
+      <div data-jobs-columns></div>${menus}
+    </div>`;
+  }
   function build() {
-    root.innerHTML = `<div class="jobs-page"><div class="serve-notice" data-jobs-notice role="status" hidden></div><section data-jobs-collection><header class="table-region-head"><div class="table-region-title-stack"><h2>Jobs</h2><input type="search" data-jobs-search placeholder="${t("jobs_search_jobs", "Search Jobs")}" aria-label="${t("jobs_search_jobs", "Search Jobs")}"></div><div class="table-region-actions"><button class="action-button" data-jobs-refresh>${t("serve_refresh", "Refresh")}</button>${adminMode() ? `<label><input type="checkbox" data-jobs-show-archived>${t("show_archived", "Show archived")}</label><button class="action-button" data-jobs-archive-selected disabled>${t("archive_selected", "Archive selected")}</button><button class="action-button" data-jobs-restore-selected disabled>${t("restore_selected", "Restore selected")}</button><button class="action-button" data-jobs-mounts>${t("serve_harbor_mounts", "Harbor mounts")}</button>` : ""}</div></header><div data-jobs-list></div></section><div class="jobs-layout"><section class="jobs-composer"><header class="jobs-heading"><h3>${t("jobs_new_run", "New run")}</h3><label>Harness<select data-job-harness></select></label></header><div class="jobs-selection"><div class="jobs-heading"><h4>${t("jobs_select_tasks", "Select Tasks")}</h4><span data-job-task-count></span></div><input type="search" data-job-search placeholder="${t("jobs_search_tasks", "Search Tasks")}" aria-label="${t("jobs_search_tasks", "Search Tasks")}"><div class="job-task-list" data-job-tasks></div></div><div class="jobs-heading"><h4>${t("jobs_agent_model_variants", "Agent / Model variants")}</h4><button class="action-button" type="button" data-add-variant>${t("jobs_add_variant", "Add variant")}</button></div><datalist id="jobs-agents"></datalist><datalist id="jobs-models"></datalist><div data-job-variants></div><div class="job-basics">${[["n_attempts", t("jobs_repeats", "Repeats"), "1"], ["n_concurrent_trials", t("jobs_concurrent_trials", "Concurrent Trials"), "1"], ["timeout_multiplier", t("jobs_timeout_multiplier", "Timeout multiplier"), "0.1"]].map(([key, label, min]) => `<label>${label}<input type="number" data-job-setting="${key}" aria-label="${label}" min="${min}" step="${min}"></label>`).join("")}</div><details class="job-advanced"><summary>${t("jobs_advanced_job_environment_verifier", "Advanced: Job, environment, verifier")}</summary><div data-job-settings></div></details><div class="jobs-actions"><button type="button" class="action-button" data-job-preview>${t("jobs_preview_configuration", "Preview configuration")}</button><button type="button" class="action-button primary" data-job-start disabled ${adminMode() ? "" : "hidden"}>${t("jobs_start_run", "Start run")}</button></div><div class="job-preview" data-job-preview-output hidden><strong data-job-preview-count></strong><details><summary>${t("jobs_effective_configuration", "Effective configuration")}</summary><pre data-job-preview-config></pre></details></div>${adminMode() ? `<details class="job-defaults"><summary>${t("jobs_save_selected_defaults", "Save selected defaults")}</summary><div class="jobs-actions">${[["variants", t("jobs_variants", "Variants"), true], ["settings", t("jobs_execution_settings", "Execution settings"), true], ["tasks", t("jobs_task_selection", "Task selection"), false]].map(([key, label, checked]) => `<label><input type="checkbox" data-default-section="${key}" ${checked ? "checked" : ""}>${label}</label>`).join("")}</div><button type="button" class="action-button" data-job-save-defaults>${t("jobs_save_defaults", "Save defaults")}</button></details>` : ""}</section></div><section class="job-detail" data-job-detail hidden></section></div>`;
+    root.innerHTML = `<div class="jobs-page"><div class="serve-notice" data-jobs-notice role="status" hidden></div><section data-jobs-collection><header class="table-region-head"><div class="table-region-title-stack"><h2>Jobs</h2><input type="search" data-jobs-search placeholder="${t("jobs_search_jobs", "Search Jobs")}" aria-label="${t("jobs_search_jobs", "Search Jobs")}"></div>${jobToolbar()}</header><div data-jobs-list></div></section><div class="jobs-layout"><section class="jobs-composer"><header class="jobs-heading"><h3>${t("jobs_new_run", "New run")}</h3><label>Harness<select data-job-harness></select></label></header><div class="jobs-selection"><div class="jobs-heading"><h4>${t("jobs_select_tasks", "Select Tasks")}</h4><span data-job-task-count></span></div><input type="search" data-job-search placeholder="${t("jobs_search_tasks", "Search Tasks")}" aria-label="${t("jobs_search_tasks", "Search Tasks")}"><div class="job-task-list" data-job-tasks></div></div><div class="jobs-heading"><h4>${t("jobs_agent_model_variants", "Agent / Model variants")}</h4><button class="action-button" type="button" data-add-variant>${t("jobs_add_variant", "Add variant")}</button></div><datalist id="jobs-agents"></datalist><datalist id="jobs-models"></datalist><div data-job-variants></div><div class="job-basics">${[["n_attempts", t("jobs_repeats", "Repeats"), "1"], ["n_concurrent_trials", t("jobs_concurrent_trials", "Concurrent Trials"), "1"], ["timeout_multiplier", t("jobs_timeout_multiplier", "Timeout multiplier"), "0.1"]].map(([key, label, min]) => `<label>${label}<input type="number" data-job-setting="${key}" aria-label="${label}" min="${min}" step="${min}"></label>`).join("")}</div><details class="job-advanced"><summary>${t("jobs_advanced_job_environment_verifier", "Advanced: Job, environment, verifier")}</summary><div data-job-settings></div></details><div class="jobs-actions"><button type="button" class="action-button" data-job-preview>${t("jobs_preview_configuration", "Preview configuration")}</button><button type="button" class="action-button primary" data-job-start disabled ${adminMode() ? "" : "hidden"}>${t("jobs_start_run", "Start run")}</button></div><div class="job-preview" data-job-preview-output hidden><strong data-job-preview-count></strong><details><summary>${t("jobs_effective_configuration", "Effective configuration")}</summary><pre data-job-preview-config></pre></details></div>${adminMode() ? `<details class="job-defaults"><summary>${t("jobs_save_selected_defaults", "Save selected defaults")}</summary><div class="jobs-actions">${[["variants", t("jobs_variants", "Variants"), true], ["settings", t("jobs_execution_settings", "Execution settings"), true], ["tasks", t("jobs_task_selection", "Task selection"), false]].map(([key, label, checked]) => `<label><input type="checkbox" data-default-section="${key}" ${checked ? "checked" : ""}>${label}</label>`).join("")}</div><button type="button" class="action-button" data-job-save-defaults>${t("jobs_save_defaults", "Save defaults")}</button></details>` : ""}</section></div><section class="job-detail" data-job-detail hidden></section></div>`;
+    bindToolbarMenus(q("[data-jobs-collection]"));
     jobSidebar = createCollectionSidebar({ id: "jobs-detail", pageRoot: root, content: q("[data-job-detail]"), title: "Job" });
     const taskContent = document.createElement("div");
     taskContent.className = "harbor-workbench-grid harbor-task-browser";
@@ -446,11 +534,17 @@ function createJobsPage({ root, app }) {
     root.addEventListener("toggle", onLogToggle, true);
     window.addEventListener("peval:workspace-navigate", onNavigate);
   }
-  function onClick(event) { const button = event.target.closest("button"); if (button) void guarded(() => action(button)); }
+  function onClick(event) { const button = event.target.closest("button"); if (button && !button.closest(".column-control, .filter-control")) void guarded(() => action(button)); }
   function onInput(event) { if (event.target.matches("[data-job-search]")) filterTasks(); else if (event.target.matches("[data-jobs-search]")) { jobsSearch = event.target.value; renderRuns(); } else if (event.target.closest(".jobs-composer") && !event.target.closest("[data-job-tasks]")) invalidated(); }
   function onChange(event) {
     const input = event.target;
-    if (input.matches("[data-jobs-show-archived]")) { showArchived = input.checked; void guarded(refreshRuns); }
+    if (input.matches("[data-jobs-show-archived]")) {
+      showArchived = input.checked;
+      const menu = input.closest("details");
+      menu.open = false;
+      menu.querySelector("summary").focus({ preventScroll: true });
+      void guarded(refreshRuns);
+    }
     if (input.matches("[data-filter-variant]")) { variantFilter = input.value; resultOffset = 0; filterResults(); void guarded(() => selectRun(selectedRun)); }
     if (input.matches("[data-job-harness]")) {
       if (busy || harnessLoading) { input.value = harness; return; }
@@ -484,7 +578,7 @@ function createJobsPage({ root, app }) {
       await refreshRuns();
     },
     snapshot() { return { context: { page: "jobs", run_id: selectedRun }, dirty: changed }; },
-    destroy() { jobSidebar?.destroy(); taskSidebar?.destroy(); registryManager?.destroy(); disposed = true; generation++; selectionGeneration++; clearTimeout(timer); root.removeEventListener("click", onClick); root.removeEventListener("change", onChange); root.removeEventListener("input", onInput); root.removeEventListener("scroll", onLogScroll, true); root.removeEventListener("toggle", onLogToggle, true); window.removeEventListener("peval:workspace-navigate", onNavigate); },
+    destroy() { deferredRuns.clear(); jobSidebar?.destroy(); taskSidebar?.destroy(); registryManager?.destroy(); disposed = true; generation++; selectionGeneration++; clearTimeout(timer); root.removeEventListener("click", onClick); root.removeEventListener("change", onChange); root.removeEventListener("input", onInput); root.removeEventListener("scroll", onLogScroll, true); root.removeEventListener("toggle", onLogToggle, true); window.removeEventListener("peval:workspace-navigate", onNavigate); },
   };
 }
 

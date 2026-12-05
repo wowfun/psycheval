@@ -235,7 +235,10 @@ function renderSelectionHeader(rows, column = selectionColumn()) {
 }
 function renderDataSelection(row, column = selectionColumn()) {
   const key = selectionKeyForRow(row, column);
-  if (!key) return `<span class="select-box-placeholder" aria-hidden="true"></span>`;
+  if (!key) {
+    const reason = column.selectionDisabledReason?.(row);
+    return reason ? `<input type="checkbox" disabled aria-label="${esc(reason)}" title="${esc(reason)}">` : '<span class="select-box-placeholder" aria-hidden="true"></span>';
+  }
   const checked = selectionSetForColumn(column).has(key);
   const ariaLabel = typeof column.rowAriaLabel === "function" ? column.rowAriaLabel(key, row) : `${t("select_row_for_export", "Select row for export")}: ${key}`;
   return `<label class="select-box"><input type="checkbox" data-table-row-select="${esc(key)}" data-table-selection-column="${esc(column.key)}" ${checked ? "checked" : ""} aria-label="${esc(ariaLabel)}"><span></span></label>`;

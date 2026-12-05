@@ -667,6 +667,17 @@ def _harbor_source(
     source_tags = _normalized_tags(overlay.get("source_tags"))
     task_keywords = list(evidence.task_keywords) if evidence is not None else []
     task_name = evidence.task_name if evidence is not None else None
+    phases = evidence.phase_timing if evidence is not None else {}
+    started = iso_timestamp_ms(phases.get("overall", {}).get("started_at"))
+    trial_times = [
+        iso_timestamp_ms(phase.get(key))
+        for phase in phases.values()
+        for key in ("started_at", "finished_at")
+    ]
+    if meta:
+        if started is None:
+            started = meta.get("started_at_ms")
+        trial_times.append(meta.get("finished_at_ms"))
     return {
         "kind": candidate.kind,
         "adapter": HARBOR_ADAPTER,
@@ -680,6 +691,10 @@ def _harbor_source(
         "display_alias": source_alias or task_name,
         "display_tags": _merged_display_tags(task_keywords, source_tags),
         "task_name": task_name,
+        "trial_started_at_ms": started,
+        "trial_updated_at_ms": max(
+            (v for v in trial_times if v is not None), default=None
+        ),
         "job_name": evidence.job_name if evidence is not None else candidate.job_name,
         "trial_name": evidence.trial_name
         if evidence is not None

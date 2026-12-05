@@ -40,6 +40,13 @@ mounts. Trial counts count discovered root Trials, including individually archiv
 Trials, rather than step projections or planned work. Unavailable counts are null.
 Jobs lists read one compact catalog projection, group it by Job once and reuse it
 for Trial counts and report associations without loading trajectory bodies.
+Managed Job summaries use the submitted selection and variants. Mounted Job
+summaries use native Job metadata and the indexed root Trials, including their
+resolved Datasets. Creation time is submission time for a managed run and native
+start time for a mounted Job, falling back to its earliest known Trial start.
+Last update is the latest recorded execution activity (including worker heartbeat
+and Job or Trial start and completion). Workspace edits do not advance it.
+Unavailable names and times stay empty.
 Archival requires a verified terminal state and invalidates the catalog as one
 generation, including summaries, facets and exports. Plugin discovery and retained
 overlay fallback apply the same exclusion before reading Trial evidence.

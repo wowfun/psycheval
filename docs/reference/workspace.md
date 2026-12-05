@@ -88,13 +88,21 @@ Dataset rows include Task, Rule, Rubric, and Scoring item totals over their acti
 Tasks, independently of the lower Task table's filters. Empty Datasets have zero
 totals; an unknown Task count makes its affected total unknown. Errors appear
 beside Dataset names rather than in a Status column.
-Datasets, Tasks, and Leaderboard share Columns controls, including draft ordering,
+Datasets, Tasks, Jobs, and Leaderboard share Columns controls, including draft ordering,
 visibility, Apply, cancellation, and Reset to auto. Automatic visibility follows
 the complete filtered table result; blank Notes and zero Reports hide on Datasets,
 built-in Task columns have their own visibility rules, custom Task columns appear
 when populated or newly created, and zero scoring counts remain meaningful. Manual
 visibility wins. Preferences belong to the workspace and table; selection
 checkboxes are not business columns.
+Jobs hides Harness and Mounts by default. Datasets, Agents and Models list each
+distinct name in the cell. Each name is a separate filter option. A Job matches
+any selected name within a column and all active column filters. The Job sidebar
+shows the same three lists, last update and creation time above Trial progress,
+independently of the visible columns and the current page of results.
+Jobs keeps Refresh and Columns in the toolbar. For administrators, View contains
+Show archived, and Actions contains Harbor mounts, Archive selected and Restore
+selected. Archive and restore act on the eligible checked rows.
 Tasks places archived visibility and scoring-item
 flattening in View; Task creation, custom column creation, manifest
 synchronization, archive, and deletion in Actions, preserving permissions and

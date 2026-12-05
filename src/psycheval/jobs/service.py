@@ -117,6 +117,29 @@ class JobsService:
         except Exception as exc:  # noqa: BLE001 - isolate plugin catalog failures.
             raise ValueError(str(exc)) from exc
 
+    def _selected_dataset_names(self, harness, tasks):
+        # Plugin task IDs are opaque. Retain their catalog labels at submission.
+        try:
+            catalog = self.catalog(harness)
+        except ValueError:
+            return []
+        selected = set(tasks)
+        names = []
+        for dataset in catalog if isinstance(catalog, list) else ():
+            if not isinstance(dataset, dict) or not isinstance(
+                dataset.get("tasks"), list
+            ):
+                continue
+            name = dataset.get("label") or dataset.get("id")
+            if isinstance(name, str) and any(
+                isinstance(task, dict)
+                and isinstance(task.get("id"), str)
+                and task["id"] in selected
+                for task in dataset["tasks"]
+            ):
+                names.append(name)
+        return list(dict.fromkeys(names))
+
     def preview(self, payload):
         if not self._prepare_lock.acquire(blocking=False):
             raise JobsConflict("another configuration is being prepared; retry shortly")
@@ -170,6 +193,10 @@ class JobsService:
         preview = self.preview(payload)
         if preview_id is not None and preview["preview_id"] != preview_id:
             raise JobsConflict("configuration or Tasks changed; preview again")
+        if payload["harness"] != "harbor":
+            preview["datasets"] = self._selected_dataset_names(
+                payload["harness"], payload["tasks"]
+            )
         with locked(self.root):
             existing = (
                 read_object(run_dir / "request.json") if run_dir.exists() else None
@@ -263,6 +290,7 @@ class JobsService:
         ):
             raise ValueError("invalid Jobs request record")
         state["request"] = request.get("request", {})
+        state["datasets"] = request.get("datasets", [])
         state["prepared"] = request.get("prepared", {})
         state["results"] = []
         if results and state.get("job_name") and state["harness"] in self.registry:
