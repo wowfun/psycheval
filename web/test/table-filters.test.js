@@ -4,7 +4,39 @@ import { installBrowserDom } from "./support/browser.js";
 
 const browser = installBrowserDom(`<div id="root"></div>`);
 const tables = await import("../../src/psycheval/assets/web/modules/data-tables.js");
+const { setNumericEditor, readNumericEditor } = await import("../../src/psycheval/assets/web/modules/numeric-filter.js");
 test.after(() => browser.cleanup());
+
+test("numeric headers compare raw values using displayed units and distinguish zero from missing", () => {
+  const root = document.getElementById("root");
+  const columns = [{ key: "ratio", label: "Rate", unit: "ratio", valueType: "number", value: row => row }];
+  const source = [0, 0.57, 0.57000001, null];
+  const id = "numeric-units";
+  const render = () => {
+    root.innerHTML = tables.renderDataTable({ tableId: id, columns, rows: [] });
+    tables.bindDataTableControls(root, { tableId: id, onChange: render });
+  };
+  render();
+  assert.match(root.querySelector('[data-numeric-op]').getAttribute('aria-label'), /Rate/);
+  assert.equal(tables.filterActive({ condition: { op: 'missing' }, values: [] }), true);
+  assert.equal(tables.filterActive({ values: [] }), false);
+  function apply(op, value, max) {
+    const editor = root.querySelector("[data-numeric-editor]");
+    editor.querySelector("select").value = op;
+    editor.querySelector("[data-numeric-value]").value = value ?? "";
+    editor.querySelector("[data-numeric-max]").value = max ?? "";
+    editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+    root.querySelector("[data-filter-apply]").click();
+    return tables.applyDataTableFilters(id, source, columns);
+  }
+  assert.deepEqual(apply("eq", "57"), [0.57]);
+  assert.deepEqual(apply("between", "0", "57"), [0, 0.57]);
+  assert.deepEqual(apply("missing"), [null]);
+  const editor = root.querySelector("[data-numeric-editor]");
+  setNumericEditor(editor, { op: "lt", value: 0.57 });
+  assert.equal(editor.querySelector("input").value, "57");
+  assert.deepEqual(readNumericEditor(editor), { op: "lt", value: 0.57 });
+});
 
 test("local filter choices derive from currently visible rows before and after Home initialization", () => {
   const root = document.getElementById("root");

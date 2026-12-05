@@ -80,6 +80,7 @@ function workspaceViewFilters(value) {
   const filters = value && typeof value === "object" ? value : {};
   return {
     state: normalizeServeSourceMode(filters.state),
+    ...(filters.numeric ? { numeric: filters.numeric } : {}),
     search: typeof filters.search === "string" ? filters.search : "",
     categories: normalizeViewFilterValues(listValue(filters.categories).map(String)),
     tags: normalizeViewFilterValues(listValue(filters.tags).map(String)),
@@ -312,6 +313,7 @@ function currentWorkspaceViewFilters() {
   return workspaceViewFilters({
     state: query.state,
     search: query.search,
+    numeric: query.numeric,
     categories: query.categories,
     tags: query.tags,
     agents: query.agents,
@@ -362,6 +364,7 @@ function workspaceViewFilterConfig(filters = currentWorkspaceViewFilters()) {
   if (filters.jobs.length) compact.jobs = [...filters.jobs];
   if (filters.providers.length) compact.providers = [...filters.providers];
   if (filters.results.length) compact.results = [...filters.results];
+  if (Object.keys(filters.numeric || {}).length) compact.numeric = filters.numeric;
   if (filters.review_comments.length) compact.review_comments = [...filters.review_comments];
   return compact;
 }
@@ -728,10 +731,11 @@ function workspaceViewConfigurationYaml(view, options = {}) {
     ? String(options.otherConditionsYaml || "").trimEnd()
     : null;
   const hasFilters = otherConditions !== null
-    ? Boolean(otherConditions.trim() || listValue(filters.categories).length || listValue(filters.tags).length || listValue(filters.models).length || listValue(filters.tasks).length || listValue(filters.jobs).length || listValue(filters.providers).length)
+    ? Boolean(Object.keys(filters.numeric || {}).length || otherConditions.trim() || listValue(filters.categories).length || listValue(filters.tags).length || listValue(filters.models).length || listValue(filters.tasks).length || listValue(filters.jobs).length || listValue(filters.providers).length)
     : Object.keys(filters).length > 0;
   if (hasFilters) {
     lines.push("filters:");
+    if (filters.numeric) lines.push(`  numeric: ${JSON.stringify(filters.numeric)}`);
     if (otherConditions !== null) {
       otherConditions.split("\n").forEach(line => lines.push(`  ${line}`));
     } else {
@@ -1129,7 +1133,7 @@ async function applySelectedWorkspaceViews() {
     datasets: [],
     results: [],
     review_comments: [],
-    views: payload.views,
+    numeric: {}, views: payload.views,
   }, { force: true });
 }
 
@@ -1183,7 +1187,7 @@ async function clearWorkspaceViewConditions() {
     datasets: [],
     results: [],
     review_comments: [],
-    views: [],
+    numeric: {}, views: [],
   }, { force: true });
 }
 

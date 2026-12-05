@@ -7,7 +7,7 @@ import { $, RENDER_OPTIONS, adminMode, canAnnotate, esc, fmtCost, fmtDate, fmtMs
 import { loadColumnLayout, normalizeColumnLayout, presenceForColumns, resolveColumns } from "./table-columns.js";
 import { commentFullTooltip, commentPreviewText, commentStatusLabel, renderCommentCellPreview } from "./comments-ui.js";
 
-import { configureDataTable, activeFilterValues, agentNameFor, bindDataTableControls, filterLabel, filterValues, renderDataSelection, renderDataTable, selectionColumn } from "./data-tables.js";
+import { filterActive, tableControls, configureDataTable, agentNameFor, bindDataTableControls, filterLabel, filterValues, renderDataSelection, renderDataTable, selectionColumn } from "./data-tables.js";
 
 const requiredDependencies = ["state", "renderComparisonPanels", "renderReadOnlySourceCategory", "renderReadOnlySourceTags", "renderTaskAlias", "sessionAliasValue", "sourceCategoryEditValue", "sourceCategoryFor", "sourceCategoryValue", "sourceIdentityFor", "sourceTagsEditValue", "sourceTagsFor", "sourceTagsValue", "bindServeExportControls", "bindTrialSelection", "bindServeSourceStateControls", "bindLeaderboardSearchControls", "commitSourceCellEdit", "existingSourceCategoryOptions", "existingSourceTagOptions", "bindLeaderboardCatalogControls", "catalogSortKey", "filterOptions", "leaderboardRows", "openReviewCommentsModal", "renderLeaderboardPanelControls", "renderLeaderboardSearchControls", "reportRows", "requestCatalogFacets", "requestCatalogSort", "rowAnalysisCount", "bindWorkspaceReportLeaderboardControls", "workspaceReportLeaderboardColumn"];
 let deps;
@@ -45,7 +45,7 @@ function metricColumn(key) {
     return formatMetric(definition, value) + suffix;
   };
   return {
-    key: definition.column_key, label: definition.label, valueType: "number",
+    key: definition.column_key, label: definition.label, unit: definition.unit, valueType: "number",
     description: definition.description || "",
     numeric: true, sortable: true, metric: true, defaultVisible: definition.column_default,
     value: valueFor,
@@ -170,7 +170,7 @@ function leaderboardColumnContext(rows = deps.leaderboardRows()) {
     columns,
     rows,
     serverPresence,
-    key => activeFilterValues("leaderboard", key),
+    key => tableControls("leaderboard").filters[key],
   );
   if (canAnnotate() && rows.length > 0) presence.review_comments = true;
   return { columns, layout, presence };
@@ -192,7 +192,7 @@ const columnControl = createColumnControl({
   searchText: column => metricSearchText(column.label, column.key),
   conditionText: column => {
     const sorted = deps.catalogSortKey(metricSortKey(deps.state, deps.state.catalogQuery?.sort)) === deps.catalogSortKey(metricSortKey(deps.state, column.key));
-    return [sorted ? deps.state.catalogQuery?.direction : "", activeFilterValues("leaderboard", column.key).length ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · ");
+    return [sorted ? deps.state.catalogQuery?.direction : "", filterActive(tableControls("leaderboard").filters[column.key]) ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · ");
   },
   options: { get workspaceId() { return columnOptions().workspaceId; }, get storage() { return columnStorage(); }, retainUnknown: key => key.includes(":") && validMetricId(key) },
 });

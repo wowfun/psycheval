@@ -22,7 +22,7 @@ import { openActionForm } from "./action-form.js";
 import { createCommentDisclosure, applyScoringCommentsToTask, createScoringCommentActions, openCommentsModal } from "./comments-ui.js";
 import { watchOperation } from "./operation-feedback.js";
 import { RENDER_OPTIONS, adminMode, browserStorage, canAnnotate, esc, formatMessage, listValue, t } from "./shared.js";
-import { applyDataTableControls, applyDataTableFilters, sortDataTableRows, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "./data-tables.js";
+import { filterActive, filterableColumns, applyDataTableControls, applyDataTableFilters, sortDataTableRows, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "./data-tables.js";
 import { serveApi, serveEtag } from "./http.js";
 import { disposeMainDetail, openMainDetail } from "./main-detail.js";
 import { createTaskBrowser } from "./harbor-task-browser.js";
@@ -249,7 +249,8 @@ function setTaskPosition(ref, position) {
 function unavailableColumn(tableId, columns) {
   const { sort, filters } = tableControls(tableId);
   if (sort && !columns.some(column => column.key === sort && column.sortable)) return sort;
-  return Object.keys(filters).find(key => !columns.some(column => column.key === key && column.filterable));
+  const supported = filterableColumns(columns);
+  return Object.keys(filters).find(key => !supported.some(column => column.key === key));
 }
 
 function showUnavailableColumn(root, tableId, key, rerender) {
@@ -353,7 +354,7 @@ function renderDatasetRegistry(force = false, { ifChanged = false } = {}) {
   const columns = [...allColumns.filter(column => column.select), ...resolveColumns(businessColumns, layout, presence)];
   const columnControl = createColumnControl({ id: "datasets", state: columnState, options,
     context: () => ({ columns: businessColumns, layout, presence }),
-    conditionText: column => { const controls = tableControls("harbor-dataset-registry"); return [controls.sort === column.key ? controls.direction : "", controls.filters?.[column.key]?.length ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · "); },
+    conditionText: column => { const controls = tableControls("harbor-dataset-registry"); return [controls.sort === column.key ? controls.direction : "", filterActive(controls.filters?.[column.key]) ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · "); },
     onRender: () => { renderDatasetRegistry(true); return root; },
   });
   const actionsHtml = `<div class="table-region-actions"><button class="action-button" type="button" data-harbor-refresh>${esc(t("serve_refresh", "Refresh"))}</button>${columnControl.render()}${workbenchState.datasetFilter ? `<button class="action-button" data-dataset-clear>${esc(t("clear_filters", "Clear filters"))}: ${esc(workbenchState.datasetFilter)}</button>` : ""}${adminMode() && registryManager.ready ? `<button class="action-button" data-harbor-add-dataset>${esc(t("harbor_add_dataset", "New Dataset"))}</button><button class="action-button" data-harbor-register-dataset>${esc(t("harbor_register_dataset", "Register existing"))}</button><button class="action-button danger" data-harbor-unregister-datasets ${registryManager.selectedDatasets.size ? "" : "disabled"}>${esc(t("harbor_unregister_selected", "Unregister selected"))}</button>` : ""}</div>`;
@@ -1010,7 +1011,7 @@ function renderTaskColumnControl(surface, resolved) {
       const controls = tableControls(HARBOR_TABLE_ID);
       return [
         controls.sort === column.key ? controls.direction : "",
-        controls.filters?.[column.key]?.length ? t("filtered", "Filtered") : "",
+        filterActive(controls.filters?.[column.key]) ? t("filtered", "Filtered") : "",
       ].filter(Boolean).join(" · ");
     },
     headerAction: adminMode() ? {

@@ -24,6 +24,7 @@ from psycheval.serve.path_inputs import (
     validate_path_token,
 )
 from psycheval.state import CatalogQuery, ServeStateStore
+from psycheval.state.catalog_queries import parse_numeric_filters
 from psycheval.workspace_views import (
     BROWSER_VIEW_LIMIT,
     WorkspaceView,
@@ -99,6 +100,7 @@ def catalog_post_query_payload(
         "browser_views",
     }
     optional_fields = {
+        "numeric",
         "tasks",
         "jobs",
         "providers",
@@ -120,6 +122,7 @@ def catalog_post_query_payload(
     try:
         query = CatalogQuery(
             state=_required_text(value.get("state"), "query state"),
+            numeric=parse_numeric_filters(value.get("numeric", {})),
             metric_scope=_required_text(
                 value.get("metric_scope", "family"), "metric scope"
             ),
@@ -163,13 +166,15 @@ def _strict_catalog_summary_query_payload(
     if not isinstance(query_value, dict):
         raise HttpError(400, "query must be an object")
     if (
-        set(query_value) - {"inline_views", "metric_scope", "review_comments"}
+        set(query_value)
+        - {"inline_views", "metric_scope", "review_comments", "numeric"}
         != _CATALOG_SUMMARY_QUERY_FIELDS
     ):
         raise HttpError(400, "catalog query fields are invalid")
     try:
         query = CatalogQuery(
             state=_required_text(query_value.get("state"), "query state"),
+            numeric=parse_numeric_filters(query_value.get("numeric", {})),
             metric_scope=_required_text(
                 query_value.get("metric_scope", "family"), "metric scope"
             ),
@@ -215,6 +220,7 @@ def catalog_summary_payload(value: Any) -> CatalogSummaryPayload:
         "inline_views",
         "metric_scope",
         "review_comments",
+        "numeric",
     } != _CATALOG_SUMMARY_QUERY_FIELDS | {"group_by"}:
         raise HttpError(400, "catalog summary fields are invalid")
     group_by = value.get("group_by")
@@ -245,14 +251,15 @@ def inline_view_queries(value: Any) -> tuple[CatalogQuery, ...]:
     if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > 64 * 1024:
         raise HttpError(400, "inline_views exceeds the sharing byte limit")
     fields = (_CATALOG_SUMMARY_QUERY_FIELDS - {"views", "browser_views"}) | {
-        "review_comments"
+        "review_comments",
+        "numeric",
     }
     queries = []
     for filters in value:
         if not isinstance(filters, dict) or not set(filters).issubset(fields):
             raise HttpError(400, "inline view filter fields are invalid")
         payload = {
-            **{key: [] for key in fields - {"state", "search"}},
+            **{key: [] for key in fields - {"state", "search", "numeric"}},
             "state": "active",
             "search": "",
             **filters,

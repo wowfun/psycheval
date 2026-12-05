@@ -228,6 +228,7 @@ function leaderboardConditionsAreDefault() {
     && !listValue(query.providers).length
     && !listValue(query.datasets).length
     && !listValue(query.results).length
+    && !Object.keys(query.numeric || {}).length
     && !listValue(query.review_comments).length
     && catalogSortKey(query.sort) === "last_turn_end"
     && String(query.direction || "desc") === "desc"
@@ -270,6 +271,7 @@ function requestCatalogFacets() {
     datasets: listValue(filters.dataset_id),
     results: listValue(filters.status),
     review_comments: listValue(filters.review_comments),
+    numeric: Object.fromEntries(Object.entries(filters).filter(([, v]) => v?.op)),
   }, { force: true });
 }
 
@@ -310,6 +312,7 @@ function catalogQueryString(surface = "leaderboard") {
   listValue(query.datasets).forEach(value => params.append("dataset", value));
   listValue(query.results).forEach(value => params.append("result", value));
   listValue(query.review_comments).forEach(value => params.append("review_comment", value));
+  if (Object.keys(query.numeric || {}).length) params.set("numeric", JSON.stringify(query.numeric));
   listValue(query.views).forEach(value => params.append("view", value));
   return params.toString();
 }
@@ -331,6 +334,7 @@ function leaderboardSummaryQueryPayload(groupBy = state.leaderboardSummaryGroupB
     datasets: listValue(query.datasets),
     results: listValue(query.results),
     review_comments: listValue(query.review_comments),
+    ...(Object.keys(query.numeric || {}).length ? { numeric: query.numeric } : {}),
     views: listValue(applied.views),
     browser_views: listValue(applied.browser_views),
     ...(applied.inline_views ? { inline_views: applied.inline_views } : {}),
@@ -654,6 +658,7 @@ async function loadCatalogPage(changes = {}, options = {}) {
           datasets: listValue(state.catalogQuery.datasets),
           results: listValue(state.catalogQuery.results),
           review_comments: listValue(state.catalogQuery.review_comments),
+          ...(Object.keys(state.catalogQuery.numeric || {}).length ? { numeric: state.catalogQuery.numeric } : {}),
           ...applied,
         },
       })

@@ -38,6 +38,7 @@ function restoreHomeLocation(location) {
   state.leaderboardGroupDraft = null;
   const controls = tableControls("leaderboard");
   controls.filters = Object.fromEntries(Object.entries(FILTER_KEYS).map(([key, field]) => [key, [...query[field]]]));
+  Object.assign(controls.filters, query.numeric);
   controls.sort = tableSortKey(query.sort);
   controls.direction = query.direction;
   state.selectedSourceKey = state.selectedTrial = state.selectedStep = state.selectedTrajectory = state.selectedArtifactRevision = null;

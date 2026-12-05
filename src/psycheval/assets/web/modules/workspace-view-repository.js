@@ -1,9 +1,11 @@
+import { validNumeric } from "../app/numeric-condition.js";
+import { validMetricId } from "../app/metric-contract.js";
 import { BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, VIEW_GROUPS, normalizeViewFilterValues } from "../app/workspace-view-contract.js";
 
 const BROWSER_VIEW_VERSION = 1;
 const VIEW_NOTES_BYTE_LIMIT = 1024 * 1024;
 const FILTER_KEYS = new Set([
-  "state", "search", "categories", "tags", "agents", "models", "results",
+  "numeric", "state", "search", "categories", "tags", "agents", "models", "results",
   "tasks", "jobs", "providers", "review_comments",
 ]);
 const LIST_FILTER_KEYS = [
@@ -58,6 +60,10 @@ function normalizeFilters(value) {
     throw repositoryError("View filters state must be active, archived, or all.");
   }
   const normalized = {};
+  if (filters.numeric !== undefined) {
+    if (!filters.numeric || typeof filters.numeric !== "object" || Array.isArray(filters.numeric) || Object.entries(filters.numeric).some(([key, v]) => !validMetricId(key) || !validNumeric(v))) throw repositoryError("Invalid numeric filter.");
+    if (Object.keys(filters.numeric).length) normalized.numeric = filters.numeric;
+  }
   if (state !== "active") normalized.state = state;
   if (search) normalized.search = search;
   LIST_FILTER_KEYS.forEach(key => {

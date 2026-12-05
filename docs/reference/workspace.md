@@ -60,6 +60,11 @@ active column filters) across all pages. Already-selected filter values remain
 listed and active-filtered columns remain visible so filters can always be
 adjusted or cleared.
 
+Numeric column filters compare the underlying value at full precision. The
+available tests are equality, less/greater than (inclusive or exclusive), a
+closed interval, and missing. Ratio inputs use percentages and duration inputs
+use seconds.
+
 The Psycheval workspace organizes retained sources, overlays, reports, Saved Views,
 Harbor mounts, and browser presentation without taking ownership of source
 evidence.

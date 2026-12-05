@@ -11,6 +11,7 @@ from uuid import uuid4
 import yaml
 
 from psycheval.state.catalog import CatalogQuery
+from psycheval.state.catalog_queries import parse_numeric_filters
 
 logger = logging.getLogger(__name__)
 
@@ -305,6 +306,10 @@ def browser_views_from_payload(value: Any) -> list[WorkspaceView]:
 def view_filters_dict(query: CatalogQuery) -> dict[str, Any]:
     normalized = query.normalized()
     filters: dict[str, Any] = {}
+    if normalized.numeric:
+        filters["numeric"] = {
+            key: condition.to_dict() for key, condition in normalized.numeric
+        }
     if normalized.state != "active":
         filters["state"] = normalized.state
     if normalized.search:
@@ -329,6 +334,7 @@ def view_filters_from_dict(value: Any) -> CatalogQuery:
     if value is None:
         value = {}
     allowed_fields = {
+        "numeric",
         "state",
         "search",
         "categories",
@@ -370,6 +376,7 @@ def view_filters_from_dict(value: Any) -> CatalogQuery:
         jobs=values("jobs"),
         providers=values("providers"),
         review_comments=values("review_comments"),
+        numeric=parse_numeric_filters(value.get("numeric", {})),
     ).normalized()
 
 

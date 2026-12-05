@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,6 +35,7 @@ from psycheval.state import (
     CatalogQuery,
     ServeStateStore,
 )
+from psycheval.state.catalog_queries import parse_numeric_filters
 from psycheval.state.workspace_sources import WorkspaceSources, is_harbor_source
 
 
@@ -121,6 +123,7 @@ def catalog_query(raw_query: str) -> CatalogQuery:
     try:
         return CatalogQuery(
             state=first("state", "active"),
+            numeric=parse_numeric_filters(json.loads(first("numeric", "{}"))),
             metric_scope=first("metric_scope", "family"),
             page=integer("page", 1),
             page_size=integer("page_size", 100),
@@ -151,6 +154,7 @@ def catalog_query_payload(value: Any) -> CatalogQuery:
     try:
         return CatalogQuery(
             state=str(value.get("state") or "active"),
+            numeric=parse_numeric_filters(value.get("numeric", {})),
             metric_scope=str(value.get("metric_scope") or "family"),
             page=1,
             page_size=100,

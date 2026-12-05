@@ -2,7 +2,7 @@ import { setDisplayTimezone } from "./date-time.js";
 import { beginFeedback, pageFeedback, savedContentPreview } from "./action-feedback.js";
 import { watchOperation } from "./operation-feedback.js";
 import { adminMode, esc, fmtDate, t } from "./shared.js";
-import { applyDataTableControls, bindDataTableControls, bindDataTableSelection, renderDataTable, selectionColumn } from "./data-tables.js";
+import { applyDataTableControls, bindDataTableControls, renderDataTable, selectionColumn } from "./data-tables.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { applyDefaultDbToForm, formPayload, selectedAdapterValue, setAdapterChoice, syncAdapterDefaultDbControls, updateAdapterDefaults } from "./form-controls.js";
 import { serveApi, serveEtag } from "./http.js";
@@ -773,11 +773,10 @@ function clearSessionPicker(form) {
   const picker = form.querySelector("[data-session-picker]");
   if (picker) { picker.hidden = true; picker.innerHTML = ""; }
 }
-function renderSessionPicker(form, payload) {
+function renderSessionPicker(form, payload, selection = new Set()) {
   const picker = form.querySelector("[data-session-picker]");
   if (!picker) return;
   const sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
-  const selection = new Set();
   sessionSelections.set(form, selection);
   form.dataset.inspectedPath = payload?.db || payload?.path || "";
   form.dataset.inspectedAdapter = payload?.adapter || "";
@@ -802,6 +801,7 @@ function renderSessionPicker(form, payload) {
     { key: "updated_at_ms", label: t("serve_session_updated", "Updated"), valueType: "datetime", value: session => session?.updated_at_ms, format: fmtDate },
     { key: "name", label: t("serve_session_name", "Name"), valueType: "text", value: session => session?.name || "-" },
   ];
+  const visible = applyDataTableControls("db-sessions", sessions, columns);
   picker.innerHTML = `
     <div class="db-picker-head">
       <div><strong>${esc(t("serve_sessions", "Sessions"))}</strong><span>${esc(adapterLabel)}: ${esc(payload?.adapter || "-")}</span></div>
@@ -814,15 +814,15 @@ function renderSessionPicker(form, payload) {
     <div class="db-session-table-wrap">${renderDataTable({
       tableId: "db-sessions",
       columns,
-      rows: sessions,
+      rows: visible,
       rowKey: session => session?.session_id || "",
       tableClass: "db-session-table",
     })}</div>
   `;
-  bindDataTableSelection(picker, {
-    columns,
-    rows: sessions,
-    onChange: () => updateSessionSelectedCount(picker, form),
+  bindDataTableControls(picker, {
+    tableId: "db-sessions", columns, rows: visible,
+    onChange: () => renderSessionPicker(form, payload, selection),
+    onSelectionChange: () => updateSessionSelectedCount(picker, form),
   });
   updateSessionSelectedCount(picker, form);
 }

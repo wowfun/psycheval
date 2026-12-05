@@ -1,3 +1,5 @@
+import { matchesNumeric, validNumeric } from "../app/numeric-condition.js";
+import { numericEditor, readNumericEditor, setNumericEditor } from "./numeric-filter.js";
 import { bindToolbarMenus } from "./toolbar-menu.js";
 import { createRecentState } from "./recent-state.js";
 import { renderDateTime } from "./date-time.js";
@@ -40,11 +42,14 @@ function tableControls(tableId) {
   return controls;
 }
 function filterableColumns(columns) {
-  return columns.filter(column => column.filterable);
+  return columns.filter(column => column.filterable || tableValueType(column) === "number");
+}
+function filterActive(filter) {
+  return Array.isArray(filter) ? filter.length > 0 : Boolean(filter?.op || filter?.condition || filter?.values?.length);
 }
 function activeFilterValues(tableId, key) {
   const values = tableControls(tableId).filters?.[key];
-  return Array.isArray(values) ? values : [];
+  return Array.isArray(values) ? values : Array.isArray(values?.values) ? values.values : [];
 }
 function filterValue(row, column) {
   return filterValues(row, column)[0] || "-";
@@ -62,9 +67,19 @@ function filterLabel(column, value) {
   return column.filterLabel ? column.filterLabel(value) : value;
 }
 function applyDataTableFilters(tableId, rows, columns) {
-  const filters = filterableColumns(columns).map(column => ({ column, selected: new Set(activeFilterValues(tableId, column.key)) }))
-    .filter(filter => filter.selected.size);
-  return rows.filter(row => filters.every(({ column, selected }) => filterValues(row, column).some(value => selected.has(value))));
+  const filters = tableControls(tableId).filters;
+  const tests = [];
+  for (const column of filterableColumns(columns)) {
+    const filter = filters[column.key];
+    const numeric = Array.isArray(filter?.values) ? filter.condition : filter;
+    if (tableValueType(column) === "number" && validNumeric(numeric)) tests.push(row => matchesNumeric(numeric, column.value(row)));
+    const choices = activeFilterValues(tableId, column.key);
+    if (choices.length) {
+      const selected = new Set(choices);
+      tests.push(row => filterValues(row, column).some(value => selected.has(value)));
+    }
+  }
+  return rows.filter(row => tests.every(test => test(row)));
 }
 function setFilterValues(tableId, key, values) {
   const controls = tableControls(tableId);
@@ -165,22 +180,26 @@ function renderTableHeader(tableId, column, controls, rows = []) {
   const label = column.sortable
     ? `<button class="sort-button ${active ? "active" : ""}" type="button" data-table-sort="${esc(column.key)}" title="${esc(column.description || column.label)}" aria-label="${esc(t("sort", "Sort"))} ${esc(column.label)}"><span class="sort-label">${esc(column.label)}</span><span class="sort-mark">${mark}</span></button>`
     : `<span class="static-head">${esc(column.label)}</span>`;
-  const filter = column.filterable ? renderFilterControl(tableId, column, rows) : "";
-  const contentClass = column.filterable ? "table-head-cell table-head-inline" : "table-head-cell";
+  const filterable = column.filterable || tableValueType(column) === "number";
+  const filter = filterable ? renderFilterControl(tableId, column, rows) : "";
+  const contentClass = filterable ? "table-head-cell table-head-inline" : "table-head-cell";
   const valueType = tableValueType(column);
   const ariaSort = column.sortable ? ` aria-sort="${active ? (direction === "desc" ? "descending" : "ascending") : "none"}"` : "";
   return `<th class="${column.numeric ? "num " : ""}table-value-${esc(valueType)}" data-value-type="${esc(valueType)}" data-table-column="${esc(column.key)}"${ariaSort}><div class="${contentClass}">${label}${filter}</div></th>`;
 }
 function renderFilterControl(tableId, column, rows) {
+  const numeric = tableValueType(column) === "number";
   const selected = new Set(activeFilterValues(tableId, column.key));
-  const values = tableAdapters.get(tableId)?.filterOptions?.(column, rows) ?? rows.flatMap(row => filterValues(row, column));
+  const choices = !numeric || Boolean(column.filterValues);
+  const values = !choices ? [] : tableAdapters.get(tableId)?.filterOptions?.(column, rows) ?? rows.flatMap(row => filterValues(row, column));
   const options = Array.from(new Set([...values, ...selected]))
     .sort((left, right) => left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }));
-  const count = selected.size;
+  const applied = tableControls(tableId).filters[column.key];
+  const count = selected.size + Number(numeric && Boolean(applied?.op || applied?.condition));
   const countText = count ? `<span class="filter-count">${esc(`${count} ${t("selected_count", "selected")}`)}</span>` : "";
-  const optionHtml = options.length
+  const optionHtml = (numeric ? numericEditor(column.unit, column.metrics, column.label) : "") + (!choices ? "" : options.length
     ? options.map(value => `<label class="filter-option"><input type="checkbox" data-filter-key="${esc(column.key)}" value="${esc(value)}" ${selected.has(value) ? "checked" : ""}><span>${esc(filterLabel(column, value))}</span></label>`).join("")
-    : `<p class="filter-empty">${esc(t("no_matching_rows", "No matching rows"))}</p>`;
+    : `<p class="filter-empty">${esc(t("no_matching_rows", "No matching rows"))}</p>`);
   return `<details class="filter-control ${count ? "active" : ""}" name="peval-table-filter" data-filter-menu="${esc(column.key)}"><summary class="filter-button" aria-label="${esc(t("filter", "Filter"))} ${esc(column.label)}"><span class="filter-icon">&#9662;</span>${countText}</summary><div class="filter-menu" popover="manual"><div class="filter-menu-head"><strong>${esc(column.label)}</strong><div class="filter-menu-actions"><button class="action-button compact filter-clear" type="button" data-filter-clear="${esc(column.key)}" ${count ? "" : "disabled"}>${esc(t("clear", "Clear"))}</button><button class="action-button compact primary filter-apply" type="button" data-filter-apply="${esc(column.key)}" disabled>${esc(t("apply", "Apply"))}</button></div></div><div class="filter-options">${optionHtml}</div></div></details>`;
 }
 function selectionSetForColumn(column) {
@@ -287,6 +306,10 @@ function bindDataTableControls(root, options = {}) {
       rerender();
     });
   });
+  root.querySelectorAll("[data-numeric-editor]").forEach(editor => {
+    const sync = () => { const menu = editor.closest("[data-filter-menu]"); if (menu) syncDataTableFilterDraft(menu, tableId, menu.dataset.filterMenu); };
+    editor.addEventListener("input", sync); editor.addEventListener("change", sync);
+  });
   root.querySelectorAll("[data-filter-key]").forEach(input => {
     input.addEventListener("change", event => {
       event.stopPropagation();
@@ -299,6 +322,8 @@ function bindDataTableControls(root, options = {}) {
       event.stopPropagation();
       const key = button.dataset.filterClear;
       const menu = dataTableFilterMenu(root, key);
+      const numeric = menu?.querySelector("[data-numeric-editor]");
+      if (numeric) setNumericEditor(numeric, null);
       menu?.querySelectorAll?.("[data-filter-key]").forEach(input => { input.checked = false; });
       syncDataTableFilterDraft(menu, tableId, key);
     });
@@ -308,8 +333,13 @@ function bindDataTableControls(root, options = {}) {
       event.stopPropagation();
       const key = button.dataset.filterApply;
       const menu = dataTableFilterMenu(root, key);
-      const values = dataTableFilterDraftValues(menu);
-      setFilterValues(tableId, key, values);
+      const editor = menu?.querySelector("[data-numeric-editor]");
+      if (editor) {
+        const filter = numericFilterDraft(menu, editor);
+        if (filter === undefined) return;
+        if (filter) tableControls(tableId).filters[key] = filter;
+        else clearFilter(tableId, key);
+      } else setFilterValues(tableId, key, dataTableFilterDraftValues(menu));
       if (menu) menu.open = false;
       if (tableAdapters.get(tableId)?.onFilter) {
         setDataTableFilterApplyDisabled(root, true);
@@ -808,17 +838,34 @@ function sameDataTableFilterValues(left, right) {
   const expected = new Set(right);
   return left.every(value => expected.has(value));
 }
+function numericFilterDraft(menu, editor) {
+  const condition = readNumericEditor(editor);
+  if (condition === undefined) return undefined;
+  const values = dataTableFilterDraftValues(menu);
+  if (values.length) return condition ? { condition, values } : values;
+  return condition;
+}
 function syncDataTableFilterDraft(menu, tableId, key) {
   if (!menu) return;
   const values = dataTableFilterDraftValues(menu);
   const clear = menu.querySelector?.("[data-filter-clear]");
   const apply = menu.querySelector?.("[data-filter-apply]");
+  const editor = menu.querySelector?.("[data-numeric-editor]");
+  if (editor) {
+    const condition = numericFilterDraft(menu, editor);
+    clear.disabled = condition === null;
+    apply.disabled = condition === undefined || JSON.stringify(condition) === JSON.stringify(tableControls(tableId).filters[key] || null);
+    return;
+  }
   if (clear) clear.disabled = values.length === 0;
   if (apply) apply.disabled = sameDataTableFilterValues(values, activeFilterValues(tableId, key));
 }
 function resetDataTableFilterDraft(menu, tableId) {
   if (!menu) return;
   const key = menu.dataset.filterMenu;
+  const editor = menu.querySelector?.("[data-numeric-editor]");
+  const filter = tableControls(tableId).filters[key];
+  if (editor) setNumericEditor(editor, Array.isArray(filter?.values) ? filter.condition : filter);
   const selected = new Set(activeFilterValues(tableId, key));
   menu.querySelectorAll?.("[data-filter-key]").forEach(input => { input.checked = selected.has(input.value); });
   syncDataTableFilterDraft(menu, tableId, key);
@@ -827,4 +874,4 @@ function setDataTableFilterApplyDisabled(root, disabled) {
   root?.querySelectorAll?.("[data-filter-apply]").forEach(button => { button.disabled = disabled; });
 }
 
-export { renderTableShell, configureDataTable, activeFilterValues, agentNameFor, applyDataTableControls, sortDataTableRows, applyDataTableFilters, beginTableCellEdit, bindDataTableControls, bindDataTableSelection, bindDataTableEditors, bindTableRowActivation, bindTableDetailAction, clearFilter, compareTableValues, dataTableFilterDraftValues, dataTableFilterMenu, filterLabel, filterValue, filterValues, filterableColumns, metricCellShade, normalizeTableEditValue, normalizeTableListValue, normalizeTableScalarListValue, renderDataCell, renderDataSelection, renderDataTable, renderFilterControl, renderSelectionHeader, renderTableHeader, renderTableRow, renderTableScalarListSuggestions, renderTableSuggestions, resetDataTableFilterDraft, resolveTableCellEdit, rowToolSuccessRate, sameDataTableFilterValues, selectionColumn, selectionKeyForRow, selectionSetForColumn, setDataTableFilterApplyDisabled, setFilterValue, setFilterValues, setVisibleSelection, syncDataTableSelection, syncDataTableFilterDraft, tableControls, tableCellContent, tableFullText, tableOptionValue, tableSortType, tableText, tableValueType, tableValueAttributes, toggleDataTableSort, visibleSelectionState };
+export { renderTableShell, configureDataTable, activeFilterValues, filterActive, agentNameFor, applyDataTableControls, sortDataTableRows, applyDataTableFilters, beginTableCellEdit, bindDataTableControls, bindDataTableSelection, bindDataTableEditors, bindTableRowActivation, bindTableDetailAction, clearFilter, compareTableValues, dataTableFilterDraftValues, dataTableFilterMenu, filterLabel, filterValue, filterValues, filterableColumns, metricCellShade, normalizeTableEditValue, normalizeTableListValue, normalizeTableScalarListValue, renderDataCell, renderDataSelection, renderDataTable, renderFilterControl, renderSelectionHeader, renderTableHeader, renderTableRow, renderTableScalarListSuggestions, renderTableSuggestions, resetDataTableFilterDraft, resolveTableCellEdit, rowToolSuccessRate, sameDataTableFilterValues, selectionColumn, selectionKeyForRow, selectionSetForColumn, setDataTableFilterApplyDisabled, setFilterValue, setFilterValues, setVisibleSelection, syncDataTableSelection, syncDataTableFilterDraft, tableControls, tableCellContent, tableFullText, tableOptionValue, tableSortType, tableText, tableValueType, tableValueAttributes, toggleDataTableSort, visibleSelectionState };

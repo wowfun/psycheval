@@ -1,5 +1,6 @@
-import { validMetricId, validMetricSelection } from "./metric-contract.js";
 // @ts-check
+import { validNumeric } from "./numeric-condition.js";
+import { validMetricId, validMetricSelection } from "./metric-contract.js";
 import { SORT_KEYS as SORTS } from "./catalog-sort.js";
 import { BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, VIEW_GROUPS as GROUPS, SUMMARY_DEFAULTS } from "./workspace-view-contract.js";
 
@@ -7,7 +8,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const MAX_LOCATION_BYTES = 64 * 1024;
 const FACETS = ["categories", "tags", "agents", "models", "tasks", "jobs", "providers", "datasets", "results", "review_comments"];
-const HOME_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 100, sort: "last_turn_end", direction: "desc", metric_scope: "family", ...Object.fromEntries(FACETS.map(key => [key, []])) });
+const HOME_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 100, sort: "last_turn_end", direction: "desc", metric_scope: "family", numeric: {}, ...Object.fromEntries(FACETS.map(key => [key, []])) });
 const REPORT_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 50, kinds: [], datasets: [], jobs: [] });
 const TABLE_QUERY = Object.freeze({ sort: null, direction: "asc", filters: {} });
 const DATASET_QUERY = Object.freeze({ scope: null, registry_search: "", search: "", registry: TABLE_QUERY, tasks: TABLE_QUERY, archived: false, flattened: false });
@@ -35,9 +36,12 @@ function queryState(page, value = {}) {
   if (page === "datasets") return datasetQuery(value);
   const defaults = QUERIES[page];
   object(value, Object.keys(defaults));
-  const result = /** @type {Record<string, any>} */ (Object.fromEntries(Object.entries(defaults).map(([key, item]) => [key, Array.isArray(item) ? [...item] : item])));
+  const result = /** @type {Record<string, any>} */ (structuredClone(defaults));
   for (const [key, item] of Object.entries(value)) {
-    if (Array.isArray(defaults[key])) result[key] = strings(item);
+    if (key === "numeric") {
+      if (!item || typeof item !== "object" || Array.isArray(item) || Object.entries(item).some(([k, v]) => !validMetricId(k) || !validNumeric(v))) invalid();
+      result[key] = structuredClone(item);
+    } else if (Array.isArray(defaults[key])) result[key] = strings(item);
     else if (typeof item !== typeof defaults[key]) invalid();
     else result[key] = item;
   }
@@ -58,6 +62,8 @@ function datasetTable(value) {
   if (sort !== null && !columnKey(sort) || !["asc", "desc"].includes(direction)) invalid();
   if (!filters || typeof filters !== "object" || Array.isArray(filters)) invalid();
   const pairs = Object.entries(filters).map(([key, list]) => {
+    if (columnKey(key) && validNumeric(list)) return [key, list];
+    if (key === "scoring_comment_count" && validNumeric(list?.condition) && Array.isArray(list.values) && list.values.every(item => ["commented", "uncommented"].includes(item))) return [key, { condition: list.condition, values: [...new Set(list.values)].sort() }];
     if (!columnKey(key) || !Array.isArray(list) || list.some(item => typeof item !== "string" || item.includes("\0"))) invalid();
     return [key, [...new Set(list)].sort()];
   });
@@ -102,9 +108,9 @@ function viewSnapshots(values = []) {
   return values.map(value => {
     object(value, ["name", "filters"]);
     if (typeof value.name !== "string" || !value.name || [...value.name].length > VIEW_NAME_MAX_CHARS) invalid();
-    object(value.filters, ["state", "search", ...FACETS]);
+    object(value.filters, ["state", "search", "numeric", ...FACETS]);
     const full = queryState("home", value.filters);
-    return { name: value.name, filters: Object.fromEntries(["state", "search", ...FACETS].map(key => [key, full[key]])) };
+    return { name: value.name, filters: Object.fromEntries(["state", "search", ...(Object.keys(full.numeric).length ? ["numeric"] : []), ...FACETS].map(key => [key, full[key]])) };
   }).map(view => ({ view, key: stable(view) }))
     .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
     .map(entry => entry.view);
@@ -139,7 +145,7 @@ function encodePayload(page, value) {
   }
   const payload = { v: 4 };
   if (Object.keys(query).length) payload.query = query;
-  if (page === "home" && state.views.length) payload.views = state.views.map(view => ({ ...view, filters: differences(view.filters, HOME_QUERY) }));
+  if ("views" in state && state.views?.length) payload.views = state.views.map(view => ({ ...view, filters: differences(view.filters, HOME_QUERY) }));
   if (state.summary) {
     const summary = differences(state.summary, page === "datasets" ? DATASET_SUMMARY : SUMMARY);
     if (Object.keys(summary).length) payload.summary = summary;

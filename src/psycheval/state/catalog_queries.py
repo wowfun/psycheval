@@ -6,10 +6,26 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Sequence
 
 from psycheval.harbor.family import scope
-from psycheval.metric_contract import BUILTIN_IDS, validate_metric_id_syntax
+from psycheval.metric_contract import (
+    BUILTIN_IDS,
+    metric_descriptor,
+    validate_metric_id_syntax,
+)
+from psycheval.state.numeric_filters import NumericFilter
+
+_COLUMN_METRIC = {metric_descriptor(key)["column_key"]: key for key in BUILTIN_IDS}
 
 DEFAULT_PAGE_SIZE = 100
 MAX_PAGE_SIZE = 100
+
+
+def parse_numeric_filters(raw):
+    if not isinstance(raw, dict) or len(raw) > 128:
+        raise ValueError("Invalid numeric filters")
+    return tuple(
+        (validate_metric_id_syntax(key), NumericFilter.parse(value))
+        for key, value in sorted(raw.items())
+    )
 
 
 @dataclass(frozen=True)
@@ -32,6 +48,7 @@ class CatalogQuery:
     review_comments: tuple[str, ...] = ()
     include_unreadable: bool = False
     metric_scope: str = "family"
+    numeric: tuple[tuple[str, NumericFilter], ...] = ()
 
     def normalized(self) -> CatalogQuery:
         scope(self.metric_scope)
@@ -73,6 +90,7 @@ class CatalogQuery:
             review_comments=review_comments,
             include_unreadable=bool(self.include_unreadable),
             metric_scope=self.metric_scope,
+            numeric=self.numeric,
         )
 
 
@@ -191,6 +209,15 @@ def query_where(query: CatalogQuery) -> tuple[str, list[Any]]:
             continue
         clauses.append(f"{column} IN (SELECT value FROM json_each(?))")
         parameters.append(json.dumps(values))
+    for column, condition in query.numeric:
+        if column == "analysis_count":
+            expression = "json_extract(row_json, '$.analysis_count')"
+        else:
+            expression = "(SELECT mv.value FROM metric_values mv WHERE mv.source_key = cells.source_key AND mv.metric_scope = ? AND mv.metric_id = ?)"
+            parameters.extend([query.metric_scope, _COLUMN_METRIC.get(column, column)])
+        predicate, bounds = condition.sql(expression)
+        clauses.append(predicate)
+        parameters.extend(bounds)
     if query.review_comments:
         want_commented = "commented" in query.review_comments
         want_uncommented = "uncommented" in query.review_comments

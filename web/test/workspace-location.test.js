@@ -25,6 +25,17 @@ test("locations round trip identities, Unicode, duplicate predicates and display
   assert.deepEqual(decoded.state.summary, { ...SUMMARY, ...value.state.summary });
   assert.equal(encodeWorkspaceLocation("home", decoded, "http://localhost"), href);
 });
+test("numeric conditions survive saved views and shared detail locations", () => {
+  const numeric = { score: { op: "between", value: 0, max: 0.5 } };
+  const view = normalizeBrowserView({ name: "Half", filters: { numeric }, group_by: "agent", notes: "" });
+  const data = { state: { query: { numeric }, views: [{ name: view.name, filters: view.filters }] } };
+  const href = encodeWorkspaceLocation("home", data, "http://localhost");
+  const { state } = decodeWorkspaceLocation("home", new URL(href));
+  assert.deepEqual(state.query.numeric, numeric);
+  assert.deepEqual(state.views[0].filters.numeric, numeric);
+  assert.throws(() => encodeWorkspaceLocation("home", { state: { query: { numeric: { score: { op: "between", value: 1, max: 0 } } } } }));
+});
+
 test("defaults are omitted and both report origins retain their opaque references", () => {
   assert.equal(encodeWorkspaceLocation("home"), "/");
   for (const report of ["analysis:" + "a".repeat(64), "package:20261012-120000-000001"]) {

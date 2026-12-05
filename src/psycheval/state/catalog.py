@@ -600,9 +600,12 @@ class WorkspaceCatalog:
                     "stale": checking,
                     "summary": catalog_summaries.summarize_rows(name, group_by, []),
                 }
+            where, parameters = combined_query_where(normalized, normalized_any)
             cache_key = (
                 self._meta(connection, "instance_id"),
                 generation,
+                where,
+                tuple(parameters),
                 catalog_summaries.summary_query_scope(normalized),
                 tuple(
                     sorted(
@@ -625,7 +628,6 @@ class WorkspaceCatalog:
                     "summary": cached_entry[0],
                     **self.metric_metadata(connection),
                 }
-            where, parameters = combined_query_where(normalized, normalized_any)
             rows = catalog_summaries.summary_rows(
                 connection, where, parameters, normalized.metric_scope
             )
