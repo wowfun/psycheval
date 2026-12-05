@@ -645,6 +645,7 @@ def _harbor_source(
         if isinstance((trial_result_json or {}).get("agent_info"), dict)
         else {}
     )
+    result_model = result_agent.get("model_info")
     config_agent = (
         config_json.get("agent")
         if isinstance((config_json or {}).get("agent"), dict)
@@ -716,6 +717,17 @@ def _harbor_source(
         "harbor_provenance": evidence.provenance if evidence is not None else {},
         "task_metadata": evidence.task_metadata if evidence is not None else {},
         "agent_name": optional_str(agent.get("name") or result_agent.get("name")),
+        "root_agent": {
+            "agent_name": optional_str(
+                result_agent.get("name") or config_agent.get("name")
+            ),
+            "model": optional_str(
+                (result_model.get("name") if isinstance(result_model, dict) else None)
+                or config_agent.get("model_name")
+            ),
+        }
+        if candidate.step_name
+        else None,
         "agent_version": optional_str(
             agent.get("version") or result_agent.get("version")
         ),

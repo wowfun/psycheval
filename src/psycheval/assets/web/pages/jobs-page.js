@@ -1,5 +1,6 @@
 // @ts-check
 
+import { createJobRuleEditor } from "../modules/job-leaderboard-rule.js";
 import { bindToolbarMenus } from "../modules/toolbar-menu.js";
 import { createColumnControl } from "../modules/column-control.js";
 import { loadColumnLayout, normalizeColumnLayout, presenceForColumns, resolveColumns } from "../modules/table-columns.js";
@@ -9,7 +10,7 @@ import { noteColumn, reportsColumn, createCollectionSidebar } from "../modules/c
 import { createRegistryManager } from "../modules/registry-manager.js";
 import { taskColumns, renderTaskTable } from "../modules/task-table.js";
 import { createTaskBrowser } from "../modules/harbor-task-browser.js";
-import { filterActive, applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "../modules/data-tables.js";
+import { filterActive, applyDataTableControls, bindDataTableControls, bindTableDetailAction, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "../modules/data-tables.js";
 import { beginFeedback } from "../modules/action-feedback.js";
 import { watchOperation } from "../modules/operation-feedback.js";
 import { serveApi } from "../modules/http.js";
@@ -90,6 +91,7 @@ function jobSummaryColumns() {
 
 /** @param {import("../app/workspace-app.js").PageLoaderContext} context */
 function createJobsPage({ root, app }) {
+  let selectRule = null;
   let jobSidebar = null, taskSidebar = null, registryManager = null, taskBrowser = null;
   let selectedJob = null, selectedTaskKey = null, showArchived = false, jobsSearch = "", renderedJobs = null;
   const jobSelection = new Set();
@@ -233,6 +235,7 @@ function createJobsPage({ root, app }) {
       { key: "harness", label: "Harness", defaultVisible: false, valueType: "identity", sortable: true, filterable: true, value: row => row.harness },
       { key: "status", label: t("report_state", "Status"), valueType: "status", sortable: true, filterable: true, value: row => row.state_error ? t("harbor_status_unavailable", "Unavailable") : stateLabel(row.state), cellTitle: row => row.state_error || stateLabel(row.state) },
       { key: "trials", label: "Trials", valueType: "number", sortable: true, value: row => row.trial_count,
+        html: row => `<button class="action-button compact" type="button" data-job-rule-count>${esc(row.trial_count ?? "—")}${row.leaderboard_filtered ? ` · ${esc(t("filtered", "Filtered"))}` : ""}</button>`,
         cellTitle: row => row.count_retained ? t("jobs_root_trial_count_retained_at_archival", "Root Trial count retained at archival") : t("jobs_discovered_root_trial_count", "Discovered root Trial count") },
       noteColumn("job", row => { const current = runs.find(item => item.id === row.id); if (current) Object.assign(current, { note: row.note, collection_revision: row.collection_revision }); }),
       reportsColumn("job"),
@@ -269,15 +272,20 @@ function createJobsPage({ root, app }) {
       emptyText: t("jobs_no_jobs_start_a_run_or_mount_retained_results", "No Jobs. Start a run or mount retained results."),
     });
     bindDataTableControls(target, { tableId: "job-collections", columns, rows, rowKey: row => row.id, onChange: () => renderRuns(true), onSelectionChange: () => renderRuns(true) });
+    target.querySelectorAll("[data-job-rule-count]").forEach(button => bindTableDetailAction(button, () => {
+      const row = button.closest("[data-select-job]");
+      void guarded(() => selectCollection(row.dataset.selectJob, button, true));
+    }));
     target.querySelectorAll("[data-select-job]").forEach(node => bindTableRowActivation(node, () => guarded(() => selectCollection(node.dataset.selectJob, node))));
     for (const button of nodes("[data-jobs-archive-selected], [data-jobs-restore-selected]")) button.disabled = !runs.some(row => jobSelection.has(row.id) && (button.matches("[data-jobs-restore-selected]") ? row.archived : !row.archived && row.can_archive));
   }
-  async function selectCollection(id, opener) {
+  async function selectCollection(id, opener = null, openRule = false) {
     const row = runs.find(item => item.id === id);
     if (!row) return;
     if (selectedJob !== id) { resultOffset = 0; variantFilter = ""; }
     selectedJob = id;
     selectedRun = row.run_id;
+    selectRule(row, openRule);
     jobSidebar.open({ opener, openerSelector: `[data-job-row-token="${encodeURIComponent(id)}"]` });
     renderRuns();
     if (selectedRun) await selectRun(selectedRun);
@@ -409,6 +417,7 @@ function createJobsPage({ root, app }) {
       renderRuns();
       const runId = selectedRun || selectedRow?.run_id;
       if (!jobSidebar.root.hidden) {
+        if (selectedRow) selectRule(selectedRow);
         if (runId) await selectRun(runId);
         else if (selectedRow) {
           const summary = q("[data-job-detail] .job-summary");
@@ -515,9 +524,10 @@ function createJobsPage({ root, app }) {
     </div>`;
   }
   function build() {
-    root.innerHTML = `<div class="jobs-page"><div class="serve-notice" data-jobs-notice role="status" hidden></div><section data-jobs-collection><header class="table-region-head"><div class="table-region-title-stack"><h2>Jobs</h2><input type="search" data-jobs-search placeholder="${t("jobs_search_jobs", "Search Jobs")}" aria-label="${t("jobs_search_jobs", "Search Jobs")}"></div>${jobToolbar()}</header><div data-jobs-list></div></section><div class="jobs-layout"><section class="jobs-composer"><header class="jobs-heading"><h3>${t("jobs_new_run", "New run")}</h3><label>Harness<select data-job-harness></select></label></header><div class="jobs-selection"><div class="jobs-heading"><h4>${t("jobs_select_tasks", "Select Tasks")}</h4><span data-job-task-count></span></div><input type="search" data-job-search placeholder="${t("jobs_search_tasks", "Search Tasks")}" aria-label="${t("jobs_search_tasks", "Search Tasks")}"><div class="job-task-list" data-job-tasks></div></div><div class="jobs-heading"><h4>${t("jobs_agent_model_variants", "Agent / Model variants")}</h4><button class="action-button" type="button" data-add-variant>${t("jobs_add_variant", "Add variant")}</button></div><datalist id="jobs-agents"></datalist><datalist id="jobs-models"></datalist><div data-job-variants></div><div class="job-basics">${[["n_attempts", t("jobs_repeats", "Repeats"), "1"], ["n_concurrent_trials", t("jobs_concurrent_trials", "Concurrent Trials"), "1"], ["timeout_multiplier", t("jobs_timeout_multiplier", "Timeout multiplier"), "0.1"]].map(([key, label, min]) => `<label>${label}<input type="number" data-job-setting="${key}" aria-label="${label}" min="${min}" step="${min}"></label>`).join("")}</div><details class="job-advanced"><summary>${t("jobs_advanced_job_environment_verifier", "Advanced: Job, environment, verifier")}</summary><div data-job-settings></div></details><div class="jobs-actions"><button type="button" class="action-button" data-job-preview>${t("jobs_preview_configuration", "Preview configuration")}</button><button type="button" class="action-button primary" data-job-start disabled ${adminMode() ? "" : "hidden"}>${t("jobs_start_run", "Start run")}</button></div><div class="job-preview" data-job-preview-output hidden><strong data-job-preview-count></strong><details><summary>${t("jobs_effective_configuration", "Effective configuration")}</summary><pre data-job-preview-config></pre></details></div>${adminMode() ? `<details class="job-defaults"><summary>${t("jobs_save_selected_defaults", "Save selected defaults")}</summary><div class="jobs-actions">${[["variants", t("jobs_variants", "Variants"), true], ["settings", t("jobs_execution_settings", "Execution settings"), true], ["tasks", t("jobs_task_selection", "Task selection"), false]].map(([key, label, checked]) => `<label><input type="checkbox" data-default-section="${key}" ${checked ? "checked" : ""}>${label}</label>`).join("")}</div><button type="button" class="action-button" data-job-save-defaults>${t("jobs_save_defaults", "Save defaults")}</button></details>` : ""}</section></div><section class="job-detail" data-job-detail hidden></section></div>`;
+    root.innerHTML = `<div class="jobs-page"><div class="serve-notice" data-jobs-notice role="status" hidden></div><section data-jobs-collection><header class="table-region-head"><div class="table-region-title-stack"><h2>Jobs</h2><input type="search" data-jobs-search placeholder="${t("jobs_search_jobs", "Search Jobs")}" aria-label="${t("jobs_search_jobs", "Search Jobs")}"></div>${jobToolbar()}</header><div data-jobs-list></div></section><div class="jobs-layout"><section class="jobs-composer"><header class="jobs-heading"><h3>${t("jobs_new_run", "New run")}</h3><label>Harness<select data-job-harness></select></label></header><div class="jobs-selection"><div class="jobs-heading"><h4>${t("jobs_select_tasks", "Select Tasks")}</h4><span data-job-task-count></span></div><input type="search" data-job-search placeholder="${t("jobs_search_tasks", "Search Tasks")}" aria-label="${t("jobs_search_tasks", "Search Tasks")}"><div class="job-task-list" data-job-tasks></div></div><div class="jobs-heading"><h4>${t("jobs_agent_model_variants", "Agent / Model variants")}</h4><button class="action-button" type="button" data-add-variant>${t("jobs_add_variant", "Add variant")}</button></div><datalist id="jobs-agents"></datalist><datalist id="jobs-models"></datalist><div data-job-variants></div><div class="job-basics">${[["n_attempts", t("jobs_repeats", "Repeats"), "1"], ["n_concurrent_trials", t("jobs_concurrent_trials", "Concurrent Trials"), "1"], ["timeout_multiplier", t("jobs_timeout_multiplier", "Timeout multiplier"), "0.1"]].map(([key, label, min]) => `<label>${label}<input type="number" data-job-setting="${key}" aria-label="${label}" min="${min}" step="${min}"></label>`).join("")}</div><details class="job-advanced"><summary>${t("jobs_advanced_job_environment_verifier", "Advanced: Job, environment, verifier")}</summary><div data-job-settings></div></details><div class="jobs-actions"><button type="button" class="action-button" data-job-preview>${t("jobs_preview_configuration", "Preview configuration")}</button><button type="button" class="action-button primary" data-job-start disabled ${adminMode() ? "" : "hidden"}>${t("jobs_start_run", "Start run")}</button></div><div class="job-preview" data-job-preview-output hidden><strong data-job-preview-count></strong><details><summary>${t("jobs_effective_configuration", "Effective configuration")}</summary><pre data-job-preview-config></pre></details></div>${adminMode() ? `<details class="job-defaults"><summary>${t("jobs_save_selected_defaults", "Save selected defaults")}</summary><div class="jobs-actions">${[["variants", t("jobs_variants", "Variants"), true], ["settings", t("jobs_execution_settings", "Execution settings"), true], ["tasks", t("jobs_task_selection", "Task selection"), false]].map(([key, label, checked]) => `<label><input type="checkbox" data-default-section="${key}" ${checked ? "checked" : ""}>${label}</label>`).join("")}</div><button type="button" class="action-button" data-job-save-defaults>${t("jobs_save_defaults", "Save defaults")}</button></details>` : ""}</section></div><div data-job-reader><details data-job-rule></details><section class="job-detail" data-job-detail hidden></section></div></div>`;
     bindToolbarMenus(q("[data-jobs-collection]"));
-    jobSidebar = createCollectionSidebar({ id: "jobs-detail", pageRoot: root, content: q("[data-job-detail]"), title: "Job" });
+    jobSidebar = createCollectionSidebar({ id: "jobs-detail", pageRoot: root, content: q("[data-job-reader]"), title: "Job" });
+    selectRule = createJobRuleEditor(q("[data-job-rule]"), async () => { invalidateWorkspace(["catalog", "collections"]); await refreshRuns(); });
     const taskContent = document.createElement("div");
     taskContent.className = "harbor-workbench-grid harbor-task-browser";
     taskContent.innerHTML = `<section class="harbor-pane"><div class="harbor-file-tree" data-harbor-file-tree></div></section><section class="harbor-pane harbor-editor-pane"><header class="harbor-editor-head"><div><strong data-harbor-editor-path></strong><span data-harbor-editor-meta></span></div></header><textarea class="harbor-editor" data-harbor-editor readonly></textarea></section>`;

@@ -180,7 +180,9 @@ The **Jobs** table combines managed runs and individual mounted Jobs, deduplicat
 by result directory. Use the Datasets, Agents and Models header filters to select
 individual names. Use **Columns** to change visibility and order. Administrators
 can show archived Jobs under **View** and archive or restore checked Jobs under
-**Actions**.
+**Actions**. Click a Job’s Trials count to preview which root Trials appear on the
+Leaderboard. Choose include or exclude, set the conditions, then save to share
+the rule across the workspace. The count in Jobs always covers the whole Job.
 Click a row for its names, execution times, progress, logs and paged results. Mounted
 Jobs expose retained results without process controls. Below it, **New run** uses
 the same searchable, sortable Task table. Checkboxes select Tasks across filters;

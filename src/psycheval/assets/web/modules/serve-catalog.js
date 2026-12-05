@@ -359,7 +359,7 @@ function leaderboardSummaryScopeKey(payload = leaderboardSummaryQueryPayload()) 
   const serverViews = workspaceViews()
     .filter(view => view.origin === "server" && appliedIds.has(view.id))
     .map(view => ({ name: view.name, filters: view.filters }));
-  return JSON.stringify(normalizedSummaryValue({ payload, server_views: serverViews }));
+  return JSON.stringify(normalizedSummaryValue({ payload, server_views: serverViews, visibility: state.catalogPage?.job_visibility_revision || "" }));
 }
 
 function leaderboardSummaryCacheKey(payload, generation) {
@@ -469,7 +469,7 @@ async function loadLeaderboardSummary() {
         revision !== state.leaderboardSummaryRequestVersion
         || key !== currentKey
       ) return null;
-      if (Number(response?.generation || 0) !== expectedGeneration) {
+      if (Number(response?.generation || 0) !== expectedGeneration || (response.job_visibility_revision || "") !== (state.catalogPage?.job_visibility_revision || "")) {
         if (!retainPreviousSummary) {
           state.leaderboardSummaryError = "Catalog generation changed while loading the summary";
         }
@@ -664,6 +664,7 @@ async function loadCatalogPage(changes = {}, options = {}) {
       })
       : await serveApi(`/api/catalog?${queryString}`, { signal: controller.signal });
     if (isStale()) return;
+    const visibilityChanged = (state.catalogPage?.job_visibility_revision || "") !== (page.job_visibility_revision || "");
     state.catalogPage = page;
     catalogReadCompleted = true;
     if (page.effective_sort && page.effective_sort !== catalogSortKey(state.catalogQuery.sort)) {
@@ -709,7 +710,7 @@ async function loadCatalogPage(changes = {}, options = {}) {
     if (!options.skipDetail) await ensureCatalogDetail(previousGeneration !== pageGen, controller.signal, resolvedRevisions);
     if (isStale()) return;
     if (
-      !state.workspaceViewsLoaded
+      !state.workspaceViewsLoaded || visibilityChanged
       || (workspaceViews().length >= 1 && Number(state.workspaceViewSummaryGeneration) !== Number(page.generation || 0))
     ) refreshWorkspaceViews();
     return page;
@@ -1035,8 +1036,8 @@ async function refreshServeSourcesFromServer() {
 
 
 function exportCurrentScope(kind) {
+  const applied = workspaceViewQueryPayload();
   if (kind === "xlsx") {
-    const applied = workspaceViewQueryPayload();
     serveDownload("xlsx", {
       kind: "xlsx",
       query: { ...state.catalogQuery, ...applied, sort: catalogSortKey(state.catalogQuery.sort), page: undefined, page_size: undefined }
@@ -1050,7 +1051,7 @@ function exportCurrentScope(kind) {
     beginFeedback("#leaderboard .leaderboard-action-row", { key: "home:export", page: "home" }).error(t("serve_export_cell_limit", "JSON export is limited to 100 cells"));
     return;
   }
-  serveDownload(kind, { kind, source_keys: keys, query:{metric_scope:state.catalogQuery.metric_scope || "family"} });
+  serveDownload(kind, { kind, source_keys: keys, query: { ...state.catalogQuery, ...applied, metric_scope: state.catalogQuery.metric_scope || "family" } });
 }
 
 function exportLeaderboardSummary() {

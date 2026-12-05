@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 import xlsxwriter
@@ -92,11 +92,20 @@ def build_serve_export(
         raise ValueError("source_keys must include at least one source")
     if len(keys) > MAX_REPORT_EXPORT_CELLS:
         raise ValueError(f"JSON export is limited to {MAX_REPORT_EXPORT_CELLS} cells")
-    resolved = catalog.resolve_keys(keys)
-    if resolved != keys:
-        missing = next(key for key in keys if key not in set(resolved))
-        raise ValueError(f"unknown source: {missing}")
-    rows = [catalog.row_for_key(key) for key in keys]
+    with catalog.read_snapshot_rows(
+        query,
+        any_queries=view_queries or (),
+        selected_source_keys=keys,
+        guard_writes=False,
+    ) as (_, matches):
+        selected = {row["source_key"]: row for row in matches}
+    excluded = [key for key in keys if key not in selected]
+    if excluded:
+        raise ValueError(
+            "Selected Trials outside the current Leaderboard conditions: "
+            + ", ".join(excluded)
+        )
+    rows = [selected[key] for key in keys]
     input_bytes = sum(int(row.get("input_bytes") or 0) for row in rows)
     if input_bytes > MAX_REPORT_EXPORT_INPUT_BYTES:
         raise ValueError("JSON export trajectory/meta input exceeds 50 MiB")
@@ -122,19 +131,8 @@ def query_all_catalog_rows(
     *,
     view_queries: list[CatalogQuery] | None = None,
 ) -> list[dict[str, Any]]:
-    normalized = query.normalized()
-    rows: list[dict[str, Any]] = []
-    page_number = 1
-    while True:
-        page = catalog.query(
-            replace(normalized, page=page_number, page_size=100),
-            include_facets=False,
-            any_queries=view_queries or (),
-        )
-        rows.extend(item.to_dict() for item in page.items)
-        if len(rows) >= page.total:
-            return rows
-        page_number += 1
+    with catalog.read_snapshot_rows(query, any_queries=view_queries or ()) as (_, rows):
+        return rows
 
 
 def _family_coverage_text(coverage):

@@ -103,6 +103,16 @@ independently of the visible columns and the current page of results.
 Jobs keeps Refresh and Columns in the toolbar. For administrators, View contains
 Show archived, and Actions contains Harbor mounts, Archive selected and Restore
 selected. Archive and restore act on the eligible checked rows.
+Selecting the Trials count opens the Job's Leaderboard rule. Administrators can
+include or exclude root Trials by Dataset, Agent, Model, Task, result and score.
+Choices in one field are alternatives and all configured fields must match.
+The preview counts matching visibility across the whole Job. Saving affects
+the workspace Leaderboard, including its summaries and exports, and applies to
+future Trials. A selected-Trial JSON export reads a committed catalog snapshot and
+reports excluded selections by key so a partial export cannot pass unnoticed.
+Mount aliases and step rows of one physical Trial share the same
+visibility decision, including when a Dataset is identified through one alias. The Jobs count and detail
+continue to include the complete Job. Guests can inspect and preview rules.
 Tasks places archived visibility and scoring-item
 flattening in View; Task creation, custom column creation, manifest
 synchronization, archive, and deletion in Actions, preserving permissions and

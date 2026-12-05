@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -7,7 +8,9 @@ from psycheval.config import HarborDataset, HarborMount, ToolConfig
 from psycheval.serve.collections import WorkspaceCollections
 from psycheval.serve.runtime import ServeRuntime
 from psycheval.state import CatalogQuery, open_workspace_state
+from psycheval.state.catalog_queries import parse_numeric_filters
 from psycheval.state.collections import NOTE_LIMIT, CollectionConflict, CollectionStore
+from psycheval.state.job_visibility import evaluate_job_rule
 from tests.peval.serve_state_support import peval_workspace
 from tests.peval.test_harbor_trials import completed_result, write_trial
 
@@ -244,6 +247,159 @@ def test_task_columns_publish_empty_definitions_and_reject_stale_edits(
         ).status_code
         == 422
     )
+
+
+def test_shared_rule_preview_permissions_and_leaderboard_scope(
+    collection_runtime, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+
+    runtime, trial = collection_runtime
+    write_trial(trial.parent / "zero", result=completed_result(reward=0))
+    write_trial(
+        trial.parent.parent / "other" / "zero", result=completed_result(reward=0)
+    )
+    runtime.catalog.reconcile()
+    admin = TestClient(create_app(runtime, ServeAccess(None)))
+    guest = TestClient(create_app(runtime, ServeAccess("secret")))
+    service = WorkspaceCollections(runtime)
+    job = next(j for j in service.jobs("guest")["items"] if j["name"] == "ended")
+    url = f"/api/collections/jobs/{job['id']}/leaderboard-rule"
+    all_keys = [
+        item.payload["source_key"]
+        for item in runtime.catalog.query(CatalogQuery()).items
+    ]
+    initial = guest.get(url).json()
+    assert initial["visible"] == initial["total"] == 2
+    rule = {
+        "mode": "include",
+        "conditions": {
+            "score": {"op": "eq", "value": 0},
+            "model": initial["options"]["model"],
+        },
+    }
+
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("Repeated workspace discovery during a targeted read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.jobs, "list", unexpected_read)
+        patch.setattr("psycheval.serve.collections._mounted_summary", unexpected_read)
+        preview = guest.post(url + "/preview", json={"rule": rule}).json()
+    assert preview == {"visible": 1, "total": 2}
+    body = {"rule": rule, "revision": initial["revision"]}
+    assert guest.put(url, json=body).status_code == 403
+    saved = admin.put(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert admin.put(url, json=body).status_code == 409
+
+    def unavailable_index(*args):
+        raise OSError("Index unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.catalog, "_project_job_visibility", unavailable_index)
+        result = admin.put(
+            url, json={"revision": saved.json()["revision"], "rule": None}
+        )
+        assert result.status_code == 422
+    assert guest.get(url).json()["rule"] == rule
+    assert service.detail(job["id"], "guest", 0)["result_count"] == 2
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.catalog.job_visibility, "scopes", unexpected_read)
+        patch.setattr("psycheval.state.catalog.evaluate_job_rule", unexpected_read)
+        page = runtime.catalog.query(CatalogQuery())
+    assert page.total == 2 and all(item.payload["score"] == 0 for item in page.items)
+    visible_keys = [item.payload["source_key"] for item in page.items]
+    (missing_key,) = set(all_keys) - set(visible_keys)
+    export = admin.post("/api/exports", json={"kind": "json", "source_keys": all_keys})
+    assert export.status_code == 400 and missing_key in export.text
+    with runtime.catalog.workspace_write_guard():
+        export = admin.post(
+            "/api/exports", json={"kind": "json", "source_keys": visible_keys}
+        )
+        assert export.status_code == 200, export.text
+    query = CatalogQuery(
+        numeric=parse_numeric_filters(
+            {"score": {"op": "between", "value": 0, "max": 0}}
+        )
+    )
+    assert (
+        runtime.catalog.summarize_query(query, name="test", group_by="overall")[
+            "summary"
+        ]["matched_count"]
+        == 2
+    )
+    with runtime.catalog.read_snapshot_rows(query) as (_, rows):
+        assert len(rows) == 2
+    assert (
+        admin.put(
+            url, json={"rule": None, "revision": saved.json()["revision"]}
+        ).status_code
+        == 200
+    )
+    assert runtime.catalog.query(CatalogQuery()).total == 3
+
+
+def test_job_rule_uses_the_resolved_dataset_across_mount_aliases():
+    prefixes = ["harbor/alias/job/", "harbor/resolved/job/"]
+    rule = {"mode": "exclude", "conditions": {"dataset": ["bench"]}}
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "CREATE TABLE cells (source_key, source_ref, dataset, row_json, last_status)"
+        )
+        db.executemany(
+            "INSERT INTO cells VALUES (?,?,?, '{}', 'ready')",
+            [
+                ("first", prefixes[0] + "trial/step", None),
+                ("second", prefixes[1] + "trial/step", "bench"),
+                ("other", prefixes[0] + "other", None),
+            ],
+        )
+        _, preview = evaluate_job_rule(db, prefixes, rule, preview=True)
+        excluded, _ = evaluate_job_rule(db, prefixes, rule)
+    assert preview["total"] == 2 and preview["visible"] == 1
+    assert preview["options"]["dataset"] == ["bench"]
+    assert set(excluded) == {"first", "second"}
+
+
+def test_multistep_rule_uses_root_score_and_applies_to_future_trials(
+    collection_runtime,
+):
+    from psycheval.serve.collections import RuleWrite
+
+    runtime, trial = collection_runtime
+    service = WorkspaceCollections(runtime)
+    job = service.jobs("admin")["items"][0]
+    initial = service.leaderboard_rule(job["id"], "admin")
+    rule = {"mode": "exclude", "conditions": {"score": {"op": "lt", "value": 0.5}}}
+    service.leaderboard_rule(
+        job["id"],
+        "admin",
+        RuleWrite(rule=rule, revision=initial["revision"]),
+        save=True,
+    )
+    multi = trial.parent / "multi"
+    result = completed_result(reward=0.2)
+    result["step_results"] = [
+        {"step_name": name, "verifier_result": {"rewards": {"reward": 1}}}
+        for name in ("one", "two")
+    ]
+    write_trial(multi, result=result)
+    (multi / "agent" / "trajectory.json").unlink()
+    for name in ("one", "two"):
+        write_trial(multi / "steps" / name)
+    runtime.catalog.reconcile()
+    preview = service.leaderboard_rule(job["id"], "guest")
+    assert (preview["visible"], preview["total"]) == (1, 2)
+    assert [
+        item.payload["source_ref"]
+        for item in runtime.catalog.query(CatalogQuery()).items
+    ] == ["harbor/external/ended/trial"]
+    assert service.jobs("guest")["items"][0]["trial_count"] == 2
 
 
 def test_unknown_completion_is_not_archivable(collection_runtime):

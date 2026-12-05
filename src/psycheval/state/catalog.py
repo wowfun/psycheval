@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import uuid
 from collections import Counter, OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -47,7 +47,6 @@ from psycheval.state.catalog_queries import (
     empty_column_presence,
     empty_facets,
     query_facets,
-    query_where,
     search_document,
 )
 from psycheval.state.catalog_summaries import CatalogSummaryCapacityError
@@ -57,6 +56,11 @@ from psycheval.state.evaluation_report_catalog import (
     replace_evaluation_report_projection,
     replace_evaluation_report_projection_for_refs,
 )
+from psycheval.state.job_visibility import (
+    JobVisibility,
+    evaluate_job_rule,
+    rule_revision,
+)
 from psycheval.state.store import ServeStateStore
 from psycheval.state.workspace_source_models import SourceReferenceLocation
 from psycheval.state.workspace_sources import (
@@ -65,14 +69,15 @@ from psycheval.state.workspace_sources import (
     WorkspaceSources,
 )
 
-CATALOG_SCHEMA_VERSION = 23
-CATALOG_PROJECTION_VERSION = 18
+CATALOG_SCHEMA_VERSION = 24
+CATALOG_PROJECTION_VERSION = 19
 CATALOG_BUSY_TIMEOUT_SEC = 5.0
 _ACTIVE_SCAN_PHASES = frozenset({"discovering", "checking", "committing"})
 _REQUIRED_TABLES = frozenset(
     {
         "catalog_meta",
         "source_scans",
+        "excluded_job_sources",
         "cells",
         "metric_registry",
         "metric_values",
@@ -196,6 +201,7 @@ class WorkspaceCatalog:
     def __init__(self, store: ServeStateStore, config: ToolConfig) -> None:
         self.store = store
         self.config = config
+        self.job_visibility = JobVisibility(store.paths.root)
         self.sources = WorkspaceSources(store, config)
         self.path = store.paths.root / CATALOG_RELATIVE_PATH
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -316,7 +322,9 @@ class WorkspaceCatalog:
                     column_presence=empty_column_presence(),
                     metric_metadata=self.metric_metadata(connection),
                 )
-            where, parameters = combined_query_where(query, normalized_any_queries)
+            where, parameters, visibility = self._leaderboard_where(
+                connection, query, normalized_any_queries
+            )
             presence_key = (
                 "column_presence",
                 query.metric_scope,
@@ -351,6 +359,7 @@ class WorkspaceCatalog:
             )
             metric_metadata = self.metric_metadata(connection)
             metric_metadata["effective_sort"] = effective_sort
+            metric_metadata["job_visibility_revision"] = visibility
             direction = (
                 "ASC"
                 if query.direction == "asc"
@@ -413,17 +422,10 @@ class WorkspaceCatalog:
         *,
         any_queries: Sequence[CatalogQuery] | Callable[[], Sequence[CatalogQuery]] = (),
         selected_source_keys: Sequence[str] = (),
+        guard_writes: bool = True,
     ) -> Iterator[tuple[int, list[dict[str, Any]]]]:
         """Hold one catalog generation while a read-only export is assembled."""
-        if not self._writer_lock.acquire(blocking=False):
-            raise CatalogBusyError(
-                "serve catalog is busy with another writer operation"
-            )
-        try:
-            if self.writer_busy:
-                raise CatalogBusyError(
-                    "serve catalog is busy with another writer operation"
-                )
+        with self.workspace_write_guard() if guard_writes else nullcontext():
             normalized = query.normalized()
             resolved_any_queries = (
                 any_queries() if callable(any_queries) else any_queries
@@ -450,7 +452,12 @@ class WorkspaceCatalog:
                     missing = next((key for key in selected if key not in found), None)
                     if missing is not None:
                         raise ValueError(f"unknown source: {missing}")
-                where, parameters = combined_query_where(normalized, normalized_any)
+                where, parameters, _ = self._leaderboard_where(
+                    connection, normalized, normalized_any
+                )
+                if selected:
+                    where += " AND cells.source_key IN (SELECT value FROM json_each(?))"
+                    parameters.append(json.dumps(selected))
                 sort_join, sort_expression, sort_parameters, _effective = catalog_sort(
                     connection, normalized.sort, normalized.metric_scope
                 )
@@ -472,17 +479,13 @@ class WorkspaceCatalog:
                     """,
                     [*sort_parameters, *parameters],
                 ).fetchall()
-                selected_set = set(selected)
                 rows = [
                     scoped_row(
                         json.loads(str(record["row_json"])), normalized.metric_scope
                     )
                     for record in records
-                    if not selected or str(record["source_key"]) in selected_set
                 ]
             yield generation, rows
-        finally:
-            self._writer_lock.release()
 
     @contextmanager
     def workspace_write_guard(self) -> Iterator[None]:
@@ -530,7 +533,7 @@ class WorkspaceCatalog:
             metadata = self.metric_metadata(connection)
             summaries: list[dict[str, Any]] = []
             for name, query, group_by in normalized:
-                where, parameters = query_where(query)
+                where, parameters, _ = self._leaderboard_where(connection, query)
                 rows = catalog_summaries.summary_rows(
                     connection, where, parameters, query.metric_scope
                 )
@@ -600,7 +603,9 @@ class WorkspaceCatalog:
                     "stale": checking,
                     "summary": catalog_summaries.summarize_rows(name, group_by, []),
                 }
-            where, parameters = combined_query_where(normalized, normalized_any)
+            where, parameters, visibility = self._leaderboard_where(
+                connection, normalized, normalized_any
+            )
             cache_key = (
                 self._meta(connection, "instance_id"),
                 generation,
@@ -626,6 +631,7 @@ class WorkspaceCatalog:
                     "checking": checking,
                     "stale": checking,
                     "summary": cached_entry[0],
+                    "job_visibility_revision": visibility,
                     **self.metric_metadata(connection),
                 }
             rows = catalog_summaries.summary_rows(
@@ -644,6 +650,7 @@ class WorkspaceCatalog:
             "checking": checking,
             "stale": checking,
             "summary": summary,
+            "job_visibility_revision": visibility,
             **metadata,
         }
 
@@ -772,6 +779,68 @@ class WorkspaceCatalog:
                     "SELECT row_json FROM cells ORDER BY source_key"
                 )
             ]
+
+    def _leaderboard_where(self, connection, query, any_queries=()):
+        where, params = combined_query_where(query, any_queries)
+        revision = (
+            ""
+            if query.include_unreadable
+            else self._meta(connection, "job_visibility_revision")
+        )
+        if revision:
+            where = f"({where}) AND NOT EXISTS (SELECT 1 FROM excluded_job_sources AS excluded WHERE excluded.source_key = cells.source_key)"
+        return where, params, revision or ""
+
+    def _project_job_visibility(self, connection, entries=None):
+        scopes = self.job_visibility.scopes(self.config, entries)
+        connection.execute("DELETE FROM excluded_job_sources")
+        for prefixes, rule in scopes:
+            excluded, _ = evaluate_job_rule(connection, prefixes, rule)
+            connection.executemany(
+                "INSERT OR IGNORE INTO excluded_job_sources VALUES (?)",
+                ((key,) for key in excluded),
+            )
+        self._set_meta(
+            connection,
+            "job_visibility_revision",
+            rule_revision(scopes) if scopes else "",
+        )
+
+    def save_job_rule(self, job, rule, revision):
+        with (
+            self.workspace_write_guard(),
+            self._workspace_writer_lease(),
+            self._connect() as connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            with self.job_visibility.edit(job, rule, revision) as entries:
+                self._project_job_visibility(connection, entries)
+                self._set_meta(
+                    connection,
+                    "generation",
+                    str(self._meta_int(connection, "generation", 0) + 1),
+                )
+            connection.commit()
+
+    def job_rule_preview(self, prefixes, rule, *, options=True):
+        with self._connect(readonly=True) as connection:
+            key = (
+                "job_rule_preview",
+                self._meta(connection, "instance_id"),
+                self._meta_int(connection, "generation", 0),
+                tuple(sorted(prefixes)),
+                rule_revision(rule),
+                options,
+            )
+            with self._state_lock:
+                cached = self._query_summary_cache.get(key)
+            if cached is not None:
+                return cached[0]
+            _, preview = evaluate_job_rule(
+                connection, prefixes, rule, preview=True, include_options=options
+            )
+            self._cache_query_summary(key, preview)
+            return preview
 
     def collection_rows(self) -> list[dict[str, Any]]:
         """Small collection projection; never load trajectories or provenance."""
@@ -1429,6 +1498,7 @@ class WorkspaceCatalog:
                     replace_evaluation_report_projection_for_refs(
                         connection, normalized_targets
                     )
+                self._project_job_visibility(connection)
                 generation = self._meta_int(connection, "generation", 0) + 1
                 self._set_meta(connection, "generation", str(generation))
                 connection.commit()
@@ -1655,6 +1725,7 @@ class WorkspaceCatalog:
             if changed or removed or not projection_current:
                 self._refresh_metric_registry(connection)
             replace_evaluation_report_projection(connection)
+            self._project_job_visibility(connection)
             generation = self._meta_int(connection, "generation", 0) + 1
             self._set_meta(connection, "generation", str(generation))
             self._set_meta(connection, "valid_generation", "1")
@@ -1898,6 +1969,7 @@ class WorkspaceCatalog:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS excluded_job_sources (source_key TEXT PRIMARY KEY) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS source_scans (
                 source_ref TEXT PRIMARY KEY,
                 dependencies_json TEXT NOT NULL,

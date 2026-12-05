@@ -10,6 +10,11 @@ restoration can repair the state without modifying original Job evidence.
 Managed runs appear in the Jobs table while preparing, before a result directory
 exists. Their run identity links to progress and cancellation; notes and archival
 become available only after allocation establishes the directory identity.
+The catalog indexes excluded source keys in the same transaction as each projected
+generation and refreshes the index when a rule is saved. Reads use that snapshot.
+Leaderboard visibility rules live in `.peval/collections/job-visibility.json`
+and use a per-Job revision under a shared write lock. A rule follows a managed
+run into its allocated directory and applies across mount aliases of that directory.
 
 The workspace stores custom Task and scoring-item column definitions in
 `.peval/collections/task-columns.json`. A write compares the previous definition

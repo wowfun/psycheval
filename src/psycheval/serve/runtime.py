@@ -56,6 +56,7 @@ class ServeRuntime:
         from psycheval.jobs.service import JobsService
 
         self.jobs = JobsService(store.paths.root)
+        self.collection_job_locators = {}
         from psycheval.judge_runs.service import JudgeService
 
         self.judge = JudgeService(store.paths.root)

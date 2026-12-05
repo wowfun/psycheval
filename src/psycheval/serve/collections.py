@@ -32,6 +32,7 @@ from psycheval.state.comments import (
     attach_task_comments,
     resolve_dataset_comment_key,
 )
+from psycheval.state.job_visibility import JobVisibility, rule_revision, validate_rule
 from psycheval.state.jobs import managed_config
 from psycheval.state.task_columns import TaskColumns
 
@@ -195,6 +196,15 @@ class CollectionRevision(BaseModel):
     revision: str
 
 
+class RulePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rule: dict | None
+
+
+class RuleWrite(RulePreview):
+    revision: str
+
+
 class ArchiveWrite(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     archived: StrictBool
@@ -278,13 +288,13 @@ class WorkspaceCollections:
             **TaskColumns(self.workspace).snapshot(),
         }
 
-    def _jobs(self, *, runs=None):
+    def _jobs(self, *, runs=None, job_name=None, summaries=True):
         result = {}
         for run in self.runtime.jobs.list() if runs is None else runs:
             name = run.get("job_name")
             path = safe_path(self.workspace, "jobs", name) if name else None
             result[directory_identity(path) if path else run["id"]] = {
-                **_managed_summary(run),
+                **(_managed_summary(run) if summaries else {}),
                 "id": self.store.key(path) if path else "managed:" + run["id"],
                 "name": name or run["id"],
                 "path": str(path) if path else None,
@@ -305,7 +315,12 @@ class WorkspaceCollections:
             root = safe_path(Path(mount.path))
             if not root.is_dir():
                 continue
-            for path in sorted(root.iterdir()):
+            paths = (
+                sorted(root.iterdir())
+                if job_name is None
+                else ((root / job_name,) if job_name else ())
+            )
+            for path in paths:
                 # Do not follow linked entries, even merely to count their Trials.
                 try:
                     safe_path(root, path.name)
@@ -316,7 +331,7 @@ class WorkspaceCollections:
                 key = directory_identity(path)
                 if key not in result:
                     result[key] = {
-                        **_mounted_summary(path, dataset_paths),
+                        **(_mounted_summary(path, dataset_paths) if summaries else {}),
                         "id": self.store.key(path),
                         "name": path.name,
                         "path": str(path),
@@ -329,7 +344,52 @@ class WorkspaceCollections:
                 value = result[key]
                 value["mount_ids"].append(mount.id)
                 value["job_refs"].append(f"harbor/{mount.id}/{path.name}/")
-        return list(result.values())
+        jobs = list(result.values())
+        if job_name is None:
+            self.runtime.collection_job_locators = {
+                job["id"]: (job["name"], job["run_id"]) for job in jobs
+            }
+        return jobs
+
+    def _find_job(self, identity, *, summaries=True):
+        locator = self.runtime.collection_job_locators.get(identity)
+        managed = identity.startswith("managed:")
+        if managed or locator:
+            name, run_id = (None, identity[8:]) if managed else locator
+            if run_id:
+                try:
+                    run = self.runtime.jobs.detail(run_id, results=False)
+                except (ValueError, FileNotFoundError):
+                    if managed:
+                        return None
+                    return next(
+                        (
+                            job
+                            for job in self._jobs(summaries=summaries)
+                            if job["id"] == identity
+                        ),
+                        None,
+                    )
+                name = run.get("job_name")
+                runs = [run]
+            else:
+                runs = (
+                    self.runtime.jobs.list()
+                    if self.store.key(self.workspace / "jobs" / name) == identity
+                    else []
+                )
+            jobs = self._jobs(runs=runs, job_name=name or "", summaries=summaries)
+        else:
+            jobs = self._jobs(summaries=summaries)
+        return next(
+            (
+                job
+                for job in jobs
+                if job["id"] == identity
+                or (job["run_id"] and "managed:" + job["run_id"] == identity)
+            ),
+            None,
+        )
 
     def resolve(self, kind, identity):
         if kind == "dataset":
@@ -337,9 +397,9 @@ class WorkspaceCollections:
                 if dataset.id == identity:
                     return Path(dataset.path), None
         elif kind == "job":
-            for job in self._jobs():
-                if job["id"] == identity and job["path"]:
-                    return Path(job["path"]), job
+            job = self._find_job(identity)
+            if job and job["path"]:
+                return Path(job["path"]), job
         raise ProblemException(404, "Collection not found")
 
     @staticmethod
@@ -379,6 +439,8 @@ class WorkspaceCollections:
         return [rows[0] for rows in self._job_trials(job, groups)]
 
     def jobs(self, role, state="active", *, runs=None):
+        visibility = JobVisibility(self.workspace)
+        rules = visibility.entries()
         rows = self.runtime.catalog.collection_rows()
         counts = self.runtime.report_library.association_counts(rows)
         groups = self._trial_groups(rows)
@@ -414,6 +476,7 @@ class WorkspaceCollections:
                 **_job_summary(job, [row for aliases in trials for row in aliases]),
                 "trial_count": count,
                 "count_retained": archived,
+                "leaderboard_filtered": bool(visibility.rule(rules, job)),
                 "report_count": counts.get(("job", job["report_ref"]), 0),
                 "can_archive": job["ended"],
             }
@@ -431,6 +494,31 @@ class WorkspaceCollections:
                     value.pop(field, None)
             items.append(value)
         return {"items": sorted(items, key=lambda row: row["name"], reverse=True)}
+
+    def leaderboard_rule(self, identity, role, body=None, *, save=False):
+        job = self._find_job(identity, summaries=False)
+        if job is None or (
+            role != "admin" and job["path"] and self.store.archived(Path(job["path"]))
+        ):
+            raise ProblemException(404, "Collection not found")
+        prefixes = list(job["job_refs"])
+        if job["run_id"]:
+            prefixes.append(f"runs/jobs/{job['harness']}/{job['run_id']}/")
+        if body is not None and not save:
+            return self.runtime.catalog.job_rule_preview(
+                prefixes, validate_rule(body.rule), options=False
+            )
+        visibility = self.runtime.catalog.job_visibility
+        saved = visibility.rule(visibility.entries(), job)
+        rule = validate_rule(body.rule) if body is not None else saved
+        if save:
+            self.runtime.catalog.save_job_rule(job, rule, body.revision)
+            saved = rule
+        return {
+            **self.runtime.catalog.job_rule_preview(prefixes, rule),
+            "rule": saved,
+            "revision": rule_revision(saved),
+        }
 
     def detail(self, identity, role, offset):
         _path, job = self.resolve("job", identity)
@@ -504,6 +592,46 @@ def register_collection_routes(app: FastAPI):
                 WorkspaceCollections(runtime).jobs(
                     role_for(request), state, runs=runtime.jobs_list()
                 )
+            )
+        )
+
+    @app.get("/api/collections/jobs/{identity}/leaderboard-rule")
+    @access(GUEST_ACCESS)
+    def rule(request: Request, identity: str):
+        return call(
+            lambda: json_response(
+                WorkspaceCollections(request.app.state.runtime).leaderboard_rule(
+                    identity, role_for(request)
+                )
+            )
+        )
+
+    @app.post(
+        "/api/collections/jobs/{identity}/leaderboard-rule/preview",
+        dependencies=[Depends(mutation_guard)],
+    )
+    @access(GUEST_ACCESS)
+    def preview_rule(request: Request, identity: str, body: RulePreview):
+        return call(
+            lambda: json_response(
+                WorkspaceCollections(request.app.state.runtime).leaderboard_rule(
+                    identity, role_for(request), body
+                )
+            )
+        )
+
+    @app.put(
+        "/api/collections/jobs/{identity}/leaderboard-rule",
+        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+    )
+    @access(ADMIN_ACCESS)
+    def save_rule(request: Request, identity: str, body: RuleWrite):
+        return call(
+            lambda: json_response(
+                WorkspaceCollections(writable_runtime(request)).leaderboard_rule(
+                    identity, "admin", body, save=True
+                ),
+                headers={"X-Peval-Invalidations": "catalog,collections"},
             )
         )
 

@@ -124,8 +124,30 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
         await expect(page.locator("[data-jobs-mounts]")).toHaveCount(0);
       }
       const ended = jobs.locator("tbody tr").filter({ hasText: "ended" });
-      await ended.locator('[data-table-column-key="trials"]').click();
+      await ended.locator("[data-job-rule-count]").click();
       const jobDetail = page.locator('[data-sidebar-id="jobs-detail"]');
+      const rule = jobDetail.locator("[data-job-rule]");
+      await expect(rule.locator("output")).toContainText("1 / 1");
+      const taskSearch = rule.locator("[data-task-option-search]");
+      await taskSearch.fill("no-such-task");
+      await expect(rule.locator('[data-rule-field="task"] option:not([hidden])')).toHaveCount(0);
+      await taskSearch.fill("");
+      await rule.locator("[data-numeric-op]").selectOption("missing");
+      await expect(rule.locator("output")).toContainText("0 / 1");
+      if (role === "admin") {
+        const url = `${fixture.origin}/api/collections/jobs/${await ended.getAttribute("data-select-job")}/leaderboard-rule`;
+        const { revision } = await (await page.request.get(url)).json();
+        const saved = await page.request.put(url, { data: { revision, rule: { mode: "exclude", conditions: { score: { op: "lt", value: 0 } } } } });
+        expect(saved.ok()).toBeTruthy();
+        await rule.locator("[data-save]").click();
+        await expect(rule.locator("[data-rule-conflict]")).toContainText("exclude");
+        await expect(rule.locator("[data-numeric-op]")).toHaveValue("missing");
+        await rule.locator("[data-save]").click();
+        await expect(ended.locator("[data-job-rule-count]")).toContainText("·");
+        await rule.locator("[data-remove]").click();
+        await expect(rule.locator("output")).toContainText("1 / 1");
+      } else await expect(rule.locator("[data-save]")).toHaveCount(0);
+      await rule.locator("summary").click();
       await expect(jobDetail.locator(".job-result")).toHaveCount(1);
       await expect(jobDetail.locator("[data-job-stop]")).toHaveCount(0);
       const scoreBox = await jobDetail.locator(".job-result > span").boundingBox();
