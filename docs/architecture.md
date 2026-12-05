@@ -44,8 +44,8 @@ non-executing scoring inventory and configuration previews, including WorkBuddy
 Office metadata. The serve boundary owns bounded reads, revision-checked
 `task.toml` metadata writes, and workspace-configured manual rule counts; the
 Dataset table, summary, and exports consume their shared projection.
-Workspace state owns only discovery, overlays, and derived
-catalog records. One EvaluationReports module resolves normalized Harbor and
+Workspace state owns discovery, overlays, and derived catalog records. Its shared
+custom column definitions appear in the Dataset inventory alongside Task metadata. One EvaluationReports module resolves normalized Harbor and
 local source references, reads their canonical evaluation reports, and
 atomically upserts reviewed Markdown under a cross-process lock. It is the only
 Psycheval module allowed to create or replace canonical source `analysis.md`.

@@ -118,6 +118,60 @@ def test_archive_skips_trial_reads_and_retained_overlays_then_restores(
     assert (overlay / "notes.md").read_text() == "retained note"
 
 
+def test_task_columns_publish_empty_definitions_and_reject_stale_edits(
+    collection_runtime,
+    monkeypatch,
+):
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+
+    runtime, _ = collection_runtime
+    admin = TestClient(create_app(runtime, ServeAccess(None)))
+    guest = TestClient(create_app(runtime, ServeAccess("secret")))
+    url = "/api/harbor/task-columns"
+    datasets = "/api/collections/datasets"
+    before = guest.get(datasets + "/status").json()
+    col = {"key": "qa", "type": "enum", "options": ["OK", "NOK"], "granularity": "task"}
+    item_col = {**col, "granularity": "item"}
+    create = {"previous": None, "column": col}
+    assert guest.patch(url, json=create).status_code == 403
+    assert admin.patch(url, json=create).status_code == 200
+    assert admin.patch(url, json={**create, "column": item_col}).status_code == 200
+    view = guest.get(datasets).json()
+    assert view["task_columns"] == [col, item_col]
+    status = guest.get(datasets + "/status").json()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "psycheval.state.task_columns.read_bytes",
+            lambda *_: pytest.fail("unchanged Task columns reread"),
+        )
+        assert (
+            guest.get(datasets + "/status").json()["task_columns_revision"]
+            == status["task_columns_revision"]
+        )
+    assert (
+        before["task_columns_revision"]
+        != status["task_columns_revision"]
+        == view["task_columns_revision"]
+    )
+    changed = {**col, "options": ["YES", "NO"]}
+    assert (
+        admin.patch(url, json={"previous": col, "column": changed}).status_code == 200
+    )
+    assert admin.patch(url, json={"previous": col, "column": None}).status_code == 409
+    assert admin.patch(url, json={"previous": changed, "column": None}).json()[
+        "task_columns"
+    ] == [item_col]
+    assert (
+        admin.patch(
+            url, json={"previous": None, "column": {**col, "key": "category"}}
+        ).status_code
+        == 422
+    )
+
+
 def test_unknown_completion_is_not_archivable(collection_runtime):
     runtime, trial = collection_runtime
     (trial.parent / "result.json").unlink()

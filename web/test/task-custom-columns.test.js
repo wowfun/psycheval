@@ -31,7 +31,7 @@ test("custom column key validation and canonical RFC 3986 encoding match backend
   }
 });
 
-test("type inference and discovery merge task.toml keys with browser schemas", () => {
+test("type inference and discovery merge task.toml keys with shared column definitions", () => {
   const rows = [
     { kind: "task", dataset: { id: "native", read_only: false }, task: { custom_metadata: { score_tier: 1, checked: true, tags_extra: ["a", "b"], complex: { nested: 1 } } } },
     { kind: "task", dataset: { id: "office", read_only: true }, task: { custom_metadata: { score_tier: 2, checked: false, note: "from-toml" } } },
@@ -54,18 +54,6 @@ test("type inference and discovery merge task.toml keys with browser schemas", (
   assert.equal(byKey.get("qa_status").type, "enum");
   assert.equal(byKey.get("qa_status").hasData, false);
   assert.deepEqual(byKey.get("note").options, ["from-toml", "other"]);
-});
-
-test("older tabs cannot overwrite the granularity of upgraded column preferences", () => {
-  const storage = window.localStorage;
-  const legacyKey = "peval.tasks-custom-columns.v1.upgrade";
-  const options = { workspaceId: "upgrade", storage };
-  storage.setItem(legacyKey, JSON.stringify([{ key: "quality", type: "enum", options: ["good"] }]));
-  const [previous] = custom.loadCustomColumnSchemas(options);
-  assert.deepEqual(previous.options, ["good"]);
-  custom.saveCustomColumnSchemas([{ ...previous, granularity: "item" }], options);
-  storage.setItem(legacyKey, "[]");
-  assert.equal(custom.loadCustomColumnSchemas(options)[0].granularity, "item");
 });
 
 test("Task and scoring-item columns with the same name have distinct labels and values", () => {
@@ -143,17 +131,10 @@ test("creation checks for a column discovered while the form is open", async () 
   }
 });
 
-test("schema persistence survives reload and ignores malformed entries", () => {
-  const storage = window.localStorage;
-  storage.clear();
-  custom.saveCustomColumnSchemas([
-    { key: "qa_status", type: "enum", options: ["OK", "POK", "NOK"] },
-    { key: "priority", type: "number" },
-    { key: "category", type: "text" },
-  ], { workspaceId: "ws-1", storage });
-  assert.deepEqual(custom.loadCustomColumnSchemas({ workspaceId: "ws-1", storage }), [
-    { key: "qa_status", type: "enum", options: ["OK", "POK", "NOK"] },
-    { key: "priority", type: "number", options: [] },
-  ]);
-  assert.deepEqual(custom.loadCustomColumnSchemas({ workspaceId: "ws-other", storage }), []);
+test("declared empty columns retain their types and options across inventory refreshes", () => {
+  const definitions = [{ key: "qa", type: "enum", options: ["OK", "NOK"] }];
+  const [column] = custom.discoverCustomColumns([], definitions);
+  assert.equal(column.type, "enum");
+  assert.deepEqual(column.options, ["OK", "NOK"]);
+  assert.equal(column.defined, true);
 });

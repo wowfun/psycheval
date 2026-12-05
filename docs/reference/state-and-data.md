@@ -11,6 +11,11 @@ Managed runs appear in the Jobs table while preparing, before a result directory
 exists. Their run identity links to progress and cancellation; notes and archival
 become available only after allocation establishes the directory identity.
 
+The workspace stores custom Task and scoring-item column definitions in
+`.peval/collections/task-columns.json`. A write compares the previous definition
+under a file lock. The Dataset inventory exposes a content revision so open
+clients can detect changes without rescanning Tasks.
+
 Workspace-owned Dataset and Job notes are UTF-8 `notes.md` files under
 `.peval/collections/<dataset|job>/<path-sha256>/`. The identity hashes the
 normalized absolute source directory, so renaming a registration does not lose

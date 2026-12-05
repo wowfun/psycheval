@@ -243,16 +243,18 @@ native Task's `task.toml` using format-preserving `tomlkit` updates validated
 against Harbor's `TaskConfig` before atomic replacement. Reserved `[metadata]`
 keys (`category`, `difficulty`, `source_case`, and `psycheval_scoring_items`)
 are excluded from custom columns. Column types (`text`, `enum` with dropdown options, `number`, `boolean`,
-`list`) and empty newly-created columns are stored as workspace-scoped browser
-preferences; in fresh browsers or guest views, populated `[metadata]` keys are
-still discovered automatically with inferred types. Creating a column with an
+`list`), options and granularity are shared workspace definitions. An open Datasets
+page picks up definition changes on its next inventory status check. All users
+see new empty columns in the applicable table and Columns control. Personal column
+visibility and order still apply. Populated keys without a definition are discovered
+from Task metadata with inferred types. Creating a column with an
 optional default value batch-writes only editable Tasks without overwriting
 existing values; leaving the default blank displays an empty column whose values
 persist when individual cells are edited. Inline cell edits require the Task's
 current revision (`If-Match`). Metadata and manual rule-count responses include
 the current Task and scoring-item comment threads. Cell edits preserve drafts on revision conflicts with a
 current-value preview, and remove the key from `[metadata]` when cleared.
-Deleting a custom column removes its browser preference and, when confirmed for
+Deleting a custom column removes its shared definition and, when confirmed for
 populated keys, batch-removes the key from editable Tasks' `task.toml`. Guests
 and read-only WorkBuddy Datasets can read, filter, sort, group, and export custom
 columns, while mutations remain administrator-only and native-Dataset-only.

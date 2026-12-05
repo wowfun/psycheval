@@ -169,6 +169,10 @@ drafts. Double-click a Task cell to rename it, select rows to archive, restore o
 permanently delete them, and use **Sync manifest** only when `dataset.toml` should
 be updated.
 
+In the Tasks table, administrators can open **Columns** and create a custom
+column. Leave the default blank to share the column and its options without
+writing values into Tasks. Other users see it on the next automatic refresh.
+
 The **Jobs** table combines managed runs and individual mounted Jobs, deduplicated
 by result directory. Click a row for progress, logs and paged results; mounted
 Jobs expose retained results without process controls. Below it, **New run** uses

@@ -4,7 +4,6 @@ import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { esc, formatMessage, t } from "./shared.js";
 
 const CUSTOM_COLUMN_PREFIX = "meta:";
-const CUSTOM_SCHEMA_VERSION = 2;
 const MAX_DISCOVERED_CUSTOM_COLUMNS = 64;
 const MAX_CUSTOM_KEY_BYTES = 128;
 const MAX_CUSTOM_STRING_BYTES = 16 * 1024;
@@ -71,10 +70,6 @@ function isCustomColumnKey(columnKey) {
   return decodeCustomColumnKey(columnKey.startsWith("item-meta:") ? columnKey.slice("item-".length) : columnKey) !== null;
 }
 
-function customSchemaStorageKey(workspaceId) {
-  return `peval.tasks-custom-columns.v${CUSTOM_SCHEMA_VERSION}.${String(workspaceId || "default")}`;
-}
-
 function parseEnumOptions(raw) {
   const parts = Array.isArray(raw) ? raw : String(raw ?? "").split(/[\r\n,，]+/);
   const out = [];
@@ -99,49 +94,6 @@ function normalizeSchemaEntry(entry) {
   const type = VALID_COLUMN_TYPES.has(entry.type) ? entry.type : "text";
   const options = type === "enum" ? parseEnumOptions(entry.options) : [];
   return { key, type: type === "enum" && !options.length ? "text" : type, options, ...(entry.granularity === "item" ? { granularity: "item" } : {}) };
-}
-
-function loadCustomColumnSchemas({ workspaceId, storage } = {}) {
-  if (!storage) return [];
-  try {
-    const current = storage.getItem(customSchemaStorageKey(workspaceId));
-    const previous = current == null ? storage.getItem(`peval.tasks-custom-columns.v1.${String(workspaceId || "default")}`) : null;
-    const parsed = JSON.parse(current ?? previous ?? "[]");
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set();
-    const out = [];
-    for (const item of parsed) {
-      const normalized = normalizeSchemaEntry(item);
-      if (!normalized) continue;
-      const id = encodeCustomColumnKey(normalized.key, normalized.granularity);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push(normalized);
-    }
-    if (previous != null) saveCustomColumnSchemas(out, { workspaceId, storage });
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-function saveCustomColumnSchemas(schemas, { workspaceId, storage } = {}) {
-  if (!storage) return;
-  try {
-    const clean = [];
-    const seen = new Set();
-    for (const item of Array.isArray(schemas) ? schemas : []) {
-      const normalized = normalizeSchemaEntry(item);
-      if (!normalized) continue;
-      const id = encodeCustomColumnKey(normalized.key, normalized.granularity);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      clean.push(normalized);
-    }
-    storage.setItem(customSchemaStorageKey(workspaceId), JSON.stringify(clean));
-  } catch {
-    // Browser storage is optional presentation state.
-  }
 }
 
 function isComplexCustomValue(value) {
@@ -668,9 +620,7 @@ export {
   formatCustomColumnValue,
   isComplexCustomValue,
   isCustomColumnKey,
-  loadCustomColumnSchemas,
   openCustomColumnModal,
   parseCustomColumnInput,
-  saveCustomColumnSchemas,
   validateCustomColumnKey,
 };

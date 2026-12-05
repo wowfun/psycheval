@@ -15,6 +15,15 @@ _LEASE_REGISTRY_LOCK = threading.Lock()
 DEFAULT_LEASE_TIMEOUT_SEC = 30.0
 
 
+def file_change_stamp(path):
+    """Identify a file version for read caches without following the final link."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class FileLeaseTimeout(TimeoutError):
     """A writer did not acquire its lease before the contention deadline."""
 

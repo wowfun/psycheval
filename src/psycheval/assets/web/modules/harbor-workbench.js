@@ -13,10 +13,8 @@ import {
   encodeCustomColumnKey,
   formatCustomColumnValue,
   isCustomColumnKey,
-  loadCustomColumnSchemas,
   openCustomColumnModal,
   parseCustomColumnInput,
-  saveCustomColumnSchemas,
 } from "./task-custom-columns.js";
 import { createTaskSummaryState, renderTaskSummary, exportTasks, exportTaskSummaryImage, taskSummaryExportColumns, uniqueTasks } from "./task-summary.js";
 import { beginFeedback, pageFeedback, savedContentPreview } from "./action-feedback.js";
@@ -31,7 +29,7 @@ import { createTaskBrowser } from "./harbor-task-browser.js";
 
 const HARBOR_TABLE_ID = "harbor-datasets";
 const UNCHANGED_METADATA_SENTINEL = "\u0001peval-unchanged";
-const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-columns-control] details[open], [data-task-summary] details[open], [data-task-scoring-actions] details[open], [data-harbor-overview] [popover]:popover-open, [data-task-summary] [popover]:popover-open";
+const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-summary] details[open], [data-task-scoring-actions] details[open], [data-harbor-overview] [popover]:popover-open, [data-task-summary] [popover]:popover-open";
 const REGISTRY_OVERLAY_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
 const trackedWorkbenchOperations = new Set();
 let workbenchMutationBusy = false;
@@ -44,7 +42,7 @@ const deferredRegistry = createDeferredRenderRegion({
 });
 const deferredInventory = createDeferredRenderRegion({
   root: () => workbenchRoot(),
-  selector: OVERVIEW_OVERLAY_SELECTOR,
+  selector: `${OVERVIEW_OVERLAY_SELECTOR}, [data-task-columns-control] details[open]`,
   onFlush: () => renderHarborWorkbench({ preserveEditors: true }),
 });
 let customColumnsCache = { inventory: null, schemas: null, version: -1, value: [] };
@@ -137,7 +135,6 @@ const workbenchState = {
   datasetColumns: { layout: null, draft: null, search: "" },
   taskColumns: { layout: null, draft: null, search: "" },
   taskItemColumns: { layout: null, draft: null, search: "" },
-  customColumnSchemas: null,
   customMetadataVersion: 0,
   datasetId: null,
   datasetFilter: null,
@@ -474,20 +471,16 @@ function rowDiagnostics(row) {
   return listValue(row.task?.diagnostics).filter(Boolean).join(" · ");
 }
 
-function customSchemaStorageOptions() {
-  return { workspaceId: RENDER_OPTIONS?.workspace_id, storage: browserStorage() };
+function columnDefinition(custom) {
+  return custom.defined
+    ? { key: custom.rawKey, granularity: custom.granularity || "task", type: custom.type, options: custom.options }
+    : null;
 }
 
-function customColumnSchemas() {
-  if (!workbenchState.customColumnSchemas) {
-    workbenchState.customColumnSchemas = loadCustomColumnSchemas(customSchemaStorageOptions());
-  }
-  return workbenchState.customColumnSchemas;
-}
-
-function setCustomColumnSchemas(next) {
-  workbenchState.customColumnSchemas = next;
-  saveCustomColumnSchemas(next, customSchemaStorageOptions());
+async function saveColumnDefinition(previous, column) {
+  const snapshot = await serveApi("/api/harbor/task-columns", { method: "PATCH", body: { previous, column } });
+  ++inventoryRequest;
+  Object.assign(workbenchState.inventory, snapshot);
 }
 
 function allInventoryTaskRows() {
@@ -529,7 +522,7 @@ function hasWritableDataset() {
 
 function activeCustomColumns() {
   const inventory = workbenchState.inventory;
-  const schemas = customColumnSchemas();
+  const schemas = workbenchState.inventory?.task_columns;
   const version = workbenchState.customMetadataVersion;
   if (
     customColumnsCache.inventory === inventory
@@ -738,18 +731,18 @@ async function openCreateCustomColumn(opener = document.activeElement) {
     opener,
     async onSubmit({ key, type, options, defaultValue, scope, granularity = "task" }) {
       const columnKey = encodeCustomColumnKey(key, granularity);
-      const showColumn = () => {
-        setCustomColumnSchemas([...customColumnSchemas(), { key, type, options, granularity }]);
+      const targets = defaultValue === null ? [] : metadataTargets(scope === "selected" ? selectedEditable : visibleEditable, granularity);
+      if (defaultValue !== null && !targets.length) throw new Error(t("no_scoring_items", "No matching scoring items"));
+      setWorkbenchBusy(true);
+      try {
+        await saveColumnDefinition(null, { key, type, options, granularity });
         ensureColumnVisibleInLayouts(columnKey);
         if (granularity === "item" && !workbenchState.flattened) {
           workbenchState.flattened = true;
           updateTaskTableMode();
         } else renderHarborWorkbench();
-      };
-      if (defaultValue !== null) {
-        const targets = metadataTargets(scope === "selected" ? selectedEditable : visibleEditable, granularity);
-        if (!targets.length) throw new Error(t("no_scoring_items", "No matching scoring items"));
-        setWorkbenchBusy(true);
+        if (!targets.length) return true;
+        const feedback = taskFeedback("task", key, "custom-column-create");
         try {
           const operation = await serveApi("/api/harbor/task-metadata-operations", {
             method: "POST",
@@ -760,17 +753,14 @@ async function openCreateCustomColumn(opener = document.activeElement) {
               items: targets,
             },
           });
-          showColumn();
-          trackOperation(operation, {
-            feedback: taskFeedback("task", key, "custom-column-create"),
-          });
-        } finally {
-          setWorkbenchBusy(false);
+          trackOperation(operation, { feedback });
+        } catch (error) {
+          feedback.error(error);
         }
         return true;
+      } finally {
+        setWorkbenchBusy(false);
       }
-      showColumn();
-      return true;
     },
   });
 }
@@ -782,12 +772,7 @@ async function openEditCustomColumn(custom, opener = document.activeElement) {
     column: custom,
     opener,
     async onSubmit({ key, type, options }) {
-      const existing = customColumnSchemas();
-      const index = existing.findIndex(item => encodeCustomColumnKey(item.key, item.granularity) === custom.key);
-      const next = [...existing];
-      if (index >= 0) next[index] = { ...next[index], key, type, options };
-      else next.push({ key, type, options, granularity: custom.granularity });
-      setCustomColumnSchemas(next);
+      await saveColumnDefinition(columnDefinition(custom), { key, type, options, granularity: custom.granularity || "task" });
       renderHarborWorkbench();
       return true;
     },
@@ -823,9 +808,12 @@ async function deleteCustomColumn(custom) {
         : "",
     ].filter(Boolean).join("\n");
     if (!window.confirm(promptText)) return false;
-    const feedback = taskFeedback("task", custom.rawKey, "custom-column-delete");
-    setWorkbenchBusy(true);
-    try {
+  }
+  const feedback = taskFeedback("task", custom.rawKey, "custom-column-delete");
+  setWorkbenchBusy(true);
+  try {
+    if (custom.defined) await saveColumnDefinition(columnDefinition(custom), null);
+    if (writable.length) {
       const operation = await serveApi("/api/harbor/task-metadata-operations", {
         method: "POST",
         body: {
@@ -835,22 +823,17 @@ async function deleteCustomColumn(custom) {
           items: writable,
         },
       });
-      setCustomColumnSchemas(customColumnSchemas().filter(item => encodeCustomColumnKey(item.key, item.granularity) !== custom.key));
-      removeColumnFromLayouts(custom.key);
-      renderHarborWorkbench();
       trackOperation(operation, { feedback });
-      return true;
-    } catch (error) {
-      feedback.error(error);
-      return false;
-    } finally {
-      setWorkbenchBusy(false);
     }
+    removeColumnFromLayouts(custom.key);
+    renderHarborWorkbench();
+    return true;
+  } catch (error) {
+    feedback.error(error);
+    return false;
+  } finally {
+    setWorkbenchBusy(false);
   }
-  setCustomColumnSchemas(customColumnSchemas().filter(item => encodeCustomColumnKey(item.key, item.granularity) !== custom.key));
-  removeColumnFromLayouts(custom.key);
-  renderHarborWorkbench();
-  return true;
 }
 
 function harborColumns() {
@@ -954,6 +937,7 @@ function resolveTaskTableColumns(allColumns, filteredRows) {
   columnState.layout ||= loadColumnLayout(businessColumns.map(col => col.key), options);
   const layout = normalizeColumnLayout(businessColumns.map(col => col.key), columnState.layout, options);
   const presence = presenceForColumns(businessColumns, filteredRows, null, tableControls(HARBOR_TABLE_ID).filters);
+  for (const col of businessColumns) if (col.customColumn?.defined) presence[col.key] = true;
   const columns = [...allColumns.filter(col => col.select), ...resolveColumns(businessColumns, layout, presence)];
   return { columns, businessColumns, layout, presence, columnState, options };
 }
@@ -1061,8 +1045,17 @@ function renderTaskColumnControl(surface, resolved) {
       return surface.querySelector("[data-task-columns-control]");
     },
   });
+  const focused = host.contains(document.activeElement) ? document.activeElement : null;
+  const attributes = focused ? [...focused.attributes].filter(attr => attr.name.startsWith("data-column-")) : [];
+  const position = focused?.selectionStart;
   host.innerHTML = control.render();
   control.bind(host);
+  if (focused) {
+    const selector = focused.localName + attributes.map(attr => `[${attr.name}="${CSS.escape(attr.value)}"]`).join("");
+    const replacement = host.querySelector(selector) || host.querySelector("summary");
+    replacement?.focus({ preventScroll: true });
+    if (typeof position === "number") replacement?.setSelectionRange?.(position, focused.selectionEnd);
+  }
 }
 
 function renderHarborOverview(surface, { allRows, columns, rows }, { ifChanged = false } = {}) {
@@ -1102,6 +1095,7 @@ function renderHarborOverview(surface, { allRows, columns, rows }, { ifChanged =
     controls: tableControls(HARBOR_TABLE_ID),
     selection: Array.from(workbenchState.taskSelection),
     columns: resolved.columns.map(col => col.key),
+    taskColumnsRevision: workbenchState.inventory?.task_columns_revision,
     rows: displayRows.map(row => ({
       key: row.key,
       rev: row.task?.revision || row.entry?.revision || null,
@@ -1260,7 +1254,7 @@ async function downloadTaskTable(kind, summary = false) {
   finally { if (summary) { settings.exporting = false; renderScoringControls(surface, visibleOverviewRows()); } }
 }
 
-function renderHarborWorkbench({ preserveEditors = false, ifChanged = false, table } = {}) {
+function renderHarborWorkbench({ preserveEditors = false, ifChanged = false, taskColumnsChanged = false, table } = {}) {
   const surface = workbenchRoot();
   if (!surface) {
     renderedOverview = null;
@@ -1275,11 +1269,13 @@ function renderHarborWorkbench({ preserveEditors = false, ifChanged = false, tab
   Array.from(workbenchState.taskSelection).forEach(key => {
     if (!availableKeys.has(key)) workbenchState.taskSelection.delete(key);
   });
-  const editing = preserveEditors && deferredInventory.defer();
+  const editing = preserveEditors && (!taskColumnsChanged || surface.querySelector(OVERVIEW_OVERLAY_SELECTOR)) && deferredInventory.defer();
   const selection = editing ? { row: rows.find(row => overviewRowKey(row) === selectedOverviewKey()), changed: false } : reconcileOverviewSelection(rows);
   if (!editing) {
     deferredInventory.clear();
     renderHarborOverview(surface, overview, { ifChanged });
+  } else if (taskColumnsChanged) {
+    renderTaskColumnControl(surface, resolveTaskTableColumns(overview.columns, rows));
   }
   renderContextControls(surface);
   renderSelectedTaskHeading(taskDetailRoot());
@@ -1561,7 +1557,7 @@ function scheduleTaskInventory(delay = 500) {
     try {
       const status = await serveApi("/api/collections/datasets/status", { signal: observer.signal });
       if (observer !== inventoryObserver) return;
-      if (status.generation !== workbenchState.inventory?.generation || status.comments_revision !== workbenchState.inventory?.comments_revision) {
+      if (status.generation !== workbenchState.inventory?.generation || status.comments_revision !== workbenchState.inventory?.comments_revision || status.task_columns_revision !== workbenchState.inventory?.task_columns_revision) {
         const payload = await refreshHarborInventory({
           quiet: true,
           skipGuard: true,
@@ -1626,11 +1622,12 @@ async function refreshHarborInventory(options = {}) {
     const positions = Array.from(workbenchRoot()?.querySelectorAll("[data-workspace-scroll]") || []).map(node => [node.scrollLeft, node.scrollTop]);
     const taskChangedDuringRead = startingTaskRequest !== workbenchState.taskRequestId;
     if (options.restore && !taskChangedDuringRead) restoreDatasetsLocation(options.restore);
+    const taskColumnsChanged = workbenchState.inventory?.task_columns_revision !== payload.task_columns_revision;
     workbenchState.inventory = payload;
     syncMainTaskFromInventory(payload);
     const skipUnchanged = Boolean(options.quiet || options.preserveTaskDetail) && !options.check && !options.restore;
     renderDatasetRegistry(Boolean(options.restore), { ifChanged: skipUnchanged });
-    const selection = renderHarborWorkbench({ preserveEditors: !options.restore, ifChanged: skipUnchanged });
+    const selection = renderHarborWorkbench({ preserveEditors: !options.restore, ifChanged: skipUnchanged, taskColumnsChanged });
     Array.from(workbenchRoot()?.querySelectorAll("[data-workspace-scroll]") || []).forEach((node, index) => { if (positions[index]) [node.scrollLeft, node.scrollTop] = positions[index]; });
     const keepCurrentDetail = Boolean(options.preserveTaskDetail) && loadedTaskDetailIsCurrent();
     if ((workbenchState.detailTarget?.task || selection.row?.kind === "task") && (options.restore ? workbenchState.detailTarget?.task : !options.skipTaskReload)

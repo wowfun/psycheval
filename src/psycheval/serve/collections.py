@@ -31,6 +31,7 @@ from psycheval.state.comments import (
     resolve_dataset_comment_key,
 )
 from psycheval.state.jobs import managed_config
+from psycheval.state.task_columns import TaskColumns
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
@@ -127,6 +128,7 @@ class WorkspaceCollections:
             if role == "admin"
             else ("Dataset unavailable" if inventory.get("error") else None),
             "datasets": items,
+            **TaskColumns(self.workspace).snapshot(),
         }
 
     def _jobs(self, *, runs=None):
@@ -326,7 +328,11 @@ def register_collection_routes(app: FastAPI):
     @app.get("/api/collections/datasets/status")
     @access(GUEST_ACCESS)
     def dataset_status(request: Request):
-        value = request.app.state.runtime.task_inventory.status()
+        runtime = request.app.state.runtime
+        value = runtime.task_inventory.status()
+        value["task_columns_revision"] = TaskColumns(
+            runtime.store.paths.root
+        ).revision()
         if role_for(request) != "admin" and value.get("error"):
             value["error"] = "Dataset unavailable"
         return json_response(value)

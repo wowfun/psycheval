@@ -9,7 +9,14 @@ from typing import Annotated, Any, Literal
 
 import xlsxwriter
 from fastapi import Depends, FastAPI, Header, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from psycheval.config import ManualRuleCount
 from psycheval.harbor.task_metadata import (
@@ -30,6 +37,7 @@ from psycheval.serve.api_access import (
     role_for,
 )
 from psycheval.serve.api_http import (
+    ProblemException,
     etag,
     expect_revision,
     if_match_value,
@@ -46,6 +54,8 @@ from psycheval.serve.visibility import (
     project_harbor_text_file,
 )
 from psycheval.state.catalog import ReconcileScope
+from psycheval.state.collections import CollectionConflict
+from psycheval.state.task_columns import TaskColumns
 
 BUILTIN_SUMMARY_GROUPINGS = frozenset(
     ("overall", "dataset", "category", "difficulty", "tags")
@@ -63,6 +73,41 @@ class TaskRuleCount(_Request):
 CustomMetadataKey = Annotated[str, AfterValidator(validate_custom_metadata_key)]
 CustomMetadataValue = Annotated[Any, AfterValidator(validate_custom_metadata_value)]
 MAX_METADATA_TARGETS = 100_000
+
+
+class TaskColumnDefinition(_Request):
+    key: CustomMetadataKey
+    granularity: Literal["task", "item"] = "task"
+    type: Literal["text", "enum", "number", "boolean", "list"]
+    options: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_options(self):
+        if bool(self.options) != (self.type == "enum") or len(set(self.options)) != len(
+            self.options
+        ):
+            raise ValueError("Dropdown columns require distinct options")
+        for option in self.options:
+            if option != option.strip():
+                raise ValueError("Dropdown options must not have outer spaces")
+            validate_custom_metadata_value(option)
+        return self
+
+
+class TaskColumnUpdate(_Request):
+    previous: TaskColumnDefinition | None
+    column: TaskColumnDefinition | None
+
+    @model_validator(mode="after")
+    def same_column(self):
+        identities = {
+            (item.granularity, item.key)
+            for item in (self.previous, self.column)
+            if item
+        }
+        if len(identities) != 1:
+            raise ValueError("Expected one Task column identity")
+        return self
 
 
 class TaskMetadataPatch(_Request):
@@ -452,6 +497,23 @@ def build_task_export(
 
 def register_task_table_routes(app: FastAPI) -> None:
     base = "/api/harbor/datasets/{dataset_id}/tasks/{task}"
+
+    @app.patch(
+        "/api/harbor/task-columns",
+        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+    )
+    @access(ADMIN_ACCESS)
+    def update_column(request: Request, body: TaskColumnUpdate):
+        columns = TaskColumns(request.app.state.runtime.store.paths.root)
+        try:
+            return columns.update(
+                body.previous.model_dump() if body.previous else None,
+                body.column.model_dump() if body.column else None,
+            )
+        except CollectionConflict as exc:
+            raise ProblemException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise ProblemException(400, str(exc)) from exc
 
     @app.put(
         base + "/rule-count",

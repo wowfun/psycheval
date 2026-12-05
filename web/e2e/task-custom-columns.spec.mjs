@@ -3,13 +3,14 @@ import { test, expect } from "@playwright/test";
 import { startFixture, stopFixture } from "./fixture-process.mjs";
 
 for (const locale of ["en", "zh-CN"]) {
-  test(`Tasks custom columns (${locale}): create, persist to task.toml, reload, filter, summary, export, delete`, async ({ page }, testInfo) => {
+  test(`Tasks custom columns (${locale}): create, persist to task.toml, reload, filter, summary, export, delete`, async ({ page, browser }, testInfo) => {
     test.setTimeout(90_000);
     const fixture = await startFixture({
       PEVAL_E2E_TASK_SCORING: "1",
       PEVAL_E2E_LOCALE: locale,
       PYTHONPATH: process.cwd(),
     });
+    const observer = await browser.newPage();
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     try {
@@ -24,6 +25,15 @@ for (const locale of ["en", "zh-CN"]) {
 
       await expect(rows).toHaveCount(3);
 
+      await observer.goto(`${fixture.origin}/datasets`);
+      const observedTable = observer.locator("[data-harbor-overview]");
+      const observedCount = observer.locator("[data-task-columns-control] summary");
+      await expect(observedTable.locator("tbody tr")).toHaveCount(3);
+      const initialCount = await observedCount.innerText();
+      await observedCount.click();
+      const observerSearch = observer.locator('[data-task-columns-control] [data-column-search]');
+      await observerSearch.fill('qa_status');
+
       // 1. Create an Enum column "qa_status" with empty default via Tasks Columns control.
       await columnsHost.locator(".column-control > summary").click();
       await columnsHost.locator("[data-column-header-action]").click();
@@ -37,6 +47,16 @@ for (const locale of ["en", "zh-CN"]) {
 
       await expect(table.locator('th[data-table-column="meta:qa_status"]')).toBeVisible();
       await expect(cell("scored", "meta:qa_status")).toHaveText("");
+
+      await expect(observedTable.locator('th[data-table-column="meta:qa_status"]')).toBeVisible({ timeout: 12_000 });
+      await expect(observedCount).not.toHaveText(initialCount);
+      await expect(observerSearch).toBeFocused();
+      await expect(observerSearch).toHaveValue('qa_status');
+      await observedCount.click();
+      const observedCell = observedTable.locator('td[data-table-column-key="meta:qa_status"].table-cell-editable').first();
+      await observedCell.dblclick();
+      await expect(observedCell.locator("select option")).toContainText(["OK", "POK", "NOK"]);
+      await observedCell.locator("select").press("Escape");
 
       // 2. Inline-edit native Task cell -> persists to task.toml; WorkBuddy cell stays read-only.
       await cell("office-one", "meta:qa_status").dblclick();
@@ -125,6 +145,7 @@ for (const locale of ["en", "zh-CN"]) {
 
       expect(errors).toEqual([]);
     } finally {
+      await observer.close();
       await stopFixture(fixture);
     }
   });
@@ -184,6 +205,13 @@ test("Tasks custom columns (guest): auto-discovers persisted values read-only wi
     await expect(rows).toHaveCount(3);
     await expect(cell("scored", "meta:qa_status")).toHaveText("OK");
     await expect(cell("scored", "meta:priority")).toHaveText("2");
+
+    const shared = await page.request.patch(`${fixture.origin}/api/harbor/task-columns`, {
+      headers, data: { previous: null, column: { key: "empty_review", type: "enum", options: ["Ready"] } },
+    });
+    expect(shared.ok()).toBeTruthy();
+    await expect(table.locator('th[data-table-column="meta:empty_review"]')).toBeVisible({ timeout: 12_000 });
+    await expect(cell("scored", "meta:empty_review")).toHaveText("");
 
     // Read-only: no create/edit/delete controls and no inline editor on dblclick.
     await expect(guest.locator("[data-harbor-add-column]")).toHaveCount(0);

@@ -1172,7 +1172,6 @@ test("Tasks custom columns support create, inline edit, 412 conflict retry, Colu
   const previousFetch = globalThis.fetch;
   const previousConfirm = window.confirm;
   window.localStorage.clear();
-  harbor.workbenchState.customColumnSchemas = null;
   harbor.workbenchState.taskColumns = { layout: null, draft: null, search: "" };
   harbor.workbenchState.taskItemColumns = { layout: null, draft: null, search: "" };
   harbor.workbenchState.showTrash = false;
@@ -1185,8 +1184,10 @@ test("Tasks custom columns support create, inline edit, 412 conflict retry, Colu
   const calls = [];
   let rev = "task-r1";
   let currentStatus = null;
+  let definitions = [];
   let forceConflict = false;
   const currentInventory = () => ({
+    task_columns: definitions,
     generation: 1,
     datasets: [
       {
@@ -1220,6 +1221,11 @@ test("Tasks custom columns support create, inline edit, 412 conflict retry, Colu
     calls.push({ path: String(path), method, body, ifMatch: options.headers?.["If-Match"] });
     if (path === "/api/config") return new Response(JSON.stringify({ datasets: currentInventory().datasets, mounts: [] }), { headers: { ETag: '"cfg-1"' } });
     if (path === "/api/collections/datasets") return new Response(JSON.stringify(currentInventory()));
+    if (path === "/api/harbor/task-columns" && method === "PATCH") {
+      definitions = definitions.filter(col => col.key !== (body.previous || body.column).key);
+      if (body.column) definitions.push(body.column);
+      return new Response(JSON.stringify({ task_columns: definitions, task_columns_revision: JSON.stringify(definitions) }));
+    }
     if (String(path).endsWith("/tasks/valid-task/metadata") && method === "PATCH") {
       if (forceConflict) {
         forceConflict = false;
@@ -1328,7 +1334,6 @@ test("Tasks custom columns support create, inline edit, 412 conflict retry, Colu
     window.confirm = previousConfirm;
     globalThis.fetch = previousFetch;
     window.localStorage.clear();
-    harbor.workbenchState.customColumnSchemas = null;
     harbor.workbenchState.taskColumns = { layout: null, draft: null, search: "" };
     harbor.workbenchState.taskItemColumns = { layout: null, draft: null, search: "" };
     harbor.workbenchState.busy = false;
@@ -1336,7 +1341,7 @@ test("Tasks custom columns support create, inline edit, 412 conflict retry, Colu
 });
 
 test("unchanged Dropdown and Boolean edits preserve mismatched TOML values without sending PATCH", async () => {
-  const { encodeCustomColumnKey, saveCustomColumnSchemas } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
+  const { encodeCustomColumnKey } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
   const previousFetch = globalThis.fetch;
   const patches = [];
   globalThis.fetch = async (path, options = {}) => {
@@ -1354,12 +1359,11 @@ test("unchanged Dropdown and Boolean edits preserve mismatched TOML values witho
   };
   try {
     window.localStorage.clear();
-    saveCustomColumnSchemas([
+    const definitions = [
       { key: "priority", type: "enum", options: ["1", "2"] },
       { key: "legacy", type: "enum", options: ["OK", "NOK"] },
       { key: "flag", type: "boolean", options: [] },
-    ], { workspaceId: undefined, storage: window.localStorage });
-    harbor.workbenchState.customColumnSchemas = null;
+    ];
     harbor.workbenchState.taskColumns = { layout: null, draft: null, search: "" };
     harbor.workbenchState.showTrash = false;
     harbor.workbenchState.flattened = false;
@@ -1368,6 +1372,7 @@ test("unchanged Dropdown and Boolean edits preserve mismatched TOML values witho
     harbor.workbenchState.busy = false;
     harbor.workbenchState.inventory = {
       generation: 1,
+      task_columns: definitions,
       datasets: [{
         id: "pbench",
         format: "harbor",
@@ -1406,7 +1411,6 @@ test("unchanged Dropdown and Boolean edits preserve mismatched TOML values witho
   } finally {
     globalThis.fetch = previousFetch;
     window.localStorage.clear();
-    harbor.workbenchState.customColumnSchemas = null;
     harbor.workbenchState.taskColumns = { layout: null, draft: null, search: "" };
   }
 });
@@ -1624,7 +1628,7 @@ test("background inventory publication with new external Tasks does not reload a
 });
 
 test("canceling inline editors flushes deferred updates, focused dataset search stays mounted, and open Task detail tracks scoring overlays and conflicts", async () => {
-  const { encodeCustomColumnKey, saveCustomColumnSchemas } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
+  const { encodeCustomColumnKey } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
   const previousFetch = globalThis.fetch;
   const itemKey = JSON.stringify(["", "rule", "accuracy"]);
   const baseTask = {
@@ -1658,7 +1662,7 @@ test("canceling inline editors flushes deferred updates, focused dataset search 
       return new Response(JSON.stringify({ datasets: currentDatasets, mounts: [] }), { headers: { ETag: '"cfg-r1"' } });
     }
     if (path === "/api/collections/datasets") {
-      return new Response(JSON.stringify({ revision: "cfg-r1", generation: currentDatasets.length, checking: false, datasets: currentDatasets }));
+      return new Response(JSON.stringify({ revision: "cfg-r1", generation: currentDatasets.length, checking: false, datasets: currentDatasets, task_columns: [{ key: "qa_status", type: "enum", options: ["OK", "NOK"] }] }));
     }
     if (path === "/api/harbor/datasets/pbench/tasks/valid-task") {
       detailReads += 1;
@@ -1674,8 +1678,6 @@ test("canceling inline editors flushes deferred updates, focused dataset search 
   };
 
   try {
-    saveCustomColumnSchemas([{ key: "qa_status", type: "enum", options: ["OK", "NOK"] }]);
-    harbor.workbenchState.customColumnSchemas = null;
     harbor.workbenchState.showTrash = false;
     harbor.workbenchState.flattened = true;
     harbor.workbenchState.search = "";
@@ -1760,7 +1762,6 @@ test("canceling inline editors flushes deferred updates, focused dataset search 
     assert.match(document.querySelector("[data-harbor-diagnostics]").textContent, /Duplicate package local\/valid-task/);
   } finally {
     window.localStorage.clear();
-    harbor.workbenchState.customColumnSchemas = null;
     harbor.workbenchState.flattened = false;
     globalThis.fetch = previousFetch;
   }
