@@ -64,9 +64,9 @@ The Psycheval workspace organizes retained sources, overlays, reports, Saved Vie
 Harbor mounts, and browser presentation without taking ownership of source
 evidence.
 
-The shared header has a compact top inset and the same width and navigation
-layout across Home, Datasets, Jobs, Reports, and Configuration at a fixed viewport
-and sidebar state. Changes in page height reserve scrollbar space without shifting it.
+The shared header and main content fill the available viewport width across
+Home, Datasets, Jobs, Reports, and Configuration. They retain the page gutters
+and adapt to open sidebars. Changes in page height reserve scrollbar space without shifting it.
 
 ## Dataset and Job tables
 
