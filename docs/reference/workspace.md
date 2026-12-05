@@ -63,7 +63,13 @@ adjusted or cleared.
 Numeric column filters compare the underlying value at full precision. The
 available tests are equality, less/greater than (inclusive or exclusive), a
 closed interval, and missing. Ratio inputs use percentages and duration inputs
-use seconds.
+use seconds. Summary filters compare aggregated values. In a mixed-metric
+summary, choose a metric before comparing its count or statistics. Charts and
+summary exports use the matching metric rows and groups. All active statistical
+predicates must reference the same selected metric. Summary controls identify
+active filters and allow clearing them with the table collapsed. Saved View card
+filters apply while its summary table is open and clear on collapse. The underlying Trial
+or Task table retains its own filters.
 
 The Psycheval workspace organizes retained sources, overlays, reports, Saved Views,
 Harbor mounts, and browser presentation without taking ownership of source

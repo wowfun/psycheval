@@ -4,7 +4,7 @@ import json
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +12,7 @@ from urllib.parse import unquote
 
 from psycheval.adapters import adapter_for, available_adapter_ids, normalize_adapter_id
 from psycheval.inputs import infer_adapter_from_path, validate_selected_adapter
-from psycheval.metric_contract import selected_metric_ids
+from psycheval.metric_contract import selected_metric_ids, validate_metric_id_syntax
 from psycheval.serve.constants import (
     WINDOWS_DRIVE_MOUNT_ROOT,
     WINDOWS_DRIVE_PATH_RE,
@@ -25,6 +25,7 @@ from psycheval.serve.path_inputs import (
 )
 from psycheval.state import CatalogQuery, ServeStateStore
 from psycheval.state.catalog_queries import parse_numeric_filters
+from psycheval.state.numeric_filters import NumericFilter
 from psycheval.workspace_views import (
     BROWSER_VIEW_LIMIT,
     WorkspaceView,
@@ -40,6 +41,7 @@ SUMMARY_STATISTIC_VALUES = frozenset({"mean", "min", "q1", "p50", "q3", "p95", "
 @dataclass(frozen=True)
 class SummaryExportPayload:
     scope: str
+    aggregate_filters: dict = field(default_factory=dict)
     comparison_groups: tuple[str | None, ...] | None = None
     metrics: tuple[str, ...] = ()
     query: CatalogQuery | None = None
@@ -293,6 +295,31 @@ def _required_text(value: Any, field: str) -> str:
 def summary_export_payload(value: Any) -> SummaryExportPayload:
     if not isinstance(value, dict):
         raise HttpError(400, "summary must be an object")
+    value = dict(value)
+    aggregate_filters = value.pop("aggregate_filters", {})
+    try:
+        if not isinstance(aggregate_filters, dict) or len(aggregate_filters) > 100:
+            raise ValueError("Invalid summary filters")
+        for filters in aggregate_filters.values():
+            if not isinstance(filters, dict) or set(filters) - (
+                set(SUMMARY_STATISTIC_VALUES) | {"count"}
+            ):
+                raise ValueError("Unknown summary statistic")
+            for predicate in filters.values():
+                if (
+                    not isinstance(predicate, dict)
+                    or set(predicate) != {"metric", "condition"}
+                    or not isinstance(predicate["metric"], str)
+                ):
+                    raise ValueError("Select a summary metric")
+                validate_metric_id_syntax(predicate["metric"])
+                NumericFilter.parse(predicate["condition"])
+            if len({item["metric"] for item in filters.values()}) > 1:
+                raise ValueError(
+                    "Summary filters must reference one selected metric per worksheet"
+                )
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from exc
     scope = value.get("scope")
     if scope == "leaderboard":
         expected = {
@@ -333,10 +360,20 @@ def summary_export_payload(value: Any) -> SummaryExportPayload:
         )
         try:
             metrics = tuple(selected_metric_ids(value.get("metrics")))
+            if aggregate_filters.keys() - {"leaderboard"}:
+                raise ValueError("Unknown summary filter worksheet")
+            if any(
+                item["metric"] not in metrics
+                for item in aggregate_filters.get("leaderboard", {}).values()
+            ):
+                raise ValueError(
+                    "Summary filters must reference one selected metric per worksheet"
+                )
         except ValueError as exc:
             raise HttpError(400, str(exc)) from exc
         return SummaryExportPayload(
             scope=scope,
+            aggregate_filters=aggregate_filters,
             comparison_groups=None if groups is None else tuple(dict.fromkeys(groups)),
             query=query,
             query_views=query_views,
@@ -358,10 +395,17 @@ def summary_export_payload(value: Any) -> SummaryExportPayload:
         views = tuple(
             _ordered_string_values(value.get("views"), "views", allow_empty=True)
         )
+        if (
+            aggregate_filters.keys()
+            - set(views)
+            - {view.name for view in browser_views}
+        ):
+            raise HttpError(400, "Unknown summary filter worksheet")
         if not views and not browser_views:
             raise HttpError(400, "saved views summary must include at least one view")
         return SummaryExportPayload(
             scope=scope,
+            aggregate_filters=aggregate_filters,
             views=views,
             browser_views=browser_views,
         )

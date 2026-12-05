@@ -6,7 +6,8 @@ import { METRIC_SELECTION_LIMIT } from "../app/metric-contract.js";
 import { renderSummaryMetricControl, bindSummaryMetricControl } from "./summary-metrics.js";
 import { renderSummaryGroupControl, bindSummaryGroupControl } from "./summary-groups.js";
 import { $, esc, fmtMs, fmtNum, fmtPct, hasMetricValue, listValue, state, t } from "./runtime.js";
-import { renderTableShell, tableCellContent, tableValueAttributes } from "./data-tables.js";
+import { matchesNumeric } from "../app/numeric-condition.js";
+import { bindDataTableControls, renderFilterControl, tableControls, renderTableShell, tableCellContent, tableValueAttributes } from "./data-tables.js";
 import { exportLeaderboardSummary, loadLeaderboardSummary } from "./serve-catalog.js";
 import { workspaceLocationChanged } from "../app/workspace-runtime.js";
 import { radarContext, renderLeaderboardRadar, bindLeaderboardRadar, disposeLeaderboardRadar } from "./summary-radar.js";
@@ -69,13 +70,15 @@ function renderLeaderboardSummary({ allowDefer = false, ifChanged = false } = {}
   deferredSummary.clear();
   const summary = state.leaderboardSummary?.summary || null;
   const allGroups = leaderboardSummaryGroups();
+  const filters = tableControls("leaderboard-summary").filters;
+  const filtering = Object.keys(filters).length > 0;
   const matchedCount = Number(summary?.matched_count ?? state.catalogPage?.total ?? 0);
   const initialChecking = Boolean(
     state.leaderboardSummary?.checking
     && !Number(state.leaderboardSummary?.generation || 0),
   );
   const heading = renderSummaryHeader({ id: "leaderboard-summary", title: t("leaderboard_summary", "Leaderboard Summary"),
-    scope: initialChecking ? "" : leaderboardSummaryScopeText(matchedCount), actions: renderLeaderboardSummaryActions(allGroups) });
+    scope: initialChecking ? "" : leaderboardSummaryScopeText(matchedCount), actions: renderLeaderboardSummaryActions(allGroups) }) + summaryFilterNotice(filters, selectedMetricDefinitions(state));
   let nextHtml;
   let radar = null;
   if ((state.leaderboardSummaryLoading && !state.leaderboardSummary) || initialChecking) {
@@ -99,7 +102,7 @@ function renderLeaderboardSummary({ allowDefer = false, ifChanged = false } = {}
     radar = leaderboardRadarContext(allGroups);
     nextHtml = `
       ${heading}
-      ${!groups.length ? `<p class="leaderboard-summary-empty">${esc(t("summary_group_select", "Select at least one comparison group."))}</p>` : visibleLeaderboardSummaryDefinitions(groups).length ? renderLeaderboardSummaryTableDisclosure(groups) : `<p class="leaderboard-summary-empty">${esc(t("metric_select", "Select at least one available metric with data."))}</p>`}
+      ${filtering ? renderLeaderboardSummaryTableDisclosure(groups) : !groups.length ? `<p class="leaderboard-summary-empty">${esc(t("summary_group_select", "Select at least one comparison group."))}</p>` : visibleLeaderboardSummaryDefinitions(groups).length ? renderLeaderboardSummaryTableDisclosure(groups) : `<p class="leaderboard-summary-empty">${esc(t("metric_select", "Select at least one available metric with data."))}</p>`}
       ${state.leaderboardSummaryGroupBy === "overall" || !groups.length ? "" : renderLeaderboardSummaryCharts(groups, radar)}
     `;
   }
@@ -115,13 +118,14 @@ function renderLeaderboardSummary({ allowDefer = false, ifChanged = false } = {}
 
 function leaderboardSummaryGroups() {
   const definitions = new Map(leaderboardSummaryDefinitions().map(item => [item.key, item]));
-  return listValue(state.leaderboardSummary?.summary?.groups).map(group => ({
+  const groups = listValue(state.leaderboardSummary?.summary?.groups).map(group => ({
     ...group,
     metrics: (group.metrics || []).map(row => ({ ...definitions.get(row.key), ...row })),
     label: state.leaderboardSummaryGroupBy === "overall" && group?.key === "overall"
       ? t("summary_overall", "Overall")
       : state.leaderboardSummaryGroupBy === "model" ? modelDisplayName(String(group?.label ?? "-")) : String(group?.label ?? "-"),
   }));
+  return filteredMetricGroups(groups, tableControls("leaderboard-summary").filters, selectedMetricDefinitions(state));
 }
 
 function leaderboardSummaryScopeText(count) {
@@ -150,7 +154,7 @@ function leaderboardSummaryDefinitions() { return metricDefinitions(state); }
 function visibleLeaderboardSummaryDefinitions(groups, savedView = false) {
   return (savedView ? leaderboardSummaryDefinitions().filter(item => item.saved_view) : selectedMetricDefinitions(state)).filter(definition => listValue(groups).some(group => (
     listValue(group?.metrics).some(metric => (
-      metric?.key === definition.key && Number(metric?.count || 0) > 0
+      metric?.key === definition.key && (metric.aggregateMatch || Number(metric?.count || 0) > 0)
     ))
   )));
 }
@@ -162,14 +166,41 @@ function renderLeaderboardSummaryTableDisclosure(groups) {
   return renderSummaryDisclosure({ id: "leaderboard-summary-table-region", open, summary, table: open ? renderLeaderboardSummaryTable(groups) : "" });
 }
 
+function summaryFilterNotice(filters, definitions) {
+  const entries = Object.values(filters);
+  if (!entries.length) return "";
+  const metric = definitions.find(d => entries.every(f => f.metric === d.key));
+  return `<div class="summary-filter-notice"><span>${esc(metric ? [t("filtered", "Filtered"), metric.label || metric.key].join(" · ") : t("summary_filter_metric", "All summary filters must use the same selected metric."))}</span> <button type="button" class="action-button" data-clear-summary-filters>${esc(t("clear_filters", "Clear filters"))} (${entries.length})</button></div>`;
+}
+
+function filteredMetricGroups(groups, filters, definitions = null) {
+  const entries = Object.entries(filters);
+  if (!entries.length) return groups;
+  const metrics = new Set(entries.map(([, filter]) => filter.metric));
+  if (metrics.size !== 1 || definitions && !definitions.some(d => metrics.has(d.key))) return [];
+  const [key] = metrics;
+  return groups.flatMap(group => {
+    const row = group.metrics.find(item => item.key === key);
+    const matches = entries.every(([stat, filter]) => matchesNumeric(filter.condition,
+      stat === "mean" || stat === "count" ? row?.[stat] : row?.distribution?.[stat]));
+    return matches ? [{ ...group, metrics: [{ ...row, key, aggregateMatch: true }] }] : [];
+  });
+}
+
+function aggregateFilterHeader(tableId, key, label, metrics) {
+  const choices = key === "count" ? metrics.map(metric => ({ ...metric, unit: "" })) : metrics;
+  return renderFilterControl(tableId, { key, label, valueType: "number", metrics: choices }, []);
+}
+
 function renderLeaderboardSummaryTable(groups) {
   const groupHeading = leaderboardSummaryGroupHeading(state.leaderboardSummaryGroupBy);
   const statistics = leaderboardSummaryStatistics();
+  const filter = (key, label) => aggregateFilterHeader("leaderboard-summary", key, label, selectedMetricDefinitions(state));
   return renderTableShell({ shellClass: "leaderboard-summary-shell", tableClass: "leaderboard-summary-table", head: `<tr>
       <th ${tableValueAttributes("identity", t("summary_metric", "Metric"))}>${tableCellContent(esc(t("summary_metric", "Metric")))}</th>
       <th ${tableValueAttributes("identity", groupHeading)}>${tableCellContent(esc(groupHeading))}</th>
-      <th ${tableValueAttributes("number", t("summary_count", "Count"), "num")}>${tableCellContent(esc(t("summary_count", "Count")))}</th>
-      ${statistics.map(statistic => `<th ${tableValueAttributes("number", statistic.label, `num${state.leaderboardSummaryStatistic === statistic.key ? " summary-selected-stat" : ""}`)} data-summary-stat-heading="${esc(statistic.key)}">${tableCellContent(esc(statistic.label))}</th>`).join("")}
+      <th ${tableValueAttributes("number", t("summary_count", "Count"), "num")}>${tableCellContent(esc(t("summary_count", "Count")) + filter("count", t("summary_count", "Count")))}</th>
+      ${statistics.map(statistic => `<th ${tableValueAttributes("number", statistic.label, `num${state.leaderboardSummaryStatistic === statistic.key ? " summary-selected-stat" : ""}`)} data-summary-stat-heading="${esc(statistic.key)}">${tableCellContent(esc(statistic.label) + filter(statistic.key, statistic.label))}</th>`).join("")}
     </tr>`, body: visibleLeaderboardSummaryDefinitions(groups).map(definition => renderLeaderboardSummaryMetricGroup(definition, groups, statistics)).join("") });
 }
 
@@ -197,9 +228,13 @@ function leaderboardSummaryStatistics() {
   ];
 }
 
+function radarMetrics() {
+  const filters = Object.values(tableControls("leaderboard-summary").filters);
+  return selectedMetricDefinitions(state).filter(metric => filters.every(f => f.metric === metric.key));
+}
 function leaderboardRadarContext(groups) {
   return state.leaderboardSummaryChartType === "radar"
-    ? radarContext(groups, selectedMetricDefinitions(state), selectedLeaderboardSummaryStatistic(), leaderboardSummaryValue, state.leaderboardSummaryComparisonGroups) : null;
+    ? radarContext(groups, radarMetrics(), selectedLeaderboardSummaryStatistic(), leaderboardSummaryValue, state.leaderboardSummaryComparisonGroups) : null;
 }
 
 function renderLeaderboardSummaryCharts(groups, radar = leaderboardRadarContext(groups)) {
@@ -278,7 +313,12 @@ function bindLeaderboardSummaryChartControls(target, radar) {
 
 function bindLeaderboardSummaryControls(target, radar = null, groups = leaderboardSummaryGroups()) {
   if (!target?.querySelectorAll) return;
-  bindToolbarMenus(target);
+  const refreshFilters = () => { workspaceLocationChanged("home"); renderLeaderboardSummary(); };
+  bindDataTableControls(target, { tableId: "leaderboard-summary", onChange: refreshFilters });
+  target.querySelector("[data-clear-summary-filters]")?.addEventListener("click", () => {
+    tableControls("leaderboard-summary").filters = {};
+    refreshFilters();
+  });
   bindLeaderboardSummaryChartControls(target, radar);
   bindSummaryMetricControl(target, summaryControls, () => { workspaceLocationChanged("home"); renderLeaderboardSummary(); }, metricControlOptions());
   bindSummaryGroupControl(target, summaryControls, groups, () => { workspaceLocationChanged("home"); renderLeaderboardSummary(); }, validateSummaryGroups);
@@ -307,7 +347,7 @@ function summaryExportDisabledReason(kind) {
   const selected = comparisonGroups(leaderboardSummaryGroups(), state.leaderboardSummaryComparisonGroups);
   if (!selected.length) return t("summary_group_select", "Select at least one comparison group.");
   if (!visibleLeaderboardSummaryDefinitions(selected).length) return t("metric_select", "Select at least one available metric with data.");
-  if (kind === "radar" && selectedMetricDefinitions(state).filter(item => ["higher", "lower"].includes(item.direction)).length < 3) return t("metric_radar_min", "Select at least three metrics with a direction.");
+  if (kind === "radar" && radarMetrics().filter(item => ["higher", "lower"].includes(item.direction)).length < 3) return t("metric_radar_min", "Select at least three metrics with a direction.");
   if (kind === "xlsx") return Number(state.catalogPage?.total || 0) ? "" : t("leaderboard_summary_empty", "No Trials match the current conditions.");
   const summary = state.leaderboardSummary?.summary;
   if (state.leaderboardSummaryLoading || state.leaderboardSummary?.checking || state.leaderboardSummaryError || !summary?.matched_count || !summary.groups?.length) {
@@ -339,7 +379,7 @@ function leaderboardSummaryImageSnapshot() {
     subtitle: `${statistic.label} · ${leaderboardSummaryGroupHeading()}`,
     scope: leaderboardSummaryScopeText(state.leaderboardSummary.summary.matched_count),
     bars: visibleLeaderboardSummaryDefinitions(groups).map(definition => leaderboardSummaryChartData(definition, groups, statistic)),
-    radar: radarContext(allGroups, selectedMetricDefinitions(state), statistic, leaderboardSummaryValue, state.leaderboardSummaryComparisonGroups),
+    radar: radarContext(allGroups, radarMetrics(), statistic, leaderboardSummaryValue, state.leaderboardSummaryComparisonGroups),
   };
 }
 
@@ -418,6 +458,7 @@ export {
   clearSummaryRenderCache,
   leaderboardSummaryDefinitions,
   leaderboardSummaryChartData,
+  aggregateFilterHeader, filteredMetricGroups, summaryFilterNotice, leaderboardSummaryGroups,
   leaderboardSummaryImageSnapshot,
   leaderboardSummaryGroupHeading,
   leaderboardSummaryGroupUnit,

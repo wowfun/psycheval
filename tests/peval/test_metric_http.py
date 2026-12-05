@@ -86,6 +86,15 @@ def test_summary_export_filters_groups_without_changing_match_count(metric_serve
     import zipfile
 
     request = summary_export(["total_tool_calls"])
+    predicate = {"metric": "total_tool_calls", "condition": {"op": "gte", "value": 0}}
+    request["summary"]["aggregate_filters"] = {"leaderboard": {"count": predicate}}
+    assert metric_server(request)[0] == 200
+    request["summary"]["aggregate_filters"]["leaderboard"]["mean"] = {
+        **predicate,
+        "metric": "agent_steps",
+    }
+    assert metric_server(request)[0] == 400
+    del request["summary"]["aggregate_filters"]
     for keys, selected_count in (
         (None, 1),
         (["overall"], 1),

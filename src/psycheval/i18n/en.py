@@ -647,6 +647,7 @@ EN_MESSAGES: dict[str, str] = {
     "numeric_value": "Value",
     "numeric_max": "Upper bound",
     "numeric_invalid": "Enter valid bounds",
+    "summary_filter_metric": "All summary filters must use the same selected metric.",
     "verification_unscored": "Unscored",
     "verification_judge_error": "Judge error",
     "judge_stream": "Stream responses",

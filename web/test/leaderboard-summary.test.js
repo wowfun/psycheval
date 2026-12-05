@@ -17,6 +17,41 @@ const radarUi = await import("../../src/psycheval/assets/web/modules/summary-rad
 
 test.after(() => browser.cleanup());
 
+test("summary comparisons select metric rows and groups after aggregation", () => {
+  const groups = [0.8, 0.79999, null].map((p95, index) => ({
+    key: String(index), metrics: [{ key: "score", count: 2, distribution: { p95 } }, { key: "tokens", count: 2, distribution: { p95: 100 } }],
+  }));
+  const filter = condition => summaryUi.filteredMetricGroups(groups, { p95: { metric: "score", condition } });
+  assert.deepEqual(filter({ op: "gte", value: 0.8 }).map(g => [g.key, g.metrics.map(m => m.key)]), [["0", ["score"]]]);
+  assert.deepEqual(filter({ op: "missing" }).map(g => g.key), ["2"]);
+  const invalid = { p95: { metric: "score", condition: { op: "missing" } }, count: { metric: "tokens", condition: { op: "missing" } } };
+  const metrics = [{ key: "score" }, { key: "tokens" }];
+  assert.match(summaryUi.summaryFilterNotice(invalid, metrics), /same selected metric/);
+  assert.match(summaryUi.summaryFilterNotice({ count: invalid.count }, metrics), /data-clear-summary-filters/);
+  assert.deepEqual(summaryUi.filteredMetricGroups(groups, { p95: invalid.p95 }, [{ key: "tokens" }]), []);
+  assert.equal(groups[0].metrics.length, 2);
+});
+
+test("collapsing a Saved View releases its summary filters", async () => {
+  const views = await import("../../src/psycheval/assets/web/modules/workspace-views.js");
+  const { tableControls } = await import("../../src/psycheval/assets/web/modules/data-tables.js");
+  const view = { name: "Filter test", id: "server:Filter test", group_by: "agent" };
+  const table = "view-summary:" + encodeURIComponent(view.id);
+  const previous = runtime.state.workspaceViews;
+  runtime.state.workspaceViews = [view];
+  runtime.state.workspaceViewTableOpen.add(view.id);
+  try {
+    tableControls(table).filters = { count: { metric: "total_tool_calls", condition: { op: "missing" } } };
+    assert.match(views.renderWorkspaceViewCard(view), /data-clear-summary-filters/);
+    views.toggleWorkspaceViewTable(view.id);
+    assert.deepEqual(tableControls(table).filters, {});
+    assert.doesNotMatch(views.renderWorkspaceViewCard(view), /data-clear-summary-filters/);
+  } finally {
+    runtime.state.workspaceViews = previous;
+    runtime.state.workspaceViewTableOpen.delete(view.id);
+  }
+});
+
 function response(payload, { ok = true, status = 200 } = {}) {
   return {
     ok,

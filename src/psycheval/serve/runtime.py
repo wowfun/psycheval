@@ -418,7 +418,6 @@ class ServeRuntime:
                 ("Scope", "Complete Leaderboard query"),
                 ("Group", group_by),
                 ("Match count", int(summary["matched_count"])),
-                ("Selected groups", len(groups)),
                 ("Chart statistic", statistic),
             ),
         )

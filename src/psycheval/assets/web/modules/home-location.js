@@ -13,7 +13,7 @@ function captureHomeLocation() {
   return { object, state: {
     query: { ...Object.fromEntries(Object.keys(HOME_QUERY).map(key => [key, state.catalogQuery[key] ?? (Array.isArray(HOME_QUERY[key]) ? [] : HOME_QUERY[key])])), sort: catalogSortKey(state.catalogQuery.sort) },
     views: captureAppliedViewSnapshots(),
-    summary: { group_by: state.leaderboardSummaryGroupBy, statistic: state.leaderboardSummaryStatistic, table_open: state.leaderboardSummaryTableOpen, chart_type: state.leaderboardSummaryChartType, metrics: state.leaderboardSummaryMetrics === null ? null : [...state.leaderboardSummaryMetrics], comparison_groups: state.leaderboardSummaryComparisonGroups === null ? null : [...state.leaderboardSummaryComparisonGroups] },
+    summary: { ...(Object.keys(tableControls("leaderboard-summary").filters).length ? { numeric: tableControls("leaderboard-summary").filters } : {}), group_by: state.leaderboardSummaryGroupBy, statistic: state.leaderboardSummaryStatistic, table_open: state.leaderboardSummaryTableOpen, chart_type: state.leaderboardSummaryChartType, metrics: state.leaderboardSummaryMetrics === null ? null : [...state.leaderboardSummaryMetrics], comparison_groups: state.leaderboardSummaryComparisonGroups === null ? null : [...state.leaderboardSummaryComparisonGroups] },
   } };
 }
 function restoreHomeLocation(location) {
@@ -35,6 +35,7 @@ function restoreHomeLocation(location) {
   state.leaderboardSummaryChartType = location.state.summary.chart_type;
   state.leaderboardSummaryMetrics = location.state.summary.metrics === null ? null : [...location.state.summary.metrics];
   state.leaderboardSummaryComparisonGroups = location.state.summary.comparison_groups === null ? null : [...location.state.summary.comparison_groups];
+  tableControls("leaderboard-summary").filters = { ...location.state.summary.numeric };
   state.leaderboardGroupDraft = null;
   const controls = tableControls("leaderboard");
   controls.filters = Object.fromEntries(Object.entries(FILTER_KEYS).map(([key, field]) => [key, [...query[field]]]));

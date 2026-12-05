@@ -25,14 +25,16 @@ test("locations round trip identities, Unicode, duplicate predicates and display
   assert.deepEqual(decoded.state.summary, { ...SUMMARY, ...value.state.summary });
   assert.equal(encodeWorkspaceLocation("home", decoded, "http://localhost"), href);
 });
-test("numeric conditions survive saved views and shared detail locations", () => {
+test("numeric conditions survive saved views and shared detail and summary locations", () => {
   const numeric = { score: { op: "between", value: 0, max: 0.5 } };
+  const aggregate = { mean: { metric: "duration_ms", condition: { op: "missing" } } };
   const view = normalizeBrowserView({ name: "Half", filters: { numeric }, group_by: "agent", notes: "" });
-  const data = { state: { query: { numeric }, views: [{ name: view.name, filters: view.filters }] } };
+  const data = { state: { query: { numeric }, views: [{ name: view.name, filters: view.filters }], summary: { numeric: aggregate } } };
   const href = encodeWorkspaceLocation("home", data, "http://localhost");
   const { state } = decodeWorkspaceLocation("home", new URL(href));
   assert.deepEqual(state.query.numeric, numeric);
   assert.deepEqual(state.views[0].filters.numeric, numeric);
+  assert.deepEqual(state.summary.numeric, aggregate);
   assert.throws(() => encodeWorkspaceLocation("home", { state: { query: { numeric: { score: { op: "between", value: 1, max: 0 } } } } }));
 });
 
@@ -129,11 +131,13 @@ test("Dataset links separate the list scope from the open task and round trip bo
   assert.throws(() => encodeWorkspaceLocation("datasets", { state: { query: { search: "中".repeat(MAX_LOCATION_BYTES) } } }));
 });
 
-test("Dataset locations retain custom summary choices", () => {
+test("Dataset locations retain custom summary choices and per-option numeric filters", () => {
   const metrics = ["task_count", "item-meta:stage", "meta:cost"];
-  const url = encodeWorkspaceLocation("datasets", { state: { summary: { metrics } } }, "http://localhost");
+  const numeric = { "item-meta:stage/enum/A%2FB": { op: "gte", value: 1 } };
+  const url = encodeWorkspaceLocation("datasets", { state: { summary: { metrics, numeric } } }, "http://localhost");
   const { state } = decodeWorkspaceLocation("datasets", new URL(url));
   assert.deepEqual(state.summary.metrics, metrics);
+  assert.deepEqual(state.summary.numeric, numeric);
 });
 
 test("review_comments filter round trips in Home locations and rejects invalid statuses", () => {

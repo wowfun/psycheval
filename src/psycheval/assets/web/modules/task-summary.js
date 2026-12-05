@@ -2,7 +2,7 @@ import { beginFeedback } from "./action-feedback.js";
 import { radarColors } from "./summary-chart.js";
 import { DATASET_SUMMARY } from "../app/workspace-location.js";
 import { esc, fmtNum, t } from "./shared.js";
-import { renderDataTable } from "./data-tables.js";
+import { applyDataTableFilters, bindDataTableControls, renderDataTable, tableControls } from "./data-tables.js";
 import { downloadBlob } from "./download.js";
 import { reloadExpiredAdminSession } from "./http.js";
 import { renderSummaryGroupControl, bindSummaryGroupControl } from "./summary-groups.js";
@@ -157,14 +157,19 @@ function resolveActiveGrouping(state, customColumns = [], rows = []) {
   return { groupings, active };
 }
 function summaryProjection(rows, state, active, available) {
-  const needed = new Set(state.metrics);
+  const filters = tableControls("task-summary").filters;
+  const needed = new Set([...state.metrics, ...Object.keys(filters).map(key => key.split("/")[0])]);
   const custom = available.filter(col => col.rawKey && needed.has(col.key));
   const summary = summarizeTasks(rows, state.groupBy, custom);
   const allGroups = summary.groups.map(group => ({ ...group, count: group.task_count, label: groupDisplayLabel(group.key, active) }));
   const descriptors = new Map(available.map(col => [col.key, col]));
   const definitions = state.metrics.flatMap(key => summary.series.has(key)
     ? [...summary.series.get(key).values()] : descriptors.has(key) ? [descriptors.get(key)] : []);
-  const groups = comparisonGroups(allGroups, state.groups);
+  const conditions = Object.keys(filters).map(key => {
+    const optionCount = key.split("/").length === 3;
+    return { key, valueType: "number", value: row => row[key] ?? (optionCount ? 0 : null) };
+  });
+  const groups = applyDataTableFilters("task-summary", comparisonGroups(allGroups, state.groups), conditions);
   return { allGroups, groups, definitions, overall: summary.overall };
 }
 function summaryModel(rows, state, active, available) {
@@ -190,12 +195,12 @@ function taskSummaryScope(rows, state, active, count = uniqueTasks(rows).length)
   return scope;
 }
 function taskSummaryExportOptions(rows, state, customColumns = []) {
-  const { definitions } = summaryProjection(rows, state, null, taskSummaryDefinitions(customColumns));
+  const { groups, definitions } = summaryProjection(rows, state, null, taskSummaryDefinitions(customColumns));
   const keys = definitions.map(item => item.key);
   return {
     columns: ["group", ...keys, ...keys.filter(key => COUNT_FIELDS.includes(key)).map(key => `missing_${key}`)].map(key => ({ key })),
     groupBy: state.groupBy,
-    groups: state.groups,
+    groups: Object.keys(tableControls("task-summary").filters).length ? groups.map(group => group.key) : state.groups,
   };
 }
 function renderTaskSummary(root, rows, state, { onChange, onExport, customColumns = [], groupingRows = rows, validate = (_patch) => {} }) {
@@ -205,6 +210,12 @@ function renderTaskSummary(root, rows, state, { onChange, onExport, customColumn
   const availableKeys = new Set(available.map(col => col.key));
   if (state.metrics.some(key => !availableKeys.has(key))) state.metrics = state.metrics.filter(key => availableKeys.has(key));
   if (state.metricDraft) state.metricDraft = state.metricDraft.filter(key => availableKeys.has(key));
+  const filters = tableControls("task-summary").filters;
+  const types = new Map(available.map(col => [col.key, col.type]));
+  for (const key of Object.keys(filters)) {
+    const [base, kind] = key.split("/");
+    if (!types.has(base) || types.get(base) !== kind) delete filters[key];
+  }
   const { allGroups, groups, definitions, bars, overall } = summaryModel(rows, state, active, available);
   const groupLabel = active.label;
   const options = { definitions: available, defaults: METRICS, hint: key => missingCountText(overall, key) };
@@ -227,10 +238,16 @@ function renderTaskSummary(root, rows, state, { onChange, onExport, customColumn
       };
     }),
   ];
-  const empty = !allGroups.length ? t("harbor_task_empty", "No Tasks") : !groups.length ? t("summary_group_select", "Select at least one comparison group.") : !definitions.length ? t("metric_select", "Select at least one available metric with data.") : "";
+  const empty = !allGroups.length ? t("harbor_task_empty", "No Tasks") : !groups.length && !Object.keys(tableControls("task-summary").filters).length ? t("summary_group_select", "Select at least one comparison group.") : !definitions.length ? t("metric_select", "Select at least one available metric with data.") : "";
   root.innerHTML = renderSummaryHeader({ id: state.id, title: t("task_summary", "Task Summary"), scope: taskSummaryScope(rows, state, active, overall.task_count), actions })
+    + (Object.keys(filters).length ? `<button type="button" class="action-button" data-task-summary-clear>${esc(t("clear_filters", "Clear filters"))} (${Object.keys(filters).length})</button>` : "")
     + (empty ? `<p class="leaderboard-summary-empty">${esc(empty)}</p>` : renderSummaryDisclosure({ id: "task-summary-table-region", open: state.open, summary: `${definitions.length} ${t("summary_metrics", "metrics")} · ${groups.length} ${groupLabel}`, attribute: "data-task-summary-toggle", table: state.open ? renderDataTable({ tableId: "task-summary", columns, rows: groups, rowKey: row => JSON.stringify(row.key) }) : "" })
       + (state.groupBy === "overall" ? "" : `<section class="leaderboard-summary-chart-panel" aria-label="${esc(state.chartType === "pie" ? t("summary_pie", "Pie chart") : t("summary_bar", "Bar chart"))}"><div class="leaderboard-summary-chart-head"><div><h3>${esc(groupLabel)}</h3><p>${esc(state.chartType === "pie" ? t("summary_pie_note", "Each pie shows selected groups’ shares of known positive totals. Unknown values have no slice.") : summaryBarScaleNote())}</p></div></div><div class="leaderboard-summary-chart-grid">${bars.map(bar => state.chartType === "pie" ? renderSummaryPieChart(bar) : renderSummaryBarChart(bar, t("task_summary_total", "Total"))).join("")}</div></section>`));
+  root.querySelector("[data-task-summary-clear]")?.addEventListener("click", () => {
+    tableControls("task-summary").filters = {};
+    onChange();
+  });
+  bindDataTableControls(root, { tableId: "task-summary", columns, rows: groups, onChange });
   const change = findTarget => { onChange(); findTarget?.()?.focus({ preventScroll: true }); };
   bindSummaryGroupControl(root, state, allGroups, onChange, groups => validate({ comparison_groups: groups }));
   bindSummaryMetricControl(root, state, onChange, { ...options, validate: metrics => validate({ metrics }) });

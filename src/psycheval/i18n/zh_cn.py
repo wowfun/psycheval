@@ -647,6 +647,7 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "numeric_value": "数值",
     "numeric_max": "上限",
     "numeric_invalid": "请输入有效的数值范围",
+    "summary_filter_metric": "所有汇总过滤条件必须使用同一个已选指标。",
     "verification_unscored": "未出分",
     "verification_judge_error": "Judge 错误",
     "judge_stream": "流式响应",

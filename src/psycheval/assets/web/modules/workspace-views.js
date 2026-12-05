@@ -2,8 +2,8 @@ import { createCloseButton } from "./shared.js";
 import { beginFeedback } from "./action-feedback.js";
 import { offerRefresh } from "./operation-feedback.js";
 import { $, RENDER_OPTIONS, adminMode, closeOpenSubmenus, esc, fmtNum, listValue, normalizeServeSourceMode, state, statusLabel, t } from "./runtime.js";
-import { applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, renderTableShell, selectionColumn, tableCellContent, tableControls, tableValueAttributes } from "./data-tables.js";
-import { leaderboardSummaryGroupHeading, leaderboardSummaryGroupUnit, leaderboardSummaryStatistics, leaderboardSummaryValue, summaryNumber, visibleLeaderboardSummaryDefinitions } from "./leaderboard-summary.js";
+import { applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, renderTableShell, selectionColumn, tableCellContent, tableControls, releaseTableControls, tableValueAttributes } from "./data-tables.js";
+import { aggregateFilterHeader, filteredMetricGroups, summaryFilterNotice, leaderboardSummaryDefinitions, leaderboardSummaryGroupHeading, leaderboardSummaryGroupUnit, leaderboardSummaryStatistics, leaderboardSummaryValue, summaryNumber, visibleLeaderboardSummaryDefinitions } from "./leaderboard-summary.js";
 import { serveApi } from "./serve-effects.js";
 import { loadCatalogPage, serveDownload } from "./serve-catalog.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
@@ -200,6 +200,12 @@ function renderWorkspaceViewControls() {
 function bindWorkspaceViewControls(target) {
   if (!target?.querySelectorAll) return;
   const table = target.querySelector('[data-table-id="workspace-views"]');
+  target.querySelectorAll("[data-clear-summary-filters]").forEach(button => button.addEventListener("click", () => {
+    const id = button.closest("[data-workspace-view]").dataset.workspaceView;
+    tableControls("view-summary:" + encodeURIComponent(id)).filters = {};
+    renderWorkspaceViewRail();
+  }));
+  target.querySelectorAll('[data-table-id^="view-summary:"]').forEach(node => bindDataTableControls(node, { tableId: node.dataset.tableId, onChange: renderWorkspaceViewRail }));
   if (table) bindDataTableControls(table, {
     tableId: "workspace-views",
     columns: workspaceViewColumns(),
@@ -510,6 +516,9 @@ async function refreshSavedWorkspaceViews() {
 
 function pruneWorkspaceViewState() {
   const ids = new Set(workspaceViews().map(view => view.id));
+  for (const id of state.workspaceViewTableOpen) {
+    if (!ids.has(id)) releaseTableControls("view-summary:" + encodeURIComponent(id));
+  }
   state.workspaceViewTableOpen = new Set(
     Array.from(state.workspaceViewTableOpen).filter(id => ids.has(id))
   );
@@ -655,7 +664,10 @@ function syncWorkspaceViewIndexActions(target = $("workspace-views")) {
 }
 
 function renderWorkspaceViewCard(view) {
-  const summary = workspaceViewSummaryForName(view.name) || { matched_count: 0, groups: [] };
+  const source = workspaceViewSummaryForName(view.name) || { matched_count: 0, groups: [] };
+  const predicates = state.workspaceViewTableOpen.has(view.id) ? tableControls("view-summary:" + encodeURIComponent(view.id)).filters : {};
+  const definitions = leaderboardSummaryDefinitions().filter(d => d.saved_view);
+  const summary = { ...source, groups: filteredMetricGroups(source.groups, predicates, definitions) };
   const matchedCount = Number(summary.matched_count || 0);
   const filters = workspaceViewFilters(view.filters);
   const applied = state.workspaceAppliedViewNames.has(view.id);
@@ -664,6 +676,7 @@ function renderWorkspaceViewCard(view) {
       <div><h3>${esc(view.name)}</h3><p>${esc(workspaceViewMessage("saved_view_matches", "{count} matching sessions", { count: fmtNum(matchedCount) }))}</p></div>
     </header>
     ${renderWorkspaceViewFilters(filters, view.group_by)}
+    ${summaryFilterNotice(predicates, definitions)}
     ${view.notes ? `<div class="note-body workspace-view-notes">${renderMarkdown(view.notes)}</div>` : ""}
     ${matchedCount ? `${renderWorkspaceViewTableDisclosure(view, summary)}${renderWorkspaceViewCharts(summary, view.group_by)}` : `<p class="workspace-view-empty">${esc(t("saved_view_empty", "No matching sessions."))}</p>`}
   </article>`;
@@ -908,6 +921,11 @@ async function commitWorkspaceViewCellEdit(view, field, value) {
 }
 
 function replaceWorkspaceViewStateName(previousName, nextName) {
+  if (previousName !== nextName && state.workspaceViewTableOpen.has(previousName)) {
+    const previous = tableControls("view-summary:" + encodeURIComponent(previousName));
+    tableControls("view-summary:" + encodeURIComponent(nextName)).filters = previous.filters;
+    releaseTableControls("view-summary:" + encodeURIComponent(previousName));
+  }
   [state.workspaceViewSelection, state.workspaceAppliedViewNames, state.workspaceViewTableOpen].forEach(values => {
     if (!values.has(previousName)) return;
     values.delete(previousName);
@@ -936,6 +954,7 @@ async function deleteSelectedWorkspaceViews() {
     ids.forEach(id => {
       state.workspaceViewSelection.delete(id);
       state.workspaceAppliedViewNames.delete(id);
+      releaseTableControls("view-summary:" + encodeURIComponent(id));
       state.workspaceViewTableOpen.delete(id);
     });
     state.workspaceViews = repository.list();
@@ -981,16 +1000,18 @@ function renderWorkspaceViewTableDisclosure(view, summary) {
       <span><strong>${esc(t(open ? "summary_hide_table" : "summary_show_table", open ? "Hide summary table" : "Show summary table"))}</strong><small>${esc(description)}</small></span>
       <i aria-hidden="true">${open ? "−" : "+"}</i>
     </button>
-    ${open ? `<div id="${esc(regionId)}">${renderWorkspaceViewTable(summary, view.group_by)}</div>` : ""}
+    ${open ? `<div id="${esc(regionId)}">${renderWorkspaceViewTable(summary, view.group_by, "view-summary:" + encodeURIComponent(view.id))}</div>` : ""}
   </div>`;
 }
 
-function renderWorkspaceViewTable(summary, groupBy) {
+function renderWorkspaceViewTable(summary, groupBy, tableId) {
+  const metrics = leaderboardSummaryDefinitions().filter(item => item.saved_view);
+  const filter = (key, label) => aggregateFilterHeader(tableId, key, label, metrics);
   const groups = listValue(summary.groups);
   const statistics = leaderboardSummaryStatistics();
   const groupHeading = leaderboardSummaryGroupHeading(groupBy);
-  return renderTableShell({ tableClass: "leaderboard-summary-table workspace-view-table", shellClass: "leaderboard-summary-shell workspace-view-table-shell",
-    head: `<tr><th ${tableValueAttributes("identity", t("summary_metric", "Metric"))}>${tableCellContent(esc(t("summary_metric", "Metric")))}</th><th ${tableValueAttributes("identity", groupHeading)}>${tableCellContent(esc(groupHeading))}</th><th ${tableValueAttributes("number", t("summary_count", "Count"), "num")}>${tableCellContent(esc(t("summary_count", "Count")))}</th>${statistics.map(statistic => `<th ${tableValueAttributes("number", statistic.label, "num")}>${tableCellContent(esc(statistic.label))}</th>`).join("")}</tr>`,
+  return renderTableShell({ tableId, tableClass: "leaderboard-summary-table workspace-view-table", shellClass: "leaderboard-summary-shell workspace-view-table-shell",
+    head: `<tr><th ${tableValueAttributes("identity", t("summary_metric", "Metric"))}>${tableCellContent(esc(t("summary_metric", "Metric")))}</th><th ${tableValueAttributes("identity", groupHeading)}>${tableCellContent(esc(groupHeading))}</th><th ${tableValueAttributes("number", t("summary_count", "Count"), "num")}>${tableCellContent(esc(t("summary_count", "Count")) + filter("count", t("summary_count", "Count")))}</th>${statistics.map(statistic => `<th ${tableValueAttributes("number", statistic.label, "num")}>${tableCellContent(esc(statistic.label) + filter(statistic.key, statistic.label))}</th>`).join("")}</tr>`,
     body: `${visibleLeaderboardSummaryDefinitions(groups, true).map(definition => groups.map((group, index) => {
       const metric = listValue(group.metrics).find(item => item?.key === definition.key);
       const groupLabel = workspaceViewGroupLabel(group, groupBy);
@@ -1001,7 +1022,10 @@ function renderWorkspaceViewTable(summary, groupBy) {
 function toggleWorkspaceViewTable(id) {
   const view = workspaceViewForId(id);
   if (!view) return;
-  if (state.workspaceViewTableOpen.has(view.id)) state.workspaceViewTableOpen.delete(view.id);
+  if (state.workspaceViewTableOpen.has(view.id)) {
+    releaseTableControls("view-summary:" + encodeURIComponent(view.id));
+    state.workspaceViewTableOpen.delete(view.id);
+  }
   else state.workspaceViewTableOpen.add(view.id);
   renderWorkspaceViewRail();
 }
@@ -1072,9 +1096,14 @@ function exportSelectedWorkspaceViews() {
   const ids = selectedWorkspaceViewIds();
   if (!ids.length) return;
   const payload = workspaceViewQueryPayload({ ids, includeShared: false });
+  const filters = Object.create(null);
+  for (const view of workspaceViews().filter(view => ids.includes(view.id) && state.workspaceViewTableOpen.has(view.id))) {
+    const predicates = tableControls("view-summary:" + encodeURIComponent(view.id)).filters;
+    if (Object.keys(predicates).length) filters[view.name] = predicates;
+  }
   return serveDownload("summary_xlsx", {
     kind: "summary_xlsx",
-    summary: { scope: "saved_views", ...payload }
+    summary: { scope: "saved_views", ...payload, ...(Object.keys(filters).length ? { aggregate_filters: filters } : {}) }
   }, "peval-saved-views.xlsx");
 }
 

@@ -85,8 +85,15 @@ function comparisonGroups(value) {
 function datasetSummaryMetric(key) {
   return DATASET_SUMMARY.metrics.includes(key) || columnKey(key) && /^(?:item-)?meta:[^/]+$/.test(key);
 }
+function datasetSummaryFilter(key) {
+  if (DATASET_SUMMARY.metrics.includes(key)) return true;
+  const [column, kind, option, ...extra] = key.split("/");
+  return datasetSummaryMetric(column) && !DATASET_SUMMARY.metrics.includes(column) && !extra.length &&
+    (["number", "boolean"].includes(kind) ? option === undefined : ["enum", "list"].includes(kind) && option !== "");
+}
 function datasetSummary(value = {}) {
-  object(value, Object.keys(DATASET_SUMMARY));
+  object(value, [...Object.keys(DATASET_SUMMARY), "numeric"]);
+  if (value.numeric !== undefined && (!value.numeric || typeof value.numeric !== "object" || Array.isArray(value.numeric) || Object.entries(value.numeric).some(([key, v]) => !datasetSummaryFilter(key) || !validNumeric(v)))) invalid();
   const summary = { ...DATASET_SUMMARY, ...value };
   if (!columnKey(summary.group_by) || !["overall", "dataset", "category", "difficulty", "tags"].includes(summary.group_by) && !summary.group_by.startsWith("meta:")) invalid();
   if (!["bar", "pie"].includes(summary.chart_type) || typeof summary.table_open !== "boolean") invalid();
@@ -94,7 +101,8 @@ function datasetSummary(value = {}) {
   return { ...summary, metrics: [...summary.metrics], comparison_groups: comparisonGroups(summary.comparison_groups) };
 }
 function summaryState(value = {}) {
-  object(value, Object.keys(SUMMARY));
+  object(value, [...Object.keys(SUMMARY), "numeric"]);
+  if (value.numeric !== undefined && (!value.numeric || typeof value.numeric !== "object" || Array.isArray(value.numeric) || Object.entries(value.numeric).some(([key, v]) => !(STATS.has(key) || key === "count") || !validMetricId(v?.metric) || !validNumeric(v?.condition)))) invalid();
   const result = { ...SUMMARY, ...value };
   if (!GROUPS.has(result.group_by) || !STATS.has(result.statistic) || typeof result.table_open !== "boolean") invalid();
   if (!["bar", "radar"].includes(result.chart_type)) invalid();

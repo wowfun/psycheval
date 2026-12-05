@@ -1056,6 +1056,7 @@ function exportCurrentScope(kind) {
 function exportLeaderboardSummary() {
   if (!Number(state.catalogPage?.total || 0)) return;
   const { group_by: _groupBy, ...query } = leaderboardSummaryQueryPayload();
+  const filters = tableControls("leaderboard-summary").filters;
   return serveDownload("summary_xlsx", {
     kind: "summary_xlsx",
     summary: {
@@ -1064,6 +1065,7 @@ function exportLeaderboardSummary() {
       group_by: state.leaderboardSummaryGroupBy,
       statistic: state.leaderboardSummaryStatistic,
       metrics: selectedMetricIds(state),
+      ...(Object.keys(filters).length ? { aggregate_filters: { leaderboard: filters } } : {}),
       comparison_groups: state.leaderboardSummaryComparisonGroups
     }
   }, "peval-leaderboard-summary.xlsx");

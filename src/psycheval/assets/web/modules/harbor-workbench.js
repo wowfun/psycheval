@@ -181,7 +181,7 @@ function captureDatasetsLocation() {
       registry: tableControls("harbor-dataset-registry"), tasks: tableControls(HARBOR_TABLE_ID),
       archived: showTrash, flattened,
     },
-    summary: { group_by: summary.groupBy, chart_type: summary.chartType, table_open: summary.open, metrics: summary.metrics, comparison_groups: summary.groups },
+    summary: { group_by: summary.groupBy, chart_type: summary.chartType, table_open: summary.open, metrics: summary.metrics, comparison_groups: summary.groups, ...(Object.keys(tableControls("task-summary").filters).length ? { numeric: tableControls("task-summary").filters } : {}) },
   } };
 }
 
@@ -207,6 +207,7 @@ function restoreDatasetsLocation({ object, state: { query, summary } }) {
   workbenchState.flattened = query.flattened;
   workbenchState.summary = { ...createTaskSummaryState(), groupBy: summary.group_by, chartType: summary.chart_type,
     open: summary.table_open, metrics: summary.metrics, groups: summary.comparison_groups };
+  tableControls("task-summary").filters = { ...summary.numeric };
   Object.assign(tableControls("harbor-dataset-registry"), query.registry);
   Object.assign(tableControls(HARBOR_TABLE_ID), query.tasks);
   workbenchState.taskSelection.clear();
@@ -1206,6 +1207,7 @@ function renderScoringControls(surface, rows) {
   summary.hidden = workbenchState.showTrash;
   const requestedGroup = workbenchState.summary.groupBy;
   const requestedMetrics = workbenchState.summary.metrics;
+  const filterCount = Object.keys(tableControls("task-summary").filters).length;
   if (!summary.hidden) renderTaskSummary(summary, tasks, workbenchState.summary, {
     customColumns: activeCustomColumns(), groupingRows: allInventoryTaskRows(),
     validate: patch => {
@@ -1221,7 +1223,7 @@ function renderScoringControls(surface, rows) {
     beginFeedback(summary, { page: "datasets", key: "datasets:summary-group" })
       .error(formatMessage("dataset_group_unavailable", "Grouping {group} is unavailable. Showing groups by dataset.", { group: requestedGroup }));
   }
-  if (requestedGroup !== workbenchState.summary.groupBy || requestedMetrics !== workbenchState.summary.metrics) publishDatasetsLocation();
+  if (requestedGroup !== workbenchState.summary.groupBy || requestedMetrics !== workbenchState.summary.metrics || filterCount !== Object.keys(tableControls("task-summary").filters).length) publishDatasetsLocation();
   bindToolbarMenus(surface);
 }
 

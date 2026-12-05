@@ -3,13 +3,14 @@ from __future__ import annotations
 import io
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 import xlsxwriter
 
 from psycheval.i18n import messages_for
 from psycheval.metric_contract import SAVED_VIEW_METRIC_IDS, metric_descriptor
+from psycheval.state.numeric_filters import NumericFilter
 
 EXCEL_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SUMMARY_STATISTICS = ("mean", "min", "q1", "p50", "q3", "p95", "max")
@@ -36,6 +37,38 @@ class SummaryWorksheet:
             metric_descriptor(key) for key in SAVED_VIEW_METRIC_IDS
         ]
     )
+
+
+def filter_worksheet(sheet, filters):
+    if not filters:
+        return sheet
+    keys = {item["metric"] for item in filters.values()}
+    definition = next(
+        (d for d in sheet.metric_descriptions if keys == {d["key"]}), None
+    )
+    if definition is None:
+        raise ValueError(
+            "Summary filters must reference one selected metric per worksheet"
+        )
+    metric = definition["key"]
+    predicates = [
+        (stat, NumericFilter.parse(item["condition"])) for stat, item in filters.items()
+    ]
+    groups = []
+    for group in sheet.groups:
+        row = next((m for m in group["metrics"] if m["key"] == metric), {})
+        if all(
+            condition.matches(
+                (
+                    row if stat in ("count", "mean") else row.get("distribution") or {}
+                ).get(stat)
+            )
+            for stat, condition in predicates
+        ):
+            groups.append(
+                {**group, "metrics": [{**row, "key": metric, "aggregate_match": True}]}
+            )
+    return replace(sheet, groups=groups, metric_descriptions=[definition])
 
 
 def summary_workbook(
@@ -201,7 +234,7 @@ def _write_summary_sheet(
     worksheet.merge_range(0, 0, 0, 9, "", formats["title"])
     worksheet.write_string(0, 0, sheet.name, formats["title"])
     metadata_row = 2
-    metadata = [*sheet.metadata]
+    metadata = [*sheet.metadata, ("Selected groups", len(sheet.groups))]
     for label, value in metadata:
         chunks = _excel_string_chunks(str(value))
         for chunk_index, chunk in enumerate(chunks):
@@ -369,7 +402,8 @@ def _summary_rows(
         for metric in _metric_tuples(sheet, messages)
         if any(
             any(
-                item.get("key") == metric[0] and int(item.get("count") or 0) > 0
+                item.get("key") == metric[0]
+                and (item.get("aggregate_match") or int(item.get("count") or 0) > 0)
                 for item in group.get("metrics", ())
             )
             for group in sheet.groups

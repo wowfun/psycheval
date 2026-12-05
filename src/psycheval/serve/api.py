@@ -192,6 +192,7 @@ from psycheval.serve.reports import (
 )
 from psycheval.serve.runtime import ServeRuntime
 from psycheval.serve.sources import add_source_payload, sessions_payload
+from psycheval.serve.summary_xlsx import filter_worksheet
 from psycheval.serve.visibility import (
     project_catalog_payload,
     project_detail_payload,
@@ -854,6 +855,16 @@ def _register_catalog_routes(app: FastAPI) -> None:
                     sheets = runtime.workspace_view_summary_worksheets(
                         summary_request.views, browser_views
                     )
+                filters = summary_request.aggregate_filters
+                sheet_keys = (
+                    ["leaderboard"]
+                    if summary_request.scope == "leaderboard"
+                    else [sheet.name for sheet in sheets]
+                )
+                sheets = [
+                    filter_worksheet(sheet, filters.get(key))
+                    for key, sheet in zip(sheet_keys, sheets, strict=True)
+                ]
                 export = build_summary_serve_export(
                     sheets, runtime.config, scope=summary_request.scope
                 )

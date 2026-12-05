@@ -10,7 +10,11 @@ import pytest
 from psycheval.serve.errors import HttpError
 from psycheval.serve.exports import xlsx_summary
 from psycheval.serve.payloads import summary_export_payload
-from psycheval.serve.summary_xlsx import SummaryWorksheet, summary_workbook
+from psycheval.serve.summary_xlsx import (
+    SummaryWorksheet,
+    filter_worksheet,
+    summary_workbook,
+)
 
 
 def test_provenance_rejects_excel_cell_truncation():
@@ -98,6 +102,34 @@ def summary_groups() -> list[dict]:
             ],
         }
     ]
+
+
+def test_filtered_workbook_keeps_groups_with_missing_statistics():
+    sheet = SummaryWorksheet(
+        "Agents",
+        "agent",
+        2,
+        [
+            *summary_groups(),
+            {
+                "key": "agent-b",
+                "label": "agent-b",
+                "metrics": [metric("agent_steps", "number", 0)],
+            },
+        ],
+    )
+    with pytest.raises(ValueError, match="one selected metric"):
+        filter_worksheet(
+            sheet, {"count": {"metric": "unselected", "condition": {"op": "missing"}}}
+        )
+    filtered = filter_worksheet(
+        sheet, {"p50": {"metric": "agent_steps", "condition": {"op": "missing"}}}
+    )
+    assert [group["key"] for group in filtered.groups] == ["agent-a"]
+    with zipfile.ZipFile(io.BytesIO(summary_workbook([filtered]))) as archive:
+        assert b"=agent-a" in archive.read("xl/sharedStrings.xml")
+        assert b"agent-b" not in archive.read("xl/sharedStrings.xml")
+        assert "xl/tables/table1.xml" in archive.namelist()
 
 
 class SummaryXlsxTests(unittest.TestCase):

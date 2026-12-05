@@ -2,6 +2,7 @@
 function createRecentState(limit = 64) {
   const entries = new Map();
   return {
+    delete(key) { entries.delete(key); },
     get(key) {
       const value = entries.get(key) || {};
       entries.delete(key); entries.set(key, value);
