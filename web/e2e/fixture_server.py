@@ -707,6 +707,9 @@ def write_verification_trial(root: Path) -> None:
         "status": "fail",
         "score": 0,
         "reason": "Position totals do not match. <script>unsafe()</script>",
+        "metadata": {
+            "description": "Compare the reported positions against the workbook."
+        },
         "evidence_ids": ["workbook"],
     }
     (verifier / "score.json").write_text(

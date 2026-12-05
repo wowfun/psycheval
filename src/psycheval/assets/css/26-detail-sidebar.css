@@ -142,6 +142,7 @@
 .verification-verdict>summary>span:first-child { min-width:0; flex:1; overflow-wrap:anywhere; }
 .verification-verdict-name { display:flex; align-items:baseline; gap:8px; }
 .verification-verdict-name>span { min-width:0; overflow-wrap:anywhere; }
+.verification-verdict-description { display:block; margin-top:3px; color:var(--muted); white-space:pre-wrap; }
 .verification-verdict-name>input { flex:none; margin:0; }
 .verification-verdict-result { font-family:var(--mono); flex-shrink:0; }
 .verification-verdict[data-status=fail], .verification-verdict[data-status=error], .verification-verdict[data-status=failed] { border-left:3px solid var(--fail); }

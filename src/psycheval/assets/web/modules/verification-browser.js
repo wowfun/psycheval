@@ -28,6 +28,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
   const collapsed = new Set();
   let sourceKey = null, contextKey = null, tree = [], selected = null, payload = null, loaded = false, loading = null;
   let activeMedia = null;
+  let trialMeta = null, scoringItems = null;
   let canDownload = false;
   element.dataset.downloadPolicyBrowser = "";
   element.addEventListener("peval:download-policy", syncDownloads);
@@ -204,7 +205,7 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     const copy = document.createElement("button"); copy.className = "action-button compact"; copy.textContent = t("copy", "Copy");
     bindCopyButton(copy, () => payload?.content || "", selected.path);
     insertAction(copy);
-    const model = interpretVerificationFile(selected.path, payload.content, payload.truncated);
+    const model = payload.scorePreview || interpretVerificationFile(selected.path, payload.content, payload.truncated);
     const markdown = createFileMarkdown(selected.path, payload.content, payload.truncated);
     const documentView = markdown || (model ? renderVerificationDocument(model, evidence, {
       onPrompt: judge.prompt, onTry: canRunJudge() ? judge.draft : null, onResume: canRunJudge() ? judge.draft : null,
@@ -250,6 +251,26 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     try {
       const result = await request(url(item));
       if (!isCurrent()) return;
+      const ref = trialMeta?.task_metadata?.task_ref;
+      if (item.path === "verifier/score.json" && ref?.dataset_id && ref.task) {
+        const model = interpretVerificationFile(item.path, result.content, result.truncated);
+        if (model?.rows.some(row => !row.description)) {
+          scoringItems ||= request(`/api/harbor/datasets/${encodeURIComponent(ref.dataset_id)}/tasks/${encodeURIComponent(ref.task)}`)
+            .then(detail => detail.task?.scoring_items || []).catch(() => []);
+          const items = await scoringItems;
+          if (!isCurrent()) return;
+          const definitions = new Map(items.filter(def => def.step === (trialMeta.harbor_step?.name || ""))
+            .map(def => [JSON.stringify([def.type, def.id]), def.question]));
+          for (const row of model.rows) {
+            const text = definitions.get(JSON.stringify([row.itemType, row.itemId]));
+            if (!row.description && typeof text === "string" && text.trim()) {
+              row.description = text;
+              row.currentTaskText = true;
+            }
+          }
+        }
+        result.scorePreview = model;
+      }
       payload = result; notice(""); renderPreview();
     } catch (error) {
       if (isCurrent() && kind !== "svg" && kind !== "html") notice(error.message);
@@ -260,12 +281,14 @@ function createVerificationBrowser({ request = serveApi, canReveal = localFileRe
     if (nextContext === contextKey) return;
     cleanupMedia();
     contextKey = nextContext; sourceKey = key; loaded = false; loading = null;
+    trialMeta = null; scoringItems = null;
     canDownload = false;
     judge.setSource(key);
     treeRead.invalidate(); fileRead.invalidate(); tree = []; selected = null; payload = null;
     collapsed.clear(); search.value = ""; notice(""); renderTree(); renderPreview();
   }
   async function load(meta, preferredPath = null) {
+    trialMeta = meta;
     if (!sourceKey) { notice(t("verification_no_files", "No retained verification files")); return; }
     if (loaded) { syncDownloads(); return; }
     if (loading) return loading;

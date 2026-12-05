@@ -42,6 +42,42 @@ test("score and judge previews show explicit reasons and formula without inventi
   assert.equal(interpretVerificationFile("score.json", JSON.stringify(payload), true), null);
 });
 
+test("collapsed score verdicts show recorded descriptions and questions under the matching IDs", () => {
+  const verdicts = [
+    { item_id: "balance", status: "pass", metadata: { description: "Compare <totals>." } },
+    { item_id: "llm:balance", status: "pass", metadata: { rubric: { question: "Does it explain the balance?" } } },
+    { item_id: "older", status: "pass", reason: "Evidence only." },
+  ];
+  const view = renderVerificationDocument(interpretVerificationFile("score.json", JSON.stringify({ verdicts })));
+  const summaries = [...view.querySelectorAll("summary")];
+  assert.deepEqual(summaries.map(s => s.querySelector("small")?.textContent), ["Compare <totals>.", "Does it explain the balance?", undefined]);
+  assert.equal(summaries[0].querySelector("totals"), null);
+  const search = view.querySelector("input[type=search]");
+  search.value = "explain";
+  search.dispatchEvent(new window.Event("input"));
+  assert.equal(view.querySelectorAll("summary").length, 1);
+  assert.match(view.querySelector("summary").textContent, /llm:balance/);
+});
+
+test("older scores resolve missing text by the linked Task, step, kind and ID", async () => {
+  const score = { verdicts: [
+    { item_id: "quality", status: "pass", judge_name: "rule" },
+    { item_id: "llm:quality", status: "pass" },
+  ] };
+  const browser = createVerificationBrowser({ request: async url => {
+    if (url.endsWith("/tasks/task")) return { task: { scoring_items: [
+      { id: "quality", type: "rule", step: "other", question: "Wrong step" },
+      { id: "quality", type: "rule", step: "final", question: "Check the total" },
+      { id: "quality", type: "rubric", step: "final", question: "Is it clear?" },
+    ] } };
+    if (url.endsWith("/score")) return { content: JSON.stringify(score) };
+    return { tree: [{ kind: "file", path: "verifier/score.json", id: "score", previewable: true }] };
+  } });
+  browser.setSource("one");
+  await browser.load({ task_metadata: { task_ref: { dataset_id: "dataset", task: "task" } }, harbor_step: { name: "final" } });
+  assert.deepEqual([...browser.element.querySelectorAll("summary small")].map(n => n.textContent), ["Current Task definition · Check the total", "Current Task definition · Is it clear?"]);
+});
+
 test("recorded formula normalizes raw weights and omits unapplied merges", () => {
   const merge = { method: "weighted_sum", applied: true, rule_weight: 2, rule_score: 0.75, llm_weight: 1, llm_score: 0.5, overall: 2 / 3 };
   const formulas = () => interpretVerificationFile("score.json", JSON.stringify({ reward: 2 / 3, metadata: { score_merge: merge } })).metrics.filter(([key]) => key === "Recorded formula");

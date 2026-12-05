@@ -638,6 +638,7 @@ EN_MESSAGES: dict[str, str] = {
     "judge_model": "Model",
     "judge_credential_ref": "API key environment reference, e.g. ${JUDGE_API_KEY}",
     "verification_incomplete": "Incomplete evaluation",
+    "verification_current_task": "Current Task definition",
     "verification_unscored": "Unscored",
     "verification_judge_error": "Judge error",
     "judge_stream": "Stream responses",

@@ -638,6 +638,7 @@ ZH_CN_MESSAGES: dict[str, str] = {
     "judge_model": "模型",
     "judge_credential_ref": "API 密钥环境变量引用，例如 ${JUDGE_API_KEY}",
     "verification_incomplete": "评测未完成",
+    "verification_current_task": "当前 Task 定义",
     "verification_unscored": "未出分",
     "verification_judge_error": "Judge 错误",
     "judge_stream": "流式响应",

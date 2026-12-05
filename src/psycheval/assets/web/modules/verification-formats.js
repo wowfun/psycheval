@@ -31,7 +31,14 @@ function verdictRow(value, index) {
   const name = value.item_id ?? value.id;
   const status = value.status ?? value.verdict;
   if (typeof name !== "string" || typeof status !== "string") return null;
+  const isRubric = value.judge_type === "llm_judge" || value.judge_name === "llm_judge"
+    || record(value.metadata?.rubric) || typeof value.metadata?.rubric_id === "string"
+    || (!value.judge_type && !value.judge_name && name.startsWith("llm:"));
+  const description = isRubric ? value.metadata?.rubric?.question : value.metadata?.description;
   return { name, status, score: number(value.score) ? value.score : null,
+    itemType: isRubric ? "rubric" : "rule",
+    itemId: isRubric ? value.metadata?.rubric?.id ?? value.metadata?.rubric_id ?? name.replace(/^llm:/, "") : name,
+    description: typeof description === "string" ? description.trim() : "",
     reason: typeof value.reason === "string" ? value.reason : "",
     evidence: Array.isArray(value.evidence_ids) ? value.evidence_ids.filter(id => typeof id === "string") : [], key: index,
     rubricId: value.judge_name === "llm_judge" && typeof value.metadata?.rubric?.id === "string" ? value.metadata.rubric.id : null };
@@ -146,7 +153,7 @@ function renderVerificationDocument(model, onEvidence, judge = {}) {
   const rows = [...model.rows].sort((a, b) => priority(a.status) - priority(b.status));
   function render() {
     const query = search.value.toLocaleLowerCase();
-    const filtered = rows.filter(row => (status.value === "all" || row.status === status.value) && `${row.name}\n${row.reason}`.toLocaleLowerCase().includes(query));
+    const filtered = rows.filter(row => (status.value === "all" || row.status === status.value) && [row.name, row.description, row.reason].join("\n").toLocaleLowerCase().includes(query));
     const pages = Math.max(1, Math.ceil(filtered.length / 50)); page = Math.min(page, pages - 1);
     list.replaceChildren();
     for (const row of filtered.slice(page * 50, (page + 1) * 50)) {
@@ -154,6 +161,13 @@ function renderVerificationDocument(model, onEvidence, judge = {}) {
       const summary = document.createElement("summary");
       const name = document.createElement("span"); name.className = "verification-verdict-name";
       const title = document.createElement("span"); title.textContent = row.name; name.append(title);
+      if (row.description) {
+        const description = document.createElement("small");
+        description.className = "verification-verdict-description";
+        description.textContent = row.description;
+        if (row.currentTaskText) description.prepend(`${t("verification_current_task", "Current Task definition")} · `);
+        title.append(description);
+      }
       const result = document.createElement("span"); result.className = "verification-verdict-result";
       result.textContent = [label(row.status), row.score !== null && row.score !== undefined ? literal(row.score) : null, row.duration ? `${row.duration}s` : null].filter(Boolean).join(" · ");
       summary.append(name, result); detail.append(summary);

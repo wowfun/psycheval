@@ -44,6 +44,9 @@ UTF-8 text describing what each rule checks. For example,
 `{"custom:values":"Check output values against the reference data."}` describes
 the `values` script check. Authors may describe any subset of the plan. The
 descriptions are review metadata used by the Task inventory and previews.
+The verifier retains each declared description in the rule verdict's
+`metadata.description` in `score.json`. Judge verdicts retain their question
+in `metadata.rubric.question`.
 
 `aggregate(checks, *, plan)` computes `sum(weight * passed) / sum(weight)` over
 the complete plan. Dimension scores use the same rule; dimensions with no

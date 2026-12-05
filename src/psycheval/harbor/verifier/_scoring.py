@@ -201,6 +201,7 @@ def normalize_checks(
             "id": item.id,
             "dimension": item.dimension,
             "weight": item.weight,
+            **({"description": item.description} if item.description else {}),
             "passed": received.get(item.id, {}).get("passed", False),
             "evidence": received.get(item.id, {}).get(
                 "evidence",

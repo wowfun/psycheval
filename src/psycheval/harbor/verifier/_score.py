@@ -75,7 +75,11 @@ def score_payload(
             check["id"],
             "pass" if check["passed"] else "fail",
             check["evidence"],
-            metadata={key: check[key] for key in ("dimension", "weight", "missing")},
+            metadata={
+                key: check[key]
+                for key in ("dimension", "weight", "missing", "description")
+                if key in check
+            },
         )
         for check in checks
     ]

@@ -28,6 +28,7 @@ for (const role of ["guest", "admin"]) {
       await expect(verification.locator('.harbor-file-row[title="verifier/score.json"]')).toHaveCount(0);
       await verification.locator('.harbor-file-row[title="verifier"]').click();
       await expect(verification.locator('.harbor-file-row[title="verifier/score.json"]')).toHaveClass(/selected/);
+      await expect(verification.locator(".verification-verdict summary small")).toHaveText("Compare the reported positions against the workbook.");
       await verification.locator(".verification-verdict summary").click();
       await expect(verification.locator(".verification-verdict pre")).toContainText("Position totals do not match.");
       expect(await verification.locator("script").count()).toBe(0);

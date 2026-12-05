@@ -44,7 +44,8 @@ def publish(config=None, judge=None, *, continuation_checks=None):
         {
             "custom_checks": ["pass", "fail", "missing"],
             "scoring": {
-                "weights": {"custom:pass": 2, "custom:fail": 1, "custom:missing": 0}
+                "weights": {"custom:pass": 2, "custom:fail": 1, "custom:missing": 0},
+                "descriptions": {"custom:fail": "Check the balance."},
             },
             **(
                 {"continuation_checks": continuation_checks}
@@ -107,6 +108,7 @@ def test_rule_score_schema_counts_order_and_precision():
     ]
     assert all(set(item) == VERDICT_FIELDS for item in result["verdicts"])
     missing = result["verdicts"][2]
+    assert result["verdicts"][1]["metadata"]["description"] == "Check the balance."
     assert missing["metadata"] == {
         "dimension": "custom_outputs",
         "weight": 0,
