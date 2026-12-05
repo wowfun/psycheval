@@ -216,7 +216,10 @@ def test_continuation_diagnostics_survive_judge_without_inflating_counts(status)
         "missing_check_ids": ["custom:missing"],
     }
     assert gated == baseline
-    assert gated["reward"] == (1 if status == "complete" else 2 / 3)
+    assert (
+        gated["reward"]
+        == {"complete": 1, "disabled": 2 / 3, "incomplete": None}[status]
+    )
 
 
 @pytest.mark.parametrize("status", ["disabled", "incomplete"])
@@ -233,17 +236,19 @@ def test_unavailable_judge_abstains_without_losing_completed_verdicts(status):
             "reason": "not completed",
             "checks": checks,
             "errors": {"fidelity": "request timed out"} if checks else {},
+            "error_categories": {"fidelity": "timeout"} if checks else {},
         },
     )
-    assert result["reward"] == 2 / 3
+    assert result["reward"] == (None if checks else 2 / 3)
     assert "llm_judge_component_score" not in result
     assert not result["metadata"]["score_merge"]["applied"]
     assert "llm_score" not in result["metadata"]["score_merge"]
     group = result["judges"][1]
-    assert group["status"] == "abstain" and group["ok"]
+    expected = "judge_error" if checks else "abstain"
+    assert group["status"] == expected and group["ok"] == (not checks)
     assert group["scores"] == {}
     first, second = group["verdicts"]
-    assert first["status"] == "abstain" and first["score"] is None
+    assert first["status"] == expected and first["score"] is None
     assert first["reason"] == ("request timed out" if checks else "not completed")
     assert second["status"] == ("pass" if checks else "abstain")
     assert second["score"] == (1 if checks else None)
