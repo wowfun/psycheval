@@ -359,6 +359,80 @@ def test_summary_matches_shared_browser_and_export_contract():
         assert task_summary(fixture["tasks"], group_by) == fixture[group_by]
 
 
+def test_custom_summary_export_counts_options_per_owner_and_reads_item_metadata():
+    tasks = [
+        {
+            "directory": "one",
+            "custom_metadata": {
+                "cost": 0,
+                "ready": False,
+                "stage": "A/B",
+                "labels": ["a", "a"],
+            },
+            "scoring_items": [
+                {"custom_metadata": {"cost": -1.5, "tags": ["x", "x"]}},
+                {"custom_metadata": {"cost": 2, "tags": ["x"]}},
+            ],
+        },
+        {
+            "directory": "two",
+            "custom_metadata": {"ready": True, "labels": ["a"]},
+            "scoring_items": [],
+        },
+    ]
+    lib = SimpleNamespace(
+        task_inventory=lambda dataset: {"datasets": [{"tasks": tasks}]}
+    )
+    columns = [
+        "group",
+        "task_count",
+        "meta:cost/number",
+        "meta:ready/boolean",
+        "meta:stage/enum/A%2FB",
+        "meta:stage/enum/unset",
+        "meta:labels/list/a",
+        "item-meta:cost/number",
+        "item-meta:tags/list/x",
+        "meta:empty/number",
+    ]
+    refs = [TaskRowRef(dataset_id="d", task=task["directory"]) for task in tasks]
+    query = TaskExport(
+        kind="json", mode="summary", columns=columns, rows=[*refs, refs[0]]
+    )
+    rows = task_export_rows(lib, query, "admin")
+    content = build_task_export(rows, query, "en")[0]
+    assert json.loads(content) == [
+        dict(zip(columns, ["overall", 2, 0, 1, 1, 0, 2, 0.5, 2, None], strict=True))
+    ]
+    with pytest.raises(ValueError, match="256 distinct"):
+        TaskExport(
+            kind="json",
+            mode="summary",
+            rows=refs,
+            columns=[f"meta:k{i}/number" for i in range(257)],
+        )
+    with pytest.raises(ValueError, match="Invalid Task summary metric"):
+        TaskExport(
+            kind="json",
+            mode="summary",
+            rows=refs,
+            columns=["meta:stage/enum/A", "meta:stage/enum/%41"],
+        )
+    wide_columns = [f"meta:stage/enum/option-{i}" for i in range(140)]
+    wide_query = TaskExport(
+        kind="json", mode="summary", columns=wide_columns, rows=refs
+    )
+    wide_rows = task_export_rows(lib, wide_query, "guest")
+    assert json.loads(build_task_export(wide_rows, wide_query, "en")[0]) == [
+        dict.fromkeys(wide_columns, 0)
+    ]
+    xlsx = build_task_export(rows, query.model_copy(update={"kind": "xlsx"}), "en")[0]
+    with zipfile.ZipFile(io.BytesIO(xlsx)) as archive:
+        headers = archive.read("xl/sharedStrings.xml").decode()
+        assert "stage · A/B" in headers and "tags · Scoring item · x" in headers
+        assert b"<v>0.5</v>" in archive.read("xl/worksheets/sheet1.xml")
+
+
 def test_summary_export_respects_nullable_groups_and_metric_order(office):
     config_path, _ = office
     request = TaskExport(

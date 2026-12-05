@@ -118,6 +118,13 @@ test("Dataset links separate the list scope from the open task and round trip bo
   assert.throws(() => encodeWorkspaceLocation("datasets", { state: { query: { search: "中".repeat(MAX_LOCATION_BYTES) } } }));
 });
 
+test("Dataset locations retain custom summary choices", () => {
+  const metrics = ["task_count", "item-meta:stage", "meta:cost"];
+  const url = encodeWorkspaceLocation("datasets", { state: { summary: { metrics } } }, "http://localhost");
+  const { state } = decodeWorkspaceLocation("datasets", new URL(url));
+  assert.deepEqual(state.summary.metrics, metrics);
+});
+
 test("review_comments filter round trips in Home locations and rejects invalid statuses", () => {
   const href = encodeWorkspaceLocation("home", { state: { query: { review_comments: ["commented"] } } }, "http://localhost");
   assert.deepEqual(decodeWorkspaceLocation("home", new URL(href)).state.query.review_comments, ["commented"]);

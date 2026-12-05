@@ -21,8 +21,15 @@ const MAX_TEXT_GROUP_CARDINALITY = 24;
 function createTaskSummaryState() {
   return { id: "task-summary", groupBy: "dataset", chartType: "bar", open: false, groups: null, groupDraft: null, groupSearch: "", metrics: [...METRICS], metricDraft: null, metricSearch: "", exporting: false };
 }
-function taskSummaryDefinitions() {
-  return [["task_count", "tasks", "Tasks"], ["rule_count", "task_rules", "Rules"], ["rubric_count", "task_rubrics", "Rubrics"], ["scoring_item_count", "task_scoring_items", "Scoring items"]].map(([key, label, fallback]) => ({ key, label: t(label, fallback), default: true }));
+function taskSummaryDefinitions(customColumns = []) {
+  const builtins = [["task_count", "tasks", "Tasks"], ["rule_count", "task_rules", "Rules"], ["rubric_count", "task_rubrics", "Rubrics"], ["scoring_item_count", "task_scoring_items", "Scoring items"]].map(([key, label, fallback]) => ({ key, label: t(label, fallback), default: true }));
+  const units = {
+    number: t("task_metric_sum", "Sum"),
+    boolean: t("task_metric_true", "True count"),
+    enum: t("task_metric_options", "Count per option"),
+    list: t("task_metric_options", "Count per option"),
+  };
+  return [...builtins, ...customColumns.filter(col => Object.hasOwn(units, col.type)).map(col => ({ ...col, unit: units[col.type] }))];
 }
 function isGroupableCustomColumn(col, rows) {
   if (["enum", "boolean", "list"].includes(col.type)) return true;
@@ -53,10 +60,27 @@ function uniqueTasks(rows) {
     seen.add(key); return true;
   });
 }
-function taskSummary(rows, groupBy) {
+function summarizeTasks(rows, groupBy, columns = []) {
   const groups = new Map();
+  const overall = { task_count: 0 };
+  const series = new Map(columns.map(col => [col.key, new Map()]));
+  function measure(col, option = null) {
+    const key = `${col.key}/${col.type}${option === null ? "" : "/" + encodeURIComponent(option)}`;
+    const entries = series.get(col.key);
+    if (!entries.has(key)) entries.set(key, { key, label: option === null ? col.label : `${col.label} · ${option}`, option });
+    return key;
+  }
+  for (const col of columns) {
+    if (col.type === "enum") for (const option of col.options || []) measure(col, option);
+    if (col.type === "number" || col.type === "boolean") measure(col);
+  }
   const customKey = isCustomColumnKey(groupBy) ? decodeCustomColumnKey(groupBy) : null;
   for (const row of uniqueTasks(rows)) {
+    overall.task_count++;
+    for (const field of COUNT_FIELDS) if (row.task?.[field] == null) {
+      const key = `missing_${field}`;
+      overall[key] = (overall[key] || 0) + 1;
+    }
     let keys;
     if (customKey !== null) {
       keys = customColumnGroupKeys(row.task?.custom_metadata?.[customKey]);
@@ -70,19 +94,43 @@ function taskSummary(rows, groupBy) {
       keys = [row.task?.[groupBy] ?? null];
     }
     if (!keys.length) keys = [null];
+    const values = new Map();
+    const add = (key, value) => values.set(key, (values.get(key) ?? 0) + value);
+    for (const col of columns) {
+      const owners = col.granularity === "item" ? row.task.scoring_items || [] : [row.task];
+      for (const owner of owners) {
+        const raw = owner.custom_metadata?.[col.rawKey];
+        if (col.type === "number" && Number.isFinite(raw)) add(measure(col), raw);
+        if (col.type === "boolean" && typeof raw === "boolean") add(measure(col), Number(raw));
+        if (col.type === "enum" && typeof raw === "string" && raw.trim()) add(measure(col, raw), 1);
+        if (col.type === "list" && Array.isArray(raw)) {
+          for (const option of new Set(raw)) if (typeof option === "string" && option.trim()) add(measure(col, option), 1);
+        }
+      }
+    }
     for (const key of keys) {
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
+      if (!groups.has(key)) groups.set(key, { tasks: [], sums: new Map() });
+      const { tasks, sums } = groups.get(key);
+      tasks.push(row);
+      for (const [metric, value] of values) sums.set(metric, (sums.get(metric) ?? 0) + value);
     }
   }
-  return [...groups].map(([key, tasks]) => {
+  for (const col of columns) if (!series.get(col.key).size) measure(col);
+  const totalsByGroup = [...groups].map(([key, { tasks, sums }]) => {
     const totals = {}, missing = {};
     for (const field of COUNT_FIELDS) {
       missing[`missing_${field}`] = tasks.filter(row => row.task?.[field] == null).length;
       totals[field] = missing[`missing_${field}`] ? null : tasks.reduce((sum, row) => sum + row.task[field], 0);
     }
+    for (const entries of series.values()) for (const entry of entries.values()) {
+      totals[entry.key] = sums.get(entry.key) ?? (entry.option === null ? null : 0);
+    }
     return { key, task_count: tasks.length, ...totals, ...missing };
   });
+  return { groups: totalsByGroup, series, overall };
+}
+function taskSummary(rows, groupBy) {
+  return summarizeTasks(rows, groupBy).groups;
 }
 function missingCountText(group, field) {
   const count = group[`missing_${field}`];
@@ -108,17 +156,25 @@ function resolveActiveGrouping(state, customColumns = [], rows = []) {
   }
   return { groupings, active };
 }
-function summaryModel(rows, state, active) {
-  const allGroups = taskSummary(rows, state.groupBy).map(group => ({ ...group, count: group.task_count,
-    label: groupDisplayLabel(group.key, active) }));
+function summaryProjection(rows, state, active, available) {
+  const needed = new Set(state.metrics);
+  const custom = available.filter(col => col.rawKey && needed.has(col.key));
+  const summary = summarizeTasks(rows, state.groupBy, custom);
+  const allGroups = summary.groups.map(group => ({ ...group, count: group.task_count, label: groupDisplayLabel(group.key, active) }));
+  const descriptors = new Map(available.map(col => [col.key, col]));
+  const definitions = state.metrics.flatMap(key => summary.series.has(key)
+    ? [...summary.series.get(key).values()] : descriptors.has(key) ? [descriptors.get(key)] : []);
   const groups = comparisonGroups(allGroups, state.groups);
-  const definitions = state.metrics.flatMap(key => taskSummaryDefinitions().filter(item => item.key === key));
+  return { allGroups, groups, definitions, overall: summary.overall };
+}
+function summaryModel(rows, state, active, available) {
+  const { allGroups, groups, definitions, overall } = summaryProjection(rows, state, active, available);
   const palette = radarColors(allGroups.length);
   const colors = new Map(allGroups.map((group, index) => [group.key, palette[index]]));
   const bars = definitions.map(definition => summaryBarData(definition, groups.map(group => ({ group, color: colors.get(group.key),
     row: { count: group.task_count }, value: group[definition.key], hint: missingCountText(group, definition.key),
   })), fmtNum));
-  return { allGroups, groups, definitions, bars };
+  return { allGroups, groups, definitions, bars, overall };
 }
 function groupingHasListOverlap(rows, state, active) {
   if (state.groupBy === "tags") return true;
@@ -127,22 +183,31 @@ function groupingHasListOverlap(rows, state, active) {
   const rawKey = decodeCustomColumnKey(state.groupBy);
   return uniqueTasks(rows).some(row => Array.isArray(row.task?.custom_metadata?.[rawKey]));
 }
-function taskSummaryScope(rows, state, active) {
-  const scope = t("task_summary_scope", "{count} matching Tasks.").replace("{count}", fmtNum(uniqueTasks(rows).length));
+function taskSummaryScope(rows, state, active, count = uniqueTasks(rows).length) {
+  const scope = t("task_summary_scope", "{count} matching Tasks.").replace("{count}", fmtNum(count));
   if (state.groupBy === "tags") return `${scope} ${t("task_summary_tag_overlap", "A Task can belong to multiple tags; group counts may overlap.")}`;
   if (groupingHasListOverlap(rows, state, active)) return `${scope} ${t("task_summary_list_overlap", "A Task can belong to multiple values; group counts may overlap.")}`;
   return scope;
 }
-function taskSummaryExportColumns(state) {
-  return ["group", ...state.metrics, ...state.metrics.filter(key => COUNT_FIELDS.includes(key)).map(key => `missing_${key}`)].map(key => ({ key }));
+function taskSummaryExportOptions(rows, state, customColumns = []) {
+  const { definitions } = summaryProjection(rows, state, null, taskSummaryDefinitions(customColumns));
+  const keys = definitions.map(item => item.key);
+  return {
+    columns: ["group", ...keys, ...keys.filter(key => COUNT_FIELDS.includes(key)).map(key => `missing_${key}`)].map(key => ({ key })),
+    groupBy: state.groupBy,
+    groups: state.groups,
+  };
 }
 function renderTaskSummary(root, rows, state, { onChange, onExport, customColumns = [], groupingRows = rows, validate = (_patch) => {} }) {
   if (!root) return;
   const { groupings, active } = resolveActiveGrouping(state, customColumns, groupingRows);
-  const { allGroups, groups, definitions, bars } = summaryModel(rows, state, active);
+  const available = taskSummaryDefinitions(customColumns);
+  const availableKeys = new Set(available.map(col => col.key));
+  if (state.metrics.some(key => !availableKeys.has(key))) state.metrics = state.metrics.filter(key => availableKeys.has(key));
+  if (state.metricDraft) state.metricDraft = state.metricDraft.filter(key => availableKeys.has(key));
+  const { allGroups, groups, definitions, bars, overall } = summaryModel(rows, state, active, available);
   const groupLabel = active.label;
-  const overall = taskSummary(rows, "overall")[0] || {};
-  const options = { definitions: taskSummaryDefinitions(), defaults: METRICS, hint: key => missingCountText(overall, key) };
+  const options = { definitions: available, defaults: METRICS, hint: key => missingCountText(overall, key) };
   const disabledReason = kind => !groups.length ? t("summary_group_select", "Select at least one comparison group.") : !definitions.length ? t("metric_select", "Select at least one available metric with data.") : ["bar", "pie"].includes(kind) && state.groupBy === "overall" ? t("summary_export_group_required", "Select a grouping to export charts.") : state.exporting ? t("summary_export_generating", "Generating image…") : "";
   const actions = renderSummarySegments(t("summary_group_by", "Group by"), groupings, state.groupBy, "data-task-summary-group")
     + renderSummarySegments(t("summary_chart_type", "Chart"), [{ key: "bar", label: t("summary_bar", "Bar chart") }, { key: "pie", label: t("summary_pie", "Pie chart") }], state.chartType, "data-task-summary-chart")
@@ -163,7 +228,7 @@ function renderTaskSummary(root, rows, state, { onChange, onExport, customColumn
     }),
   ];
   const empty = !allGroups.length ? t("harbor_task_empty", "No Tasks") : !groups.length ? t("summary_group_select", "Select at least one comparison group.") : !definitions.length ? t("metric_select", "Select at least one available metric with data.") : "";
-  root.innerHTML = renderSummaryHeader({ id: state.id, title: t("task_summary", "Task Summary"), scope: taskSummaryScope(rows, state, active), actions })
+  root.innerHTML = renderSummaryHeader({ id: state.id, title: t("task_summary", "Task Summary"), scope: taskSummaryScope(rows, state, active, overall.task_count), actions })
     + (empty ? `<p class="leaderboard-summary-empty">${esc(empty)}</p>` : renderSummaryDisclosure({ id: "task-summary-table-region", open: state.open, summary: `${definitions.length} ${t("summary_metrics", "metrics")} · ${groups.length} ${groupLabel}`, attribute: "data-task-summary-toggle", table: state.open ? renderDataTable({ tableId: "task-summary", columns, rows: groups, rowKey: row => JSON.stringify(row.key) }) : "" })
       + (state.groupBy === "overall" ? "" : `<section class="leaderboard-summary-chart-panel" aria-label="${esc(state.chartType === "pie" ? t("summary_pie", "Pie chart") : t("summary_bar", "Bar chart"))}"><div class="leaderboard-summary-chart-head"><div><h3>${esc(groupLabel)}</h3><p>${esc(state.chartType === "pie" ? t("summary_pie_note", "Each pie shows selected groups’ shares of known positive totals. Unknown values have no slice.") : summaryBarScaleNote())}</p></div></div><div class="leaderboard-summary-chart-grid">${bars.map(bar => state.chartType === "pie" ? renderSummaryPieChart(bar) : renderSummaryBarChart(bar, t("task_summary_total", "Total"))).join("")}</div></section>`));
   const change = findTarget => { onChange(); findTarget?.()?.focus({ preventScroll: true }); };
@@ -198,7 +263,7 @@ function renderTaskSummary(root, rows, state, { onChange, onExport, customColumn
 async function exportTaskSummaryImage(rows, state, kind = state.chartType || "bar", customColumns = [], groupingRows = rows) {
   const { active } = resolveActiveGrouping(state, customColumns, groupingRows);
   const snapshot = structuredClone({ title: t("task_summary", "Task Summary"), subtitle: active.label,
-    scope: taskSummaryScope(rows, state, active), bars: summaryModel(rows, state, active).bars });
+    scope: taskSummaryScope(rows, state, active), bars: summaryModel(rows, state, active, taskSummaryDefinitions(customColumns)).bars });
   await downloadSummaryImage(kind, snapshot, `peval-task-summary-${kind}.png`);
 }
 async function exportTasks({ kind, mode, rows, columns, groupBy = "overall", groups = null }) {
@@ -215,4 +280,4 @@ async function exportTasks({ kind, mode, rows, columns, groupBy = "overall", gro
   const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || `peval-task-${mode}.${kind}`;
   downloadBlob(filename, blob.type, blob);
 }
-export { createTaskSummaryState, taskSummary, renderTaskSummary, exportTasks, exportTaskSummaryImage, taskSummaryExportColumns, uniqueTasks };
+export { taskSummaryExportOptions, createTaskSummaryState, taskSummary, renderTaskSummary, exportTasks, exportTaskSummaryImage, uniqueTasks };

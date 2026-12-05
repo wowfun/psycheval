@@ -172,6 +172,9 @@ be updated.
 In the Tasks table, administrators can open **Columns** and create a custom
 column. Leave the default blank to share the column and its options without
 writing values into Tasks. Other users see it on the next automatic refresh.
+In **Task Summary → Metrics**, select a custom Task or scoring-item column to
+sum numbers, count true values, or count each dropdown option or list entry.
+**Restore defaults** returns to Tasks, Rules, Rubrics, and Scoring items.
 
 The **Jobs** table combines managed runs and individual mounted Jobs, deduplicated
 by result directory. Click a row for progress, logs and paged results; mounted

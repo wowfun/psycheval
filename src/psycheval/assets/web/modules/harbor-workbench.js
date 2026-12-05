@@ -16,7 +16,7 @@ import {
   openCustomColumnModal,
   parseCustomColumnInput,
 } from "./task-custom-columns.js";
-import { createTaskSummaryState, renderTaskSummary, exportTasks, exportTaskSummaryImage, taskSummaryExportColumns, uniqueTasks } from "./task-summary.js";
+import { taskSummaryExportOptions, createTaskSummaryState, renderTaskSummary, exportTasks, exportTaskSummaryImage, uniqueTasks } from "./task-summary.js";
 import { beginFeedback, pageFeedback, savedContentPreview } from "./action-feedback.js";
 import { openActionForm } from "./action-form.js";
 import { createCommentDisclosure, applyScoringCommentsToTask, createScoringCommentActions, openCommentsModal } from "./comments-ui.js";
@@ -1204,6 +1204,7 @@ function renderScoringControls(surface, rows) {
   }
   summary.hidden = workbenchState.showTrash;
   const requestedGroup = workbenchState.summary.groupBy;
+  const requestedMetrics = workbenchState.summary.metrics;
   if (!summary.hidden) renderTaskSummary(summary, tasks, workbenchState.summary, {
     customColumns: activeCustomColumns(), groupingRows: allInventoryTaskRows(),
     validate: patch => {
@@ -1218,8 +1219,8 @@ function renderScoringControls(surface, rows) {
   if (requestedGroup !== workbenchState.summary.groupBy) {
     beginFeedback(summary, { page: "datasets", key: "datasets:summary-group" })
       .error(formatMessage("dataset_group_unavailable", "Grouping {group} is unavailable. Showing groups by dataset.", { group: requestedGroup }));
-    publishDatasetsLocation();
   }
+  if (requestedGroup !== workbenchState.summary.groupBy || requestedMetrics !== workbenchState.summary.metrics) publishDatasetsLocation();
   bindToolbarMenus(surface);
 }
 
@@ -1247,8 +1248,7 @@ async function downloadTaskTable(kind, summary = false) {
     if (summary) { settings.exporting = true; renderScoringControls(surface, rows); }
     if (summary && ["bar", "pie"].includes(kind)) await exportTaskSummaryImage(rows, settings, kind, activeCustomColumns(), allInventoryTaskRows());
     else await exportTasks({ kind, mode: summary ? "summary" : workbenchState.flattened ? "items" : "tasks",
-      rows, columns: summary ? taskSummaryExportColumns(settings) : workbenchState.visibleColumns,
-      groupBy: settings.groupBy, groups: summary ? settings.groups : null });
+      rows, ...(summary ? taskSummaryExportOptions(rows, settings, activeCustomColumns()) : { columns: workbenchState.visibleColumns }) });
     feedback.success();
   } catch (error) { feedback.error(error); }
   finally { if (summary) { settings.exporting = false; renderScoringControls(surface, visibleOverviewRows()); } }

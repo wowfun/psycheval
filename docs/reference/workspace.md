@@ -263,10 +263,18 @@ Task and Leaderboard summaries share grouping, comparison-group and metric
 selectors, table disclosure, bar presentation, and image export primitives.
 Controls have accessible group names without visible labels above their buttons.
 Task Summary starts grouped by Dataset with all groups and its four total metrics
-selected, the table collapsed, and horizontal bars visible. Each metric has its
+selected, the table collapsed, and horizontal bars visible. The Metrics control
+also offers custom Number, Boolean, Dropdown and List columns with their current
+types. These columns start unchecked. Restore defaults selects the four built-in
+metrics. Task-level columns aggregate once per matching Task. Scoring-item
+columns aggregate the declared items of those Tasks. Number columns sum known
+numbers and Boolean columns count true values. Dropdown and List columns show
+counts for each option, counting repeated list entries once per owner. An empty
+or incompatible value contributes no measurement. Summary exports support up to
+256 distinct custom metrics. Options of one column share its metric allowance. Each metric has its
 own scale. Unknown totals display `-` in the table and charts, with a key on the
 bar chart. Hover hints and accessible descriptions give the missing-Task count
-for each unknown total.
+for each unknown built-in total.
 The chart control also offers pie charts, one per selected metric. Slices show
 each selected group's share of known positive totals; zero and unknown groups
 remain in the legend without fabricated slices. Percentages describe group

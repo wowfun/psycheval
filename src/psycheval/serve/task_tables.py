@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import quote, unquote
 
 import xlsxwriter
 from fastapi import Depends, FastAPI, Header, Request, Response
@@ -160,13 +163,41 @@ class TaskRowRef(_Request):
     item_key: str | None = None
 
 
+MAX_TASK_EXPORT_ROWS = 100_000
+MAX_TASK_TABLE_COLUMNS = 128
+MAX_CUSTOM_SUMMARY_METRICS = 256
+
+
 class TaskExport(_Request):
     kind: Literal["xlsx", "json"]
     mode: Literal["tasks", "items", "summary"]
-    rows: list[TaskRowRef] = Field(max_length=100_000)
-    columns: list[str] = Field(default_factory=list, max_length=128)
+    rows: list[TaskRowRef] = Field(max_length=MAX_TASK_EXPORT_ROWS)
+    columns: list[str] = Field(default_factory=list, max_length=16_384)
     group_by: str = "overall"
-    comparison_groups: list[str | None] | None = Field(default=None, max_length=100_000)
+    comparison_groups: list[str | None] | None = Field(
+        default=None, max_length=MAX_TASK_EXPORT_ROWS
+    )
+
+    @model_validator(mode="after")
+    def check_column_count(self):
+        if self.mode != "summary" and len(self.columns) > MAX_TASK_TABLE_COLUMNS:
+            raise ValueError(
+                f"Task exports support at most {MAX_TASK_TABLE_COLUMNS} columns"
+            )
+        if self.mode == "summary":
+            metrics = set()
+            for key in self.columns:
+                if key in SUMMARY_COLUMNS:
+                    continue
+                metric = SummaryMetric.parse(key)
+                if metric is None:
+                    raise ValueError("Invalid Task summary metric")
+                metrics.add((metric.item_level, metric.raw_key, metric.kind))
+            if len(metrics) > MAX_CUSTOM_SUMMARY_METRICS:
+                raise ValueError(
+                    f"Task summaries support at most {MAX_CUSTOM_SUMMARY_METRICS} distinct custom metrics"
+                )
+        return self
 
     @field_validator("group_by")
     @classmethod
@@ -227,7 +258,100 @@ SUMMARY_COLUMNS = {
 }
 
 
-def task_summary(rows: list[dict[str, Any]], group_by: str) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class SummaryMetric:
+    column: str
+    raw_key: str
+    item_level: bool
+    kind: str
+    option: str | None
+
+    @classmethod
+    def parse(cls, key):
+        column, _, measure = key.partition("/")
+        kind, separator, option = measure.partition("/")
+        if kind not in ("number", "boolean", "enum", "list"):
+            return None
+        item_level = _item_column(column)
+        if not item_level and not is_custom_column_id(column):
+            return None
+        if separator and (not option or "/" in option or kind not in ("enum", "list")):
+            return None
+        try:
+            label = unquote(option, errors="strict") if separator else None
+        except UnicodeDecodeError:
+            return None
+        if label is not None and quote(label, safe="-_.!~*'()") != option:
+            return None
+        return cls(
+            key,
+            parse_custom_column_id(column.removeprefix("item-")),
+            item_level,
+            kind,
+            label,
+        )
+
+    def title(self, messages):
+        title = self.raw_key
+        if self.item_level:
+            title += f" · {messages['scoring_item']}"
+        return title if self.option is None else f"{title} · {self.option}"
+
+
+def custom_summary_totals(tasks, metrics, defaults):
+    if not metrics:
+        return {}
+    totals = defaults.copy()
+
+    def add_owner(owner, fields):
+        for raw_key, value in (owner.get("custom_metadata") or {}).items():
+            kinds = fields.get(raw_key)
+            if not kinds:
+                continue
+            if isinstance(value, bool):
+                column = kinds.get("boolean", {}).get(None)
+            elif type(value) in (int, float) and math.isfinite(value):
+                column = kinds.get("number", {}).get(None)
+            else:
+                if isinstance(value, str):
+                    options, values = kinds.get("enum", {}), (value,)
+                elif isinstance(value, list):
+                    options = kinds.get("list", {})
+                    values = {v for v in value if isinstance(v, str)} if options else ()
+                else:
+                    continue
+                for option in values:
+                    if column := options.get(option):
+                        totals[column] += 1
+                continue
+            if column:
+                totals[column] = (totals[column] or 0) + value
+
+    for task in tasks:
+        if False in metrics:
+            add_owner(task, metrics[False])
+        if True in metrics:
+            for item in task.get("scoring_items", []):
+                add_owner(item, metrics[True])
+    return totals
+
+
+def task_summary(
+    rows: list[dict[str, Any]], group_by: str, columns=(), comparison_groups=None
+) -> list[dict[str, Any]]:
+    selected = (
+        set(comparison_groups)
+        if comparison_groups is not None and group_by != "overall"
+        else None
+    )
+    metrics, defaults = {}, {}
+    for key in columns:
+        metric = SummaryMetric.parse(key)
+        if metric:
+            fields = metrics.setdefault(metric.item_level, {})
+            kinds = fields.setdefault(metric.raw_key, {})
+            kinds.setdefault(metric.kind, {})[metric.option] = metric.column
+            defaults[metric.column] = None if metric.option is None else 0
     groups: dict[str | None, list[dict[str, Any]]] = {}
     custom_key = (
         parse_custom_column_id(group_by) if is_custom_column_id(group_by) else None
@@ -244,10 +368,21 @@ def task_summary(rows: list[dict[str, Any]], group_by: str) -> list[dict[str, An
         else:
             keys = ["overall" if group_by == "overall" else row.get(group_by)]
         for key in keys:
-            groups.setdefault(key, []).append(row)
+            if selected is None or key in selected:
+                groups.setdefault(key, []).append(row)
+    if len(groups) * len(columns) > MAX_TASK_EXPORT_ROWS * MAX_TASK_TABLE_COLUMNS:
+        raise HarborWorkspaceError(
+            "Task summary exceeds the export size limit; select fewer metrics or groups"
+        )
     result = []
     for group, tasks in groups.items():
-        result.append({"group": group, **task_totals(tasks)})
+        result.append(
+            {
+                "group": group,
+                **task_totals(tasks),
+                **custom_summary_totals(tasks, metrics, defaults),
+            }
+        )
     return result
 
 
@@ -336,6 +471,7 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
                 category=task.get("category"),
                 difficulty=task.get("difficulty"),
                 custom_metadata=custom_metadata,
+                scoring_items=task.get("scoring_items", []),
             )
         if request.mode == "items":
             task_key = (ref.dataset_id, ref.task)
@@ -366,11 +502,9 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
         result.append(row)
     if request.mode != "summary":
         return result
-    summary = task_summary(result, request.group_by)
-    if request.comparison_groups is None or request.group_by == "overall":
-        return summary
-    selected = set(request.comparison_groups)
-    return [group for group in summary if group["group"] in selected]
+    return task_summary(
+        result, request.group_by, request.columns, request.comparison_groups
+    )
 
 
 def _item_column(key: str) -> bool:
@@ -384,6 +518,8 @@ def _valid_export_column(
 ) -> bool:
     if key in definitions:
         return True
+    if mode == "summary":
+        return SummaryMetric.parse(key) is not None
     return (mode in {"tasks", "items"} and is_custom_column_id(key)) or (
         mode == "items" and _item_column(key)
     )
@@ -414,15 +550,13 @@ def build_task_export(
         raise HarborWorkspaceError("Invalid Task export columns")
     filename = f"peval-task-{request.mode}"
     if request.kind == "json":
-        projected = [
-            {_json_export_key(key): row.get(key) for key in columns} for row in rows
-        ]
+        keys = [(key, _json_export_key(key)) for key in columns]
+        projected = [{name: row.get(key) for key, name in keys} for row in rows]
         return (
             (json.dumps(projected, ensure_ascii=False, indent=2) + "\n").encode(),
             "application/json; charset=utf-8",
             filename + ".json",
         )
-    projected = [{key: row.get(key) for key in columns} for row in rows]
     messages = messages_for(locale)
     output = io.BytesIO()
     with xlsxwriter.Workbook(
@@ -437,7 +571,10 @@ def build_task_export(
         )
         body = workbook.add_format({"valign": "top", "text_wrap": True})
         for index, key in enumerate(columns):
-            if _item_column(key):
+            metric = SummaryMetric.parse(key) if request.mode == "summary" else None
+            if metric:
+                title = metric.title(messages)
+            elif _item_column(key):
                 title = f"{parse_custom_column_id(key.removeprefix('item-'))} · {messages['scoring_item']}"
             elif is_custom_column_id(key):
                 title = parse_custom_column_id(key)
@@ -461,9 +598,9 @@ def build_task_export(
                 }
                 else 24,
             )
-        for index, row in enumerate(projected, 1):
+        for index, row in enumerate(rows, 1):
             for column, key in enumerate(columns):
-                value = row[key]
+                value = row.get(key)
                 if key == "group":
                     if request.group_by == "overall":
                         value = messages["summary_overall"]
@@ -490,8 +627,8 @@ def build_task_export(
                     )
                 sheet.write(index, column, value, body)
         sheet.freeze_panes(1, 0)
-        if projected:
-            sheet.autofilter(0, 0, len(projected), len(columns) - 1)
+        if rows:
+            sheet.autofilter(0, 0, len(rows), len(columns) - 1)
     return output.getvalue(), EXCEL_CONTENT_TYPE, filename + ".xlsx"
 
 

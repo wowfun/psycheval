@@ -116,6 +116,17 @@ for (const locale of ["en", "zh-CN"]) {
       await summary.locator("[data-task-summary-toggle]").click();
       await expect(summary.locator('td[data-table-column-key="group"]')).toHaveText(["POK", "OK", locale === "en" ? "Unset" : "未设置"]);
 
+      const metrics = summary.locator(".summary-metric-control");
+      await metrics.locator("summary").click();
+      await expect(metrics.locator("[data-metric-id]:checked")).toHaveCount(4);
+      await metrics.locator('[data-metric-id="meta:priority"]').check();
+      await metrics.locator('[data-metric-id="meta:qa_status"]').check();
+      await metrics.locator("[data-metric-apply]").click();
+      await expect(summary.locator('td[data-table-column-key="meta:priority/number"]')).toHaveText(["2", "2", "-"]);
+      await expect(summary.locator('td[data-table-column-key="meta:qa_status/enum/OK"]')).toHaveText(["0", "1", "0"]);
+      await page.reload();
+      await expect(summary.locator('td[data-table-column-key="meta:qa_status/enum/OK"]')).toHaveText(["0", "1", "0"]);
+
       await page.locator("[data-task-scoring-actions] summary").click();
       const jsonDownload = page.waitForEvent("download");
       await page.locator('[data-task-export="json"]').click();

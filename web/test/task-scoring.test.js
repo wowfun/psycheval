@@ -5,7 +5,7 @@ import { installBrowserDom } from "./support/browser.js";
 
 const browser = installBrowserDom('<script type="application/json" id="peval-i18n">{}</script><script type="application/json" id="peval-render-options">{"mode":"serve","role":"admin"}</script>');
 const { taskColumns, flattenTaskRows, renderTaskTable, taskSearchText } = await import("../../src/psycheval/assets/web/modules/task-table.js");
-const { taskSummary, renderTaskSummary, createTaskSummaryState, taskSummaryExportColumns } = await import("../../src/psycheval/assets/web/modules/task-summary.js");
+const { taskSummary, renderTaskSummary, createTaskSummaryState, taskSummaryExportOptions } = await import("../../src/psycheval/assets/web/modules/task-summary.js");
 const { selectionColumn } = await import("../../src/psycheval/assets/web/modules/data-tables.js");
 test.after(() => browser.cleanup());
 
@@ -97,7 +97,7 @@ test("Task Summary shares group selection, metric ordering and empty states acro
   root.querySelector('[data-metric-id="task_count"]').click();
   root.querySelector('[data-metric-apply]').click();
   assert.deepEqual([...root.querySelectorAll('[data-summary-chart]')].map(node => node.dataset.summaryChart), ["rubric_count", "task_count"]);
-  assert.deepEqual(taskSummaryExportColumns(state).map(column => column.key), ["group", "rubric_count", "task_count", "missing_rubric_count"]);
+  assert.deepEqual(taskSummaryExportOptions(rows, state).columns.map(column => column.key), ["group", "rubric_count", "task_count", "missing_rubric_count"]);
   root.querySelector('[data-group-action="none"]').click();
   root.querySelector('[data-group-apply]').click();
   assert.match(root.textContent, /Select at least one comparison group/);
@@ -121,6 +121,46 @@ test("large instructions stay out of row HTML until hover or keyboard focus", ()
   assert.equal(taskSearchText(rows[0]), taskSearchText({ ...rows[0] }));
   rows[0].task.instruction = "Replacement needle";
   assert.ok(taskSearchText(rows[0]).includes("replacement needle"));
+  root.remove();
+});
+
+test("Task Summary offers non-text Task and item metrics without changing defaults", async () => {
+  const { discoverCustomColumns } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
+  const rows = [
+    row("one", { custom_metadata: { amount: -2, ready: false, stage: "A/B", tags_list: ["a", "a", "b"], note: "free text" },
+      scoring_items: [{ custom_metadata: { amount: 1, stages: ["x", "x"] } }, { custom_metadata: { amount: 3, stages: ["x"] } }] }),
+    row("two", { custom_metadata: { amount: 0.5, ready: true, tags_list: ["b"] }, scoring_items: [] }),
+    { ...row("three", { custom_metadata: {}, scoring_items: [] }), datasetId: "empty" },
+  ];
+  const customColumns = discoverCustomColumns(rows, [{ key: "stage", type: "enum", options: ["A/B", "unused"] }]);
+  const root = document.createElement("section"); document.body.append(root);
+  const state = { ...createTaskSummaryState(), open: true };
+  const draw = () => renderTaskSummary(root, [...rows, rows[0]], state, { onChange: draw, onExport() {}, customColumns });
+  draw();
+  const defaults = [...state.metrics];
+  assert.equal(root.querySelectorAll("[data-metric-id]:checked").length, 4);
+  assert.equal(root.querySelector('[data-metric-id="meta:note"]'), null);
+  assert.ok(root.querySelector('[data-metric-id="item-meta:amount"]'));
+  root.querySelector('[data-metric-action="all"]').click();
+  root.querySelector('[data-metric-apply]').click();
+  const cell = (key, index = 0) => root.querySelectorAll(`td[data-table-column-key="${key}"]`)[index].textContent;
+  assert.equal(cell("meta:amount/number"), "-1.5");
+  assert.equal(cell("meta:ready/boolean"), "1");
+  assert.equal(cell("meta:stage/enum/A%2FB"), "1");
+  assert.equal(cell("meta:stage/enum/unused"), "0");
+  assert.equal(cell("meta:tags_list/list/a"), "1");
+  assert.equal(cell("meta:tags_list/list/b"), "2");
+  assert.equal(cell("item-meta:amount/number"), "4");
+  assert.equal(cell("item-meta:stages/list/x"), "2");
+  assert.equal(cell("item-meta:amount/number", 1), "-");
+  assert.ok(root.querySelector('[data-summary-chart="item-meta:stages/list/x"]'));
+  customColumns.find(col => col.key === "meta:amount").type = "text";
+  draw();
+  assert.equal(root.querySelector('[data-metric-id="meta:amount"]'), null);
+  assert.ok(!state.metrics.includes("meta:amount"));
+  root.querySelector('[data-metric-action="default"]').click();
+  root.querySelector('[data-metric-apply]').click();
+  assert.deepEqual(state.metrics, defaults);
   root.remove();
 });
 

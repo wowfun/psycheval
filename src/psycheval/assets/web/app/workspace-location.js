@@ -76,12 +76,15 @@ function comparisonGroups(value) {
   if (!Array.isArray(value) || value.some(key => key !== null && (typeof key !== "string" || !key || key.includes("\0")))) invalid();
   return [...new Set(value)].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0);
 }
+function datasetSummaryMetric(key) {
+  return DATASET_SUMMARY.metrics.includes(key) || columnKey(key) && /^(?:item-)?meta:[^/]+$/.test(key);
+}
 function datasetSummary(value = {}) {
   object(value, Object.keys(DATASET_SUMMARY));
   const summary = { ...DATASET_SUMMARY, ...value };
   if (!columnKey(summary.group_by) || !["overall", "dataset", "category", "difficulty", "tags"].includes(summary.group_by) && !summary.group_by.startsWith("meta:")) invalid();
   if (!["bar", "pie"].includes(summary.chart_type) || typeof summary.table_open !== "boolean") invalid();
-  if (!Array.isArray(summary.metrics) || !summary.metrics.every(key => DATASET_SUMMARY.metrics.includes(key)) || new Set(summary.metrics).size !== summary.metrics.length) invalid();
+  if (!Array.isArray(summary.metrics) || !summary.metrics.every(datasetSummaryMetric) || new Set(summary.metrics).size !== summary.metrics.length) invalid();
   return { ...summary, metrics: [...summary.metrics], comparison_groups: comparisonGroups(summary.comparison_groups) };
 }
 function summaryState(value = {}) {
