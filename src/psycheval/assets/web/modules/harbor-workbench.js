@@ -1091,7 +1091,6 @@ function renderHarborOverview(surface, { allRows, columns, rows }, { ifChanged =
     selectedKey: selectedOverviewKey(),
     showTrash: workbenchState.showTrash,
     flattened,
-    busy: workbenchState.busy,
     search: workbenchState.search,
     datasetFilter: workbenchState.datasetFilter,
     controls: tableControls(HARBOR_TABLE_ID),
@@ -1332,8 +1331,14 @@ function syncWorkbenchBusyState() {
 function syncWorkbenchBusy(surface = workbenchRoot()) {
   if (!surface) return;
   surface.setAttribute("aria-busy", workbenchState.busy ? "true" : "false");
-  surface.querySelectorAll("[data-table-row-select],[data-table-select-visible]").forEach(control => {
+  surface.querySelectorAll("[data-table-row-select],[data-table-select-visible],[data-column-action=\"edit\"]").forEach(control => {
     control.disabled = workbenchState.busy;
+  });
+  setDisabled(surface, "[data-column-header-action]", workbenchState.busy || !hasWritableDataset());
+  const byKey = new Map(activeCustomColumns().map(col => [col.key, col]));
+  surface.querySelectorAll("[data-column-action=\"delete\"]").forEach(control => {
+    const custom = byKey.get(control.dataset.columnActionTarget);
+    control.disabled = workbenchState.busy || !(custom && (custom.defined || custom.hasWritableData));
   });
 }
 

@@ -1275,6 +1275,9 @@ test("Tasks custom columns support create, inline edit, 412 conflict retry, Colu
     const qaColKey = encodeCustomColumnKey("qa_status");
     assert.ok(document.querySelector(`th[data-table-column="${qaColKey}"]`));
     assert.equal(calls.filter(call => call.path === "/api/harbor/task-metadata-operations").length, 0);
+    // Columns control actions stay enabled immediately after creating an empty custom column.
+    assert.equal(document.querySelector('[data-task-columns-control] [data-column-header-action]').disabled, false);
+    assert.equal(document.querySelector(`[data-task-columns-control] [data-column-action="edit"][data-column-action-target="${qaColKey}"]`).disabled, false);
 
     // WorkBuddy cell is read-only; native cell is editable with enum dropdown.
     const rows = [...document.querySelectorAll("[data-harbor-overview] tbody tr")];
