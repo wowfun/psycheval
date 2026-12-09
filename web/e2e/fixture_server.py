@@ -16,9 +16,9 @@ from psycheval.config import AcpAgent, load_config
 from psycheval.serve.access import ServeAccess
 from psycheval.serve.acp import MAX_ACP_FRAME_BYTES
 from psycheval.serve.api import create_app
-from psycheval.serve.assets import ECHARTS_VERSION, echarts_cache_path
 from psycheval.serve.runtime import ServeRuntime
 from psycheval.state import open_workspace_state
+from web.e2e.seed_echarts import seed_echarts
 
 
 def main() -> None:
@@ -454,17 +454,7 @@ def main() -> None:
             raise ValueError("PEVAL_E2E_ACP_ARGS must be a JSON string array")
         args = tuple(decoded_args)
         store = open_workspace_state(str(root))
-        echarts_package = Path(__file__).resolve().parents[2] / "node_modules/echarts"
-        package = json.loads(
-            (echarts_package / "package.json").read_text(encoding="utf-8")
-        )
-        if package["version"] != ECHARTS_VERSION:
-            raise RuntimeError(
-                "The ECharts test dependency must match the workspace asset version"
-            )
-        chart_asset = echarts_cache_path(store)
-        chart_asset.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(echarts_package / "dist/echarts.min.js", chart_asset)
+        seed_echarts(store)
         runtime = ServeRuntime(
             store,
             load_config(workspace_root=root).validated_update(

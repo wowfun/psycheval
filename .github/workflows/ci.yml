@@ -69,6 +69,36 @@ jobs:
           UV_TOOL_BIN_DIR: .local/source-tool-bin
       - run: uv run --no-sync python scripts/smoke_source_tool.py .local/source-tool-bin/peval skills/peval
 
+  wheel-browser:
+    name: Wheel browser (ubuntu-latest)
+    needs: build-distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - *setup-uv
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22.22.2
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: distribution-check
+          path: .local/wheel-candidate
+      - name: Install the candidate for the browser check
+        run: |
+          uv venv .local/wheel-browser --python 3.12
+          uv pip install --python .local/wheel-browser/bin/python \
+            --constraints .local/wheel-candidate/runtime-constraints.txt .local/wheel-candidate/dist/*.whl
+      - run: pnpm run test:e2e -- web/e2e/acp-wheel.spec.mjs
+        env:
+          PEVAL_WHEEL_PYTHON: ${{ github.workspace }}/.local/wheel-browser/bin/python
+
   build-distribution:
     runs-on: ubuntu-latest
     timeout-minutes: 15

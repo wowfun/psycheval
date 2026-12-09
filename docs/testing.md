@@ -48,6 +48,16 @@ synthetic test success does not establish live-provider acceptance.
 PEVAL_LIVE_OPENCODE=1 pnpm run test:e2e web/e2e/acp-live.spec.mjs
 ```
 
+To check distribution assets and CSP, install the candidate wheel into an empty
+venv outside the checkout. Point `PEVAL_WHEEL_PYTHON` at that venv's interpreter
+and run `pnpm run test:e2e web/e2e/acp-wheel.spec.mjs`. The test starts the
+installed `peval serve` in a temporary home, exercises a synthetic ACP turn and
+captures desktop and mobile screenshots. The Linux web CI job runs this case
+against the wheel from the distribution build, installed into a separate venv.
+To exercise the provider through that
+same wheel, also set `PEVAL_WHEEL_LIVE_MODEL` and supply `DEEPSEEK_API_KEY` in
+the environment. No credential is needed for the synthetic case.
+
 Optional document inspection uses synthetic files and local Judge fixtures:
 
 ```console
