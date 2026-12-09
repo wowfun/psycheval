@@ -935,8 +935,13 @@ class WorkspaceCatalog:
         worker.start()
         return status
 
-    def mutate(self, action: Callable[[], Any]) -> tuple[int, Any]:
-        return self._mutate_with_scope(action, ReconcileScope.full())
+    def mutate(
+        self,
+        action: Callable[[], Any],
+        *,
+        reconcile_scope: ReconcileScope | None = None,
+    ) -> tuple[int, Any]:
+        return self._mutate_with_scope(action, reconcile_scope or ReconcileScope.full())
 
     def mutate_sources(
         self,
@@ -1037,7 +1042,7 @@ class WorkspaceCatalog:
         reconcile_scope: ReconcileScope,
     ) -> None:
         try:
-            if not self._writer_lock.acquire(blocking=False):
+            if not self._writer_lock.acquire(timeout=1.0):
                 raise CatalogBusyError(
                     "serve catalog is busy with another writer operation"
                 )

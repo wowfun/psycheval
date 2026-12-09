@@ -138,6 +138,17 @@ def validate_custom_metadata_value(value: Any) -> Any:
     )
 
 
+def is_editable_custom_metadata_value(value: Any) -> bool:
+    """Return True if an existing [metadata] value is representable in the table editor."""
+    if value is None or isinstance(value, (bool, str, int)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, list):
+        return all(isinstance(item, str) for item in value)
+    return False
+
+
 def _json_safe_value(value: Any, *, depth: int = 0) -> Any:
     if depth > _MAX_METADATA_DEPTH:
         raise ValueError("metadata value exceeds nesting depth limit")

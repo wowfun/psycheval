@@ -8,6 +8,8 @@ from psycheval.serve.visibility import (
     project_detail_payload,
     project_guest_error,
     project_harbor_inventory,
+    project_harbor_task,
+    project_harbor_task_summary,
 )
 
 
@@ -68,6 +70,45 @@ class ServeGuestVisibilityTests(unittest.TestCase):
             },
         )
         self.assertEqual(payload, before)
+        annotator_view = project_harbor_inventory(payload, "annotator")
+        self.assertEqual(
+            annotator_view["datasets"][0]["tasks"][0]["revision"],
+            "private-task-revision",
+        )
+        self.assertNotIn("path", annotator_view["datasets"][0])
+        self.assertNotIn("path", annotator_view["datasets"][0]["tasks"][0])
+        self.assertNotIn("config_path", annotator_view)
+        self.assertEqual(
+            annotator_view["datasets"][0]["tasks"][0]["diagnostics"],
+            [
+                "Missing instruction.md",
+                "request could not be completed",
+                "request could not be completed",
+            ],
+        )
+        task_payload = {
+            "dataset_id": "suite",
+            "format": "harbor",
+            "read_only": False,
+            "task": payload["datasets"][0]["tasks"][0],
+            "tree": [],
+            "default_file_path": "instruction.md",
+        }
+        self.assertNotIn("revision", project_harbor_task(task_payload, "guest")["task"])
+        self.assertEqual(
+            project_harbor_task(task_payload, "annotator")["task"]["revision"],
+            "private-task-revision",
+        )
+        self.assertEqual(
+            project_harbor_task_summary(
+                payload["datasets"][0]["tasks"][0], "annotator"
+            )["revision"],
+            "private-task-revision",
+        )
+        self.assertNotIn(
+            "revision",
+            project_harbor_task_summary(payload["datasets"][0]["tasks"][0], "guest"),
+        )
 
     def test_internal_error_projection_is_generic_for_guests(self) -> None:
         detail = "failed to read /srv/private/workspace/state.db"

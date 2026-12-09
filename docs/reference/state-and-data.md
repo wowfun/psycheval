@@ -16,10 +16,12 @@ Leaderboard visibility rules live in `.peval/collections/job-visibility.json`
 and use a per-Job revision under a shared write lock. A rule follows a managed
 run into its allocated directory and applies across mount aliases of that directory.
 
-The workspace stores custom Task and scoring-item column definitions in
-`.peval/collections/task-columns.json`. A write compares the previous definition
-under a file lock. The Dataset inventory exposes a content revision so open
-clients can detect changes without rescanning Tasks.
+The workspace stores custom Task and scoring-item column definitions (type,
+dropdown options, granularity, and per-column `annotator_editable` permission,
+defaulting to `false`) in `.peval/collections/task-columns.json`. A write
+compares the previous normalized definition under a file lock. The Dataset
+inventory exposes a content revision so open clients can detect changes without
+rescanning Tasks.
 
 Workspace-owned Dataset and Job notes are UTF-8 `notes.md` files under
 `.peval/collections/<dataset|job>/<path-sha256>/`. The identity hashes the

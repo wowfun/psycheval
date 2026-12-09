@@ -1081,6 +1081,7 @@ class HarborWorkspace:
         expected_revision: str,
         overwrite: bool = True,
         item_keys: list[str] | None = None,
+        allow_overwrite_complex: bool = True,
     ) -> dict[str, Any]:
         dataset = self._dataset(dataset_id)
         resolved = self._resolved_dataset(dataset)
@@ -1106,6 +1107,7 @@ class HarborWorkspace:
                 overwrite=overwrite,
                 item_keys=item_keys,
                 max_bytes=TEXT_EDIT_LIMIT,
+                allow_overwrite_complex=allow_overwrite_complex,
             )
         except ValueError as exc:
             raise HarborWorkspaceError(str(exc)) from exc

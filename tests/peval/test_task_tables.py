@@ -1266,3 +1266,351 @@ def test_targeted_task_mutation_never_walks_siblings_and_recovers_errored_or_coa
     finally:
         runtime.close()
         store.close()
+
+
+def test_annotator_custom_metadata_permissions_validation_conflicts_and_projection(
+    tmp_path,
+):
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+    from psycheval.serve.runtime import ServeRuntime
+    from psycheval.state import open_workspace_state
+    from tests.harbor.test_task_scoring import task, write
+
+    config_path = tmp_path / "peval.toml"
+    config_path.write_text('locale = "en"\n', encoding="utf-8")
+    native_root = tmp_path / "native"
+    task(native_root / "alpha")
+    write(native_root / "alpha", "tests/grader.json", '{"custom_checks":["ok"]}')
+    # Seed a discovered key, a string array containing a blank element, and a complex TOML value inside alpha/task.toml.
+    alpha_toml = native_root / "alpha" / "task.toml"
+    alpha_toml.write_text(
+        alpha_toml.read_text(encoding="utf-8")
+        + '\n[metadata]\ndiscovered = "initial"\nlabels = ["a", ""]\ncomplex_col = { nested = 1 }\n',
+        encoding="utf-8",
+    )
+    office_root = _write_workbuddy_bundle(tmp_path / "office")
+    write_workspace_harbor_config(
+        config_path,
+        (
+            HarborDataset(id="native", path=str(native_root)),
+            HarborDataset(id="office", path=str(office_root), format="workbuddy.v1"),
+        ),
+        (),
+    )
+    store = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(store, load_config(workspace_root=tmp_path))
+    try:
+        access = ServeAccess("admin-secret", annotator_password="ann-secret")
+        app = create_app(runtime, access)
+        admin = TestClient(app)
+        annotator = TestClient(app)
+        guest = TestClient(app)
+        origin = {"Origin": "http://testserver"}
+
+        assert (
+            admin.post(
+                "/api/session",
+                json={"role": "admin", "password": "admin-secret"},
+                headers=origin,
+            ).status_code
+            == 200
+        )
+        assert (
+            annotator.post(
+                "/api/session",
+                json={
+                    "role": "annotator",
+                    "user_id": "alice",
+                    "password": "ann-secret",
+                },
+                headers=origin,
+            ).status_code
+            == 200
+        )
+
+        _wait_task_inventory(runtime)
+        alpha_url = "/api/harbor/datasets/native/tasks/alpha/metadata"
+
+        # Annotator receives opaque task revision without host paths; guest omits revision.
+        ann_inv = annotator.get("/api/collections/datasets").json()
+        guest_inv = guest.get("/api/collections/datasets").json()
+        assert str(native_root) not in json.dumps(ann_inv)
+        assert str(office_root) not in json.dumps(ann_inv)
+        ann_alpha = ann_inv["datasets"][0]["tasks"][0]
+        guest_alpha = guest_inv["datasets"][0]["tasks"][0]
+        assert isinstance(ann_alpha.get("revision"), str) and ann_alpha["revision"]
+        assert "revision" not in guest_alpha
+        item_key = ann_alpha["scoring_items"][0]["key"]
+
+        # Admin-only column management & batch endpoints reject annotators.
+        assert (
+            annotator.patch(
+                "/api/harbor/task-columns",
+                json={
+                    "previous": None,
+                    "column": {
+                        "key": "qa",
+                        "type": "text",
+                        "options": [],
+                        "granularity": "task",
+                        "annotator_editable": True,
+                    },
+                },
+                headers=origin,
+            ).status_code
+            == 403
+        )
+        assert (
+            annotator.post(
+                "/api/harbor/task-metadata-operations",
+                json={
+                    "key": "qa",
+                    "value": "OK",
+                    "items": [
+                        {
+                            "dataset_id": "native",
+                            "task": "alpha",
+                            "etag": f'"{ann_alpha["revision"]}"',
+                        }
+                    ],
+                },
+                headers=origin,
+            ).status_code
+            == 403
+        )
+
+        # Undefined / discovered keys reject annotator with 403 metadata-forbidden BEFORE If-Match check.
+        denied_undefined = annotator.patch(
+            alpha_url,
+            json={"key": "discovered", "value": "changed"},
+            headers=origin,
+        )
+        assert denied_undefined.status_code == 403
+        assert denied_undefined.json()["type"] == "urn:peval:problem:metadata-forbidden"
+
+        # Admin creates columns: locked (default False), editable enum/number/boolean/text/list, complex_col, and item-level enum.
+        def define_column(previous, column):
+            resp = admin.patch(
+                "/api/harbor/task-columns",
+                json={"previous": previous, "column": column},
+                headers=origin,
+            )
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        locked_col = {
+            "key": "locked",
+            "granularity": "task",
+            "type": "text",
+            "options": [],
+            "annotator_editable": False,
+        }
+        qa_col = {
+            "key": "qa",
+            "granularity": "task",
+            "type": "enum",
+            "options": ["Pass", "Fail"],
+            "annotator_editable": True,
+        }
+        score_col = {
+            "key": "score_num",
+            "granularity": "task",
+            "type": "number",
+            "options": [],
+            "annotator_editable": True,
+        }
+        flag_col = {
+            "key": "reviewed",
+            "granularity": "task",
+            "type": "boolean",
+            "options": [],
+            "annotator_editable": True,
+        }
+        note_col = {
+            "key": "reviewer_note",
+            "granularity": "task",
+            "type": "text",
+            "options": [],
+            "annotator_editable": True,
+        }
+        tags_col = {
+            "key": "labels",
+            "granularity": "task",
+            "type": "list",
+            "options": [],
+            "annotator_editable": True,
+        }
+        complex_col = {
+            "key": "complex_col",
+            "granularity": "task",
+            "type": "text",
+            "options": [],
+            "annotator_editable": True,
+        }
+        item_qa_col = {
+            "key": "item_qa",
+            "granularity": "item",
+            "type": "enum",
+            "options": ["Yes", "No"],
+            "annotator_editable": True,
+        }
+        for col in (
+            locked_col,
+            qa_col,
+            score_col,
+            flag_col,
+            note_col,
+            tags_col,
+            complex_col,
+            item_qa_col,
+        ):
+            define_column(None, col)
+
+        rev = ann_alpha["revision"]
+        etag_header = lambda r: {**origin, "If-Match": f'"{r}"'}  # noqa: E731
+
+        # Guest is ALWAYS rejected even for annotator_editable columns.
+        assert (
+            guest.patch(
+                alpha_url,
+                json={"key": "qa", "value": "Pass"},
+                headers=etag_header(rev),
+            ).status_code
+            == 403
+        )
+
+        # Locked column (annotator_editable=False) rejects annotator.
+        denied_locked = annotator.patch(
+            alpha_url,
+            json={"key": "locked", "value": "nope"},
+            headers=etag_header(rev),
+        )
+        assert denied_locked.status_code == 403
+        assert denied_locked.json()["type"] == "urn:peval:problem:metadata-forbidden"
+
+        # Cross-granularity enforcement: task column cannot be patched with item_key; item column cannot be patched at task level.
+        assert (
+            annotator.patch(
+                alpha_url,
+                json={"key": "qa", "item_key": item_key, "value": "Pass"},
+                headers=etag_header(rev),
+            ).status_code
+            == 403
+        )
+        assert (
+            annotator.patch(
+                alpha_url,
+                json={"key": "item_qa", "value": "Yes"},
+                headers=etag_header(rev),
+            ).status_code
+            == 403
+        )
+
+        # Server-side strict type & option validation for annotators (422).
+        for bad_payload in (
+            {"key": "qa", "value": "UnknownOption"},
+            {"key": "qa", "value": 123},
+            {"key": "score_num", "value": "42"},
+            {"key": "score_num", "value": True},
+            {"key": "reviewed", "value": "true"},
+            {"key": "reviewed", "value": 1},
+            {"key": "reviewer_note", "value": 99},
+            {"key": "labels", "value": "not-a-list"},
+        ):
+            bad = annotator.patch(alpha_url, json=bad_payload, headers=etag_header(rev))
+            assert bad.status_code == 422, (bad_payload, bad.status_code, bad.text)
+
+        # Complex TOML values cannot be overwritten or cleared by annotators (400).
+        for complex_val in ("overwrite", None):
+            blocked = annotator.patch(
+                alpha_url,
+                json={"key": "complex_col", "value": complex_val},
+                headers=etag_header(rev),
+            )
+            assert blocked.status_code == 400, blocked.text
+
+        # Read-only WorkBuddy dataset rejects annotator even on an annotator_editable column.
+        office_rev = ann_inv["datasets"][1]["tasks"][0]["revision"]
+        assert (
+            annotator.patch(
+                "/api/harbor/datasets/office/tasks/office-one/metadata",
+                json={"key": "qa", "value": "Pass"},
+                headers=etag_header(office_rev),
+            ).status_code
+            == 400
+        )
+
+        # Valid annotator writes succeed with 200, projected task (no admin operation id/Location), and persist to task.toml.
+        for payload in (
+            {"key": "qa", "value": "Pass"},
+            {"key": "score_num", "value": 3.5},
+            {"key": "reviewed", "value": True},
+            {"key": "reviewer_note", "value": "Looks solid"},
+            {"key": "labels", "value": ["clear", "verified"]},
+            {"key": "item_qa", "item_key": item_key, "value": "Yes"},
+        ):
+            resp = annotator.patch(alpha_url, json=payload, headers=etag_header(rev))
+            assert resp.status_code == 200, (payload, resp.text)
+            body = resp.json()
+            assert "id" not in body
+            assert "Location" not in resp.headers
+            assert str(native_root) not in json.dumps(body)
+            assert body["task"]["revision"] != rev
+            rev = body["task"]["revision"]
+            assert resp.headers["ETag"] == f'"{rev}"'
+
+        persisted = tomllib.loads(alpha_toml.read_text(encoding="utf-8"))["metadata"]
+        assert persisted["qa"] == "Pass"
+        assert persisted["score_num"] == 3.5
+        assert persisted["reviewed"] is True
+        assert persisted["reviewer_note"] == "Looks solid"
+        assert persisted["labels"] == ["clear", "verified"]
+        assert persisted["psycheval_scoring_items"][item_key]["item_qa"] == "Yes"
+        assert persisted["complex_col"] == {"nested": 1}
+
+        # Stale revision returns 412 with current ETag; refreshing task detail supplies new revision for retry.
+        stale_rev = rev
+        cleared = annotator.patch(
+            alpha_url,
+            json={"key": "qa", "value": None},
+            headers=etag_header(rev),
+        )
+        assert cleared.status_code == 200, cleared.text
+        rev = cleared.json()["task"]["revision"]
+        assert (
+            "qa"
+            not in tomllib.loads(alpha_toml.read_text(encoding="utf-8"))["metadata"]
+        )
+
+        conflict = annotator.patch(
+            alpha_url,
+            json={"key": "qa", "value": "Fail"},
+            headers=etag_header(stale_rev),
+        )
+        assert conflict.status_code == 412
+        assert conflict.headers["ETag"] == f'"{rev}"'
+        fresh_detail = annotator.get("/api/harbor/datasets/native/tasks/alpha").json()
+        assert fresh_detail["task"]["revision"] == rev
+        retried = annotator.patch(
+            alpha_url,
+            json={"key": "qa", "value": "Fail"},
+            headers=etag_header(fresh_detail["task"]["revision"]),
+        )
+        assert retried.status_code == 200, retried.text
+        rev = retried.json()["task"]["revision"]
+
+        # Admin revoking annotator_editable immediately blocks further annotator edits.
+        define_column(qa_col, {**qa_col, "annotator_editable": False})
+        revoked = annotator.patch(
+            alpha_url,
+            json={"key": "qa", "value": "Pass"},
+            headers=etag_header(rev),
+        )
+        assert revoked.status_code == 403
+        assert revoked.json()["type"] == "urn:peval:problem:metadata-forbidden"
+    finally:
+        runtime.close()
+        store.close()

@@ -154,7 +154,9 @@
 }
 .action-form h3, .action-feedback p { margin:0; }
 .action-form label { display:grid; gap:6px; }
+.action-form label.action-form-check { display:flex; align-items:center; gap:8px; cursor:pointer; }
 .action-form input, .action-form textarea, .action-form select { width:100%; min-width:0; padding:8px; border:1px solid var(--rule); border-radius:6px; background:var(--surface); color:var(--ink); font:13px/1.35 var(--mono); }
+.action-form input[type="checkbox"] { width:16px; height:16px; min-height:16px; padding:0; accent-color:var(--focus); cursor:pointer; flex:none; }
 .action-form select { min-height:36px; cursor:pointer; }
 .action-form .action-form-hint { margin:0; color:var(--muted); font:12px/1.4 var(--sans); }
 .action-form label[hidden], .action-form .action-form-hint[hidden] { display:none; }

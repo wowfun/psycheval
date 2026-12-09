@@ -497,11 +497,22 @@ class ServeRuntime:
         change_type: str,
         source_keys: list[str],
         action: Callable[[], Any],
+        *,
+        reconcile_scope: ReconcileScope | None = None,
+        task_targets: Sequence[dict[str, Any]] | None = None,
+        targeted: bool = False,
     ) -> dict[str, Any]:
-        run, finished = self._task_mutation(change_type, action)
+        run, finished = self._task_mutation(
+            change_type,
+            action,
+            task_targets=task_targets,
+            targeted=targeted or task_targets is not None,
+        )
         try:
             return self._mutate_catalog(
-                change_type, source_keys, lambda: self.catalog.mutate(run)
+                change_type,
+                source_keys,
+                lambda: self.catalog.mutate(run, reconcile_scope=reconcile_scope),
             )
         finally:
             finished()

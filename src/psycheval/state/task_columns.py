@@ -3,10 +3,21 @@
 import hashlib
 import json
 from functools import lru_cache
+from typing import Any
 
 from psycheval.file_access import blocking_file_lease, file_change_stamp
 from psycheval.jobs.storage import read_bytes, safe_path, write_text
 from psycheval.state.collections import CollectionConflict
+
+
+def _normalize_column(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "key": item["key"],
+        "granularity": item.get("granularity", "task"),
+        "type": item["type"],
+        "options": list(item.get("options") or ()),
+        "annotator_editable": bool(item.get("annotator_editable", False)),
+    }
 
 
 class TaskColumns:
@@ -15,35 +26,45 @@ class TaskColumns:
     def __init__(self, workspace):
         self.path = safe_path(workspace, ".peval", "collections", "task-columns.json")
 
-    def _read(self):
-        try:
-            return read_bytes(self.path, self.byte_limit)
-        except FileNotFoundError:
-            return b"[]"
-
     @staticmethod
     @lru_cache(maxsize=32)
-    def _file_revision(path, stamp):
-        return hashlib.sha256(read_bytes(path, TaskColumns.byte_limit)).hexdigest()
+    def _cached_snapshot(path, stamp):
+        raw = read_bytes(path, TaskColumns.byte_limit)
+        columns = tuple(_normalize_column(item) for item in json.loads(raw))
+        return columns, hashlib.sha256(raw).hexdigest()
 
-    def revision(self):
+    def _load(self):
         try:
             stamp = file_change_stamp(self.path)
             if stamp is not None:
-                return self._file_revision(self.path, stamp)
+                return self._cached_snapshot(self.path, stamp)
         except FileNotFoundError:
             pass
-        return hashlib.sha256(b"[]").hexdigest()
+        return (), hashlib.sha256(b"[]").hexdigest()
+
+    def revision(self):
+        return self._load()[1]
 
     def snapshot(self):
-        raw = self._read()
+        columns, digest = self._load()
         return {
-            "task_columns": json.loads(raw),
-            "task_columns_revision": hashlib.sha256(raw).hexdigest(),
+            "task_columns": [_normalize_column(item) for item in columns],
+            "task_columns_revision": digest,
         }
 
+    def find(self, key: str, granularity: str = "task") -> dict[str, Any] | None:
+        columns, _ = self._load()
+        for item in columns:
+            if item["key"] == key and item["granularity"] == granularity:
+                return _normalize_column(item)
+        return None
+
     def update(self, previous, column):
-        identity = column or previous
+        normalized_previous = (
+            _normalize_column(previous) if previous is not None else None
+        )
+        normalized_column = _normalize_column(column) if column is not None else None
+        identity = normalized_column or normalized_previous
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with blocking_file_lease(self.path.with_suffix(".lock"), label="Task columns"):
             snapshot = self.snapshot()
@@ -58,18 +79,18 @@ class TaskColumns:
                 None,
             )
             current = columns[index] if index is not None else None
-            if current == column:
+            if current == normalized_column:
                 return snapshot
-            if current != previous:
+            if current != normalized_previous:
                 raise CollectionConflict(
                     "Column definition changed; reopen it to review the current definition"
                 )
-            if column is None:
+            if normalized_column is None:
                 columns.pop(index)
             elif index is None:
-                columns.append(column)
+                columns.append(normalized_column)
             else:
-                columns[index] = column
+                columns[index] = normalized_column
             text = (
                 json.dumps(columns, ensure_ascii=False, indent=2, allow_nan=False)
                 + "\n"

@@ -30,6 +30,7 @@ function customTaskColumn(col, { editCustomMetadata, canEditCustomMetadata, cust
     rawKey: col.rawKey,
     customColumn: col,
     label: col.label,
+    description: col.annotatorEditable ? t("task_custom_annotator_editable_badge", "Annotators can edit") : "",
     valueType,
     numeric: col.type === "number",
     sortable: col.type !== "list",

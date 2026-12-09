@@ -169,9 +169,12 @@ drafts. Double-click a Task cell to rename it, select rows to archive, restore o
 permanently delete them, and use **Sync manifest** only when `dataset.toml` should
 be updated.
 
-In the Tasks table, administrators can open **Columns** and create a custom
-column. Leave the default blank to share the column and its options without
-writing values into Tasks. Other users see it on the next automatic refresh.
+In the Tasks table, administrators can open **Columns** to create, edit, or
+delete custom columns. Leave the default blank to share the column and its
+options without writing values into Tasks, and enable **Allow annotators to edit
+cells** when signed-in annotators should be able to fill or update cells in that
+column on writable native Harbor Datasets. Other users see definition and
+permission updates on the next automatic refresh.
 In **Task Summary → Metrics**, select a custom Task or scoring-item column to
 sum numbers, count true values, or count each dropdown option or list entry.
 **Restore defaults** returns to Tasks, Rules, Rubrics, and Scoring items.

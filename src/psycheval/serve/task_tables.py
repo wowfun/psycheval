@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -31,12 +32,15 @@ from psycheval.harbor.task_metadata import (
 )
 from psycheval.harbor.task_resources import task_totals
 from psycheval.i18n import messages_for
+from psycheval.serve.access import ADMIN_ROLE, ANNOTATOR_ROLE, SessionIdentity
 from psycheval.serve.api_access import (
     ADMIN_ACCESS,
+    ANNOTATOR_ACCESS,
     GUEST_ACCESS,
     access,
     mutation_guard,
     require_admin,
+    require_annotator,
     role_for,
 )
 from psycheval.serve.api_http import (
@@ -54,6 +58,7 @@ from psycheval.serve.harbor_workspace import HarborWorkspaceError, config_revisi
 from psycheval.serve.summary_xlsx import EXCEL_CONTENT_TYPE
 from psycheval.serve.visibility import (
     project_harbor_inventory,
+    project_harbor_task_summary,
     project_harbor_text_file,
 )
 from psycheval.state.catalog import ReconcileScope
@@ -83,6 +88,7 @@ class TaskColumnDefinition(_Request):
     granularity: Literal["task", "item"] = "task"
     type: Literal["text", "enum", "number", "boolean", "list"]
     options: list[str] = Field(default_factory=list)
+    annotator_editable: bool = False
 
     @model_validator(mode="after")
     def valid_options(self):
@@ -632,6 +638,33 @@ def build_task_export(
     return output.getvalue(), EXCEL_CONTENT_TYPE, filename + ".xlsx"
 
 
+TASK_TABLE_INVALIDATIONS = "tasks,dataset-registry"
+
+
+def _validate_annotator_column_value(value: Any, column: Mapping[str, Any]) -> None:
+    if value is None:
+        return
+    column_type = column["type"]
+    if column_type == "enum":
+        if not isinstance(value, str) or value not in (column.get("options") or ()):
+            raise ProblemException(
+                422, "Choose an allowed dropdown option, or clear the value"
+            )
+        return
+    if column_type == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ProblemException(422, "Custom number column requires a finite number")
+        return
+    expected_types: dict[str, tuple[type, str]] = {
+        "text": (str, "Custom text column requires a text value"),
+        "boolean": (bool, "Custom boolean column requires a boolean value"),
+        "list": (list, "Custom list column requires a list of strings"),
+    }
+    expected_type, message = expected_types[column_type]
+    if not isinstance(value, expected_type):
+        raise ProblemException(422, message)
+
+
 def register_task_table_routes(app: FastAPI) -> None:
     base = "/api/harbor/datasets/{dataset_id}/tasks/{task}"
 
@@ -694,22 +727,39 @@ def register_task_table_routes(app: FastAPI) -> None:
                 "Location": f"/api/operations/{operation.operation_id}",
                 "Retry-After": "1",
                 "ETag": etag(config_revision(runtime.store.paths.config_path)),
-                "X-Peval-Invalidations": "tasks,dataset-registry",
+                "X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS,
             },
         )
 
     @app.patch(
         base + "/metadata",
-        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+        dependencies=[Depends(mutation_guard)],
     )
-    @access(ADMIN_ACCESS)
+    @access(ANNOTATOR_ACCESS)
     def patch_task_metadata(
         request: Request,
         dataset_id: str,
         task: str,
         body: TaskMetadataPatch,
+        identity: Annotated[SessionIdentity, Depends(require_annotator)],
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ):
+        def authorize_annotator() -> None:
+            if identity.role != ANNOTATOR_ROLE:
+                return
+            granularity = "item" if body.item_key is not None else "task"
+            column = TaskColumns(request.app.state.runtime.store.paths.root).find(
+                body.key, granularity
+            )
+            if not column or not column.get("annotator_editable"):
+                raise ProblemException(
+                    403,
+                    "Custom column is administrator-only",
+                    slug="metadata-forbidden",
+                )
+            _validate_annotator_column_value(body.value, column)
+
+        authorize_annotator()
         runtime = writable_runtime(request)
         current_revision = harbor_workspace(runtime.store, runtime).task_revision(
             dataset_id, task
@@ -717,6 +767,7 @@ def register_task_table_routes(app: FastAPI) -> None:
         expected = expect_revision(if_match, current_revision)
 
         def update():
+            authorize_annotator()
             library = harbor_workspace(runtime.store, runtime)
             summary = library.set_task_metadata(
                 dataset_id,
@@ -726,17 +777,37 @@ def register_task_table_routes(app: FastAPI) -> None:
                 expected_revision=expected,
                 overwrite=True,
                 item_keys=[body.item_key] if body.item_key is not None else None,
+                allow_overwrite_complex=identity.role == ADMIN_ROLE,
             )
             return library.commented_task(dataset_id, task, summary)
 
+        scope = ReconcileScope.datasets((dataset_id,))
+        targets = [{"dataset_id": dataset_id, "dirty": (task,)}]
+        if identity.role != ADMIN_ROLE:
+            result = runtime.mutate(
+                "harbor-task-metadata",
+                [],
+                update,
+                reconcile_scope=scope,
+                task_targets=targets,
+            )
+            updated_task = result["result"]
+            return json_response(
+                {"task": project_harbor_task_summary(updated_task, identity.role)},
+                status=200,
+                headers={
+                    "ETag": etag(str(updated_task["revision"])),
+                    "X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS,
+                },
+            )
         result = runtime.mutate_with_background_reconcile(
             "harbor-task-metadata",
             update,
-            reconcile_scope=ReconcileScope.datasets((dataset_id,)),
-            task_targets=[{"dataset_id": dataset_id, "dirty": (task,)}],
+            reconcile_scope=scope,
+            task_targets=targets,
         )
-        operation = runtime.operation(result["operation"]["operation_id"])
         updated_task = result["result"]
+        operation = runtime.operation(result["operation"]["operation_id"])
         return json_response(
             {**operation_payload(operation), "task": updated_task},
             status=202,
@@ -744,7 +815,7 @@ def register_task_table_routes(app: FastAPI) -> None:
                 "Location": f"/api/operations/{operation.operation_id}",
                 "Retry-After": "1",
                 "ETag": etag(str(updated_task["revision"])),
-                "X-Peval-Invalidations": "tasks,dataset-registry",
+                "X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS,
             },
         )
 
@@ -795,7 +866,7 @@ def register_task_table_routes(app: FastAPI) -> None:
         )
         return operation_response(
             operation,
-            headers={"X-Peval-Invalidations": "tasks,dataset-registry"},
+            headers={"X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS},
         )
 
     @app.post(base + "/preview", dependencies=[Depends(mutation_guard)])

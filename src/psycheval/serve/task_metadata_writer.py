@@ -13,6 +13,7 @@ from tomlkit.items import Comment
 from psycheval.harbor.task_metadata import (
     ITEM_METADATA_TABLE,
     extract_custom_metadata,
+    is_editable_custom_metadata_value,
     validate_custom_metadata_key,
     validate_custom_metadata_value,
 )
@@ -43,6 +44,7 @@ def update_task_toml_metadata(
     overwrite: bool = True,
     item_keys: list[str] | None = None,
     max_bytes: int = 2 * 1024 * 1024,
+    allow_overwrite_complex: bool = True,
 ) -> tuple[bytes, bool]:
     """Update or remove one custom [metadata] key while preserving TOML formatting.
 
@@ -71,6 +73,17 @@ def update_task_toml_metadata(
         document["metadata"] = metadata
 
     def apply(table) -> bool:
+        if validated_key in table:
+            existing = table[validated_key]
+            raw_existing = (
+                existing.unwrap() if hasattr(existing, "unwrap") else existing
+            )
+            if not allow_overwrite_complex and not is_editable_custom_metadata_value(
+                raw_existing
+            ):
+                raise ValueError(
+                    "This value cannot be edited from the table; an administrator must update task.toml"
+                )
         if validated_value is None:
             if validated_key not in table:
                 return False

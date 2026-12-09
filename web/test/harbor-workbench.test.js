@@ -1769,3 +1769,191 @@ test("canceling inline editors flushes deferred updates, focused dataset search 
     globalThis.fetch = previousFetch;
   }
 });
+
+test("annotators can inline-edit only annotator_editable custom columns, handle 412/403, and never poll admin operations", async () => {
+  const { encodeCustomColumnKey } = await import("../../src/psycheval/assets/web/modules/task-custom-columns.js");
+  const { RENDER_OPTIONS } = await import("../../src/psycheval/assets/web/modules/shared.js");
+  const previousFetch = globalThis.fetch;
+  const previousRole = RENDER_OPTIONS.role;
+  const previousAuth = RENDER_OPTIONS.authentication_enabled;
+  window.localStorage.clear();
+  harbor.workbenchState.taskColumns = { layout: null, draft: null, search: "" };
+  harbor.workbenchState.taskItemColumns = { layout: null, draft: null, search: "" };
+  harbor.workbenchState.showTrash = false;
+  harbor.workbenchState.flattened = false;
+  harbor.workbenchState.search = "";
+  harbor.workbenchState.datasetFilter = null;
+  harbor.workbenchState.taskSelection.clear();
+  harbor.workbenchState.busy = false;
+
+  const calls = [];
+  let rev = "ann-r1";
+  let qaValue = null;
+  let itemReview = null;
+  let forceConflict = false;
+  let forceRevoked = false;
+  let definitions = [
+    { key: "qa_status", granularity: "task", type: "enum", options: ["Pass", "Fail"], annotator_editable: true },
+    { key: "admin_only", granularity: "task", type: "text", options: [], annotator_editable: false },
+    { key: "item_review", granularity: "item", type: "text", options: [], annotator_editable: true },
+  ];
+  const itemKey = "grader.json::custom_checks[0]";
+  const buildTask = () => ({
+    ...task("valid-task", "valid", rev),
+    custom_metadata: {
+      ...(qaValue ? { qa_status: qaValue } : {}),
+      discovered: "readonly",
+    },
+    scoring_items: [
+      {
+        key: itemKey,
+        id: "check-1",
+        type: "rule",
+        path: "tests/grader.json",
+        custom_metadata: itemReview ? { item_review: itemReview } : {},
+      },
+    ],
+  });
+  const currentInventory = () => ({
+    task_columns: definitions,
+    task_columns_revision: JSON.stringify(definitions),
+    generation: 2,
+    datasets: [
+      { id: "pbench", format: "harbor", read_only: false, tasks: [buildTask()], trash: [] },
+      {
+        id: "office",
+        format: "workbuddy.v1",
+        read_only: true,
+        tasks: [{ ...task("office-task", "registered", "off-r1"), custom_metadata: {} }],
+        trash: [],
+      },
+    ],
+  });
+
+  globalThis.fetch = async (path, options = {}) => {
+    const method = options.method || "GET";
+    const body = options.body ? JSON.parse(String(options.body)) : null;
+    calls.push({ path: String(path), method, body, ifMatch: options.headers?.["If-Match"] });
+    if (path === "/api/collections/datasets") {
+      return new Response(JSON.stringify(currentInventory()));
+    }
+    if (String(path).endsWith("/tasks/valid-task/metadata") && method === "PATCH") {
+      if (forceRevoked) {
+        definitions = definitions.map(col => col.key === "qa_status" ? { ...col, annotator_editable: false } : col);
+        return new Response(
+          JSON.stringify({ type: "urn:peval:problem:metadata-forbidden", detail: "Custom column is administrator-only" }),
+          { status: 403 },
+        );
+      }
+      if (forceConflict) {
+        forceConflict = false;
+        rev = "ann-r2";
+        qaValue = "Pass";
+        return new Response(
+          JSON.stringify({ detail: "resource changed; refresh before saving" }),
+          { status: 412, headers: { ETag: '"ann-r2"' } },
+        );
+      }
+      rev = rev === "ann-r2" ? "ann-r3" : "ann-r4";
+      if (body.item_key) itemReview = body.value;
+      else qaValue = body.value;
+      return new Response(
+        JSON.stringify({ task: buildTask() }),
+        { status: 200, headers: { ETag: `"${rev}"` } },
+      );
+    }
+    if (String(path).endsWith("/tasks/valid-task")) {
+      return new Response(JSON.stringify({ ...detail, task: buildTask() }));
+    }
+    return new Response(JSON.stringify({}));
+  };
+
+  try {
+    // First check as admin that Columns control shows annotator badge & edit modal sends annotator_editable.
+    RENDER_OPTIONS.role = "admin";
+    RENDER_OPTIONS.authentication_enabled = true;
+    harbor.workbenchState.inventory = currentInventory();
+    harbor.renderHarborWorkbench();
+    const qaColKey = encodeCustomColumnKey("qa_status");
+    assert.match(
+      document.querySelector(`[data-task-columns-control] [data-column-row="${qaColKey}"]`).textContent,
+      /Annotators can edit/,
+    );
+
+    // Switch to annotator role.
+    RENDER_OPTIONS.role = "annotator";
+    harbor.renderHarborWorkbench();
+
+    // No create/edit/delete column controls for annotators.
+    assert.equal(document.querySelector("[data-task-columns-control] [data-column-header-action]"), null);
+    assert.equal(document.querySelector("[data-task-columns-control] [data-column-action]"), null);
+
+    const rows = [...document.querySelectorAll("[data-harbor-overview] tbody tr")];
+    const qaCell = rows[0].querySelector(`td[data-table-column-key="${qaColKey}"]`);
+    const lockedCell = rows[0].querySelector(`td[data-table-column-key="${encodeCustomColumnKey("admin_only")}"]`);
+    const discoveredCell = rows[0].querySelector(`td[data-table-column-key="${encodeCustomColumnKey("discovered")}"]`);
+    const officeCell = rows[1].querySelector(`td[data-table-column-key="${qaColKey}"]`);
+
+    // Locked, discovered, and read-only WorkBuddy cells are NOT editable for annotators.
+    for (const cell of [lockedCell, discoveredCell, officeCell]) {
+      assert.ok(cell);
+      cell.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+      assert.equal(cell.querySelector(".table-cell-editor-control"), null);
+    }
+
+    // Annotator-editable column supports 412 conflict preview + retry and returns 200 without /api/operations polling.
+    forceConflict = true;
+    qaCell.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    const select = qaCell.querySelector("select.table-cell-editor-control");
+    assert.ok(select);
+    select.value = "Fail";
+    select.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick(); await tick();
+    assert.match(qaCell.querySelector(".table-cell-editor-status").textContent, /resource changed/);
+    assert.match(qaCell.querySelector(".table-cell-editor-status pre").textContent, /Pass/);
+
+    select.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick(); await tick();
+    assert.equal(qaValue, "Fail");
+    assert.equal(calls.filter(c => c.path.startsWith("/api/operations/")).length, 0);
+
+    // Flattened view allows editing item-level annotator_editable custom column.
+    harbor.workbenchState.flattened = true;
+    harbor.renderHarborWorkbench();
+    const itemColKey = encodeCustomColumnKey("item_review", "item");
+    const itemCell = document.querySelector(`[data-harbor-overview] tbody tr td[data-table-column-key="${itemColKey}"]`);
+    assert.ok(itemCell);
+    itemCell.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    const itemInput = itemCell.querySelector(".table-cell-editor-control");
+    assert.ok(itemInput);
+    itemInput.value = "checked";
+    itemInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick(); await tick();
+    assert.equal(itemReview, "checked");
+
+    // Mid-edit 403 metadata-forbidden shows inline error without reload and refreshes inventory to make cell read-only.
+    harbor.workbenchState.flattened = false;
+    harbor.renderHarborWorkbench();
+    forceRevoked = true;
+    const qaCellAgain = document.querySelector(`[data-harbor-overview] tbody tr td[data-table-column-key="${qaColKey}"]`);
+    qaCellAgain.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    const selectAgain = qaCellAgain.querySelector("select.table-cell-editor-control");
+    selectAgain.value = "Pass";
+    selectAgain.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick(); await tick();
+    assert.match(qaCellAgain.querySelector(".table-cell-editor-status").textContent, /administrator-only/);
+    selectAgain.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await tick(); await tick();
+    const lockedAfterRefresh = document.querySelector(`[data-harbor-overview] tbody tr td[data-table-column-key="${qaColKey}"]`);
+    lockedAfterRefresh.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    assert.equal(lockedAfterRefresh.querySelector(".table-cell-editor-control"), null);
+  } finally {
+    RENDER_OPTIONS.role = previousRole;
+    RENDER_OPTIONS.authentication_enabled = previousAuth;
+    harbor.workbenchState.flattened = false;
+    harbor.workbenchState.taskColumns = { layout: null, draft: null, search: "" };
+    harbor.workbenchState.taskItemColumns = { layout: null, draft: null, search: "" };
+    window.localStorage.clear();
+    globalThis.fetch = previousFetch;
+  }
+});

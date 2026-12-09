@@ -21,7 +21,7 @@ import { beginFeedback, pageFeedback, savedContentPreview } from "./action-feedb
 import { openActionForm } from "./action-form.js";
 import { createCommentDisclosure, applyScoringCommentsToTask, createScoringCommentActions, openCommentsModal } from "./comments-ui.js";
 import { watchOperation } from "./operation-feedback.js";
-import { RENDER_OPTIONS, adminMode, browserStorage, canAnnotate, esc, formatMessage, listValue, t } from "./shared.js";
+import { RENDER_OPTIONS, adminMode, annotatorMode, browserStorage, canAnnotate, esc, formatMessage, listValue, t } from "./shared.js";
 import { filterActive, filterableColumns, applyDataTableControls, applyDataTableFilters, sortDataTableRows, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls } from "./data-tables.js";
 import { serveApi, serveEtag } from "./http.js";
 import { disposeMainDetail, openMainDetail } from "./main-detail.js";
@@ -475,9 +475,11 @@ function rowDiagnostics(row) {
 
 function columnDefinition(custom) {
   return custom.defined
-    ? { key: custom.rawKey, granularity: custom.granularity || "task", type: custom.type, options: custom.options }
+    ? { key: custom.rawKey, granularity: custom.granularity || "task", type: custom.type, options: custom.options, annotator_editable: Boolean(custom.annotatorEditable) }
     : null;
 }
+
+function canEditCustomColumn(col) { return adminMode() || (annotatorMode() && Boolean(col?.annotatorEditable)); }
 
 async function saveColumnDefinition(previous, column) {
   const snapshot = await serveApi("/api/harbor/task-columns", { method: "PATCH", body: { previous, column } });
@@ -661,7 +663,7 @@ function sameCustomValue(left, right) {
 }
 
 async function commitTaskMetadataCell(row, col, rawInput) {
-  if (!adminMode() || row?.kind !== "task" || datasetIsReadOnly(row.dataset)) {
+  if (row?.kind !== "task" || datasetIsReadOnly(row.dataset)) {
     throw new Error(t("harbor_dataset_read_only", "Dataset is read-only"));
   }
   if (rawInput === UNCHANGED_METADATA_SENTINEL) return;
@@ -709,6 +711,8 @@ async function commitTaskMetadataCell(row, col, rawInput) {
       } catch (refreshError) {
         error.message += ` (${refreshError.message})`;
       }
+    } else if (error.status === 403 && error.problem?.type === "urn:peval:problem:metadata-forbidden") {
+      void refreshHarborInventory({ quiet: true, skipGuard: true, preserveTaskDetail: true, skipTaskReload: true });
     }
     throw error;
   }
@@ -731,13 +735,13 @@ async function openCreateCustomColumn(opener = document.activeElement) {
       return { selected: count(selectedEditable), visible: count(visibleEditable), readOnly };
     },
     opener,
-    async onSubmit({ key, type, options, defaultValue, scope, granularity = "task" }) {
+    async onSubmit({ key, type, options, annotatorEditable, defaultValue, scope, granularity = "task" }) {
       const columnKey = encodeCustomColumnKey(key, granularity);
       const targets = defaultValue === null ? [] : metadataTargets(scope === "selected" ? selectedEditable : visibleEditable, granularity);
       if (defaultValue !== null && !targets.length) throw new Error(t("no_scoring_items", "No matching scoring items"));
       setWorkbenchBusy(true);
       try {
-        await saveColumnDefinition(null, { key, type, options, granularity });
+        await saveColumnDefinition(null, { key, type, options, granularity, annotator_editable: Boolean(annotatorEditable) });
         ensureColumnVisibleInLayouts(columnKey);
         if (granularity === "item" && !workbenchState.flattened) {
           workbenchState.flattened = true;
@@ -773,8 +777,8 @@ async function openEditCustomColumn(custom, opener = document.activeElement) {
     mode: "edit",
     column: custom,
     opener,
-    async onSubmit({ key, type, options }) {
-      await saveColumnDefinition(columnDefinition(custom), { key, type, options, granularity: custom.granularity || "task" });
+    async onSubmit({ key, type, options, annotatorEditable }) {
+      await saveColumnDefinition(columnDefinition(custom), { key, type, options, granularity: custom.granularity || "task", annotator_editable: Boolean(annotatorEditable) });
       renderHarborWorkbench();
       return true;
     },
@@ -840,7 +844,7 @@ async function deleteCustomColumn(custom) {
 
 function harborColumns() {
   const canEditRuleCount = row => adminMode() && registryManager?.ready && row.kind === "task" && row.dataset.format === "workbuddy.v1";
-  const canEditCustomMetadata = (row, col) => adminMode() && row.kind === "task" && !datasetIsReadOnly(row.dataset) && col.type !== "readonly" && (col.granularity !== "item" || Boolean(row.scoringItem));
+  const canEditCustomMetadata = (row, col) => canEditCustomColumn(col) && row.kind === "task" && !datasetIsReadOnly(row.dataset) && col.type !== "readonly" && (col.granularity !== "item" || Boolean(row.scoringItem));
   return taskColumns({
     scoring: !workbenchState.showTrash,
     flattened: workbenchState.flattened,

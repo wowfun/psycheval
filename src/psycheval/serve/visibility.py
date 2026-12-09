@@ -5,7 +5,7 @@ import re
 from pathlib import PurePosixPath
 from typing import Any
 
-from psycheval.serve.access import ADMIN_ROLE
+from psycheval.serve.access import ADMIN_ROLE, ANNOTATOR_ROLE
 
 CATALOG_PRIVATE_FIELDS = {
     "artifact_dir",
@@ -130,7 +130,9 @@ def project_harbor_inventory(payload: dict[str, Any], role: str) -> dict[str, An
             if key in payload
         },
         "datasets": [
-            _project_harbor_dataset(item) for item in datasets if isinstance(item, dict)
+            _project_harbor_dataset(item, role)
+            for item in datasets
+            if isinstance(item, dict)
         ]
         if isinstance(datasets, list)
         else [],
@@ -147,7 +149,9 @@ def project_harbor_task(payload: dict[str, Any], role: str) -> dict[str, Any]:
         "dataset_id": str(payload.get("dataset_id") or ""),
         "format": str(payload.get("format") or "harbor"),
         "read_only": bool(payload.get("read_only")),
-        "task": _project_harbor_task_summary(task) if isinstance(task, dict) else {},
+        "task": _project_harbor_task_summary(task, role)
+        if isinstance(task, dict)
+        else {},
         "tree": [_project_harbor_file(item) for item in tree if isinstance(item, dict)]
         if isinstance(tree, list)
         else [],
@@ -157,6 +161,12 @@ def project_harbor_task(payload: dict[str, Any], role: str) -> dict[str, Any]:
             else None
         ),
     }
+
+
+def project_harbor_task_summary(value: dict[str, Any], role: str) -> dict[str, Any]:
+    if role == ADMIN_ROLE:
+        return value
+    return _project_harbor_task_summary(value, role)
 
 
 def project_harbor_text_file(payload: dict[str, Any], role: str) -> dict[str, Any]:
@@ -252,7 +262,7 @@ def project_guest_error(status: int, message: str, role: str) -> str:
     return "internal server error"
 
 
-def _project_harbor_dataset(value: dict[str, Any]) -> dict[str, Any]:
+def _project_harbor_dataset(value: dict[str, Any], role: str) -> dict[str, Any]:
     tasks = value.get("tasks")
     return {
         **{
@@ -269,7 +279,7 @@ def _project_harbor_dataset(value: dict[str, Any]) -> dict[str, Any]:
         "format": str(value.get("format") or "harbor"),
         "read_only": bool(value.get("read_only")),
         "tasks": [
-            _project_harbor_task_summary(item)
+            _project_harbor_task_summary(item, role)
             for item in tasks
             if isinstance(item, dict)
         ]
@@ -278,8 +288,9 @@ def _project_harbor_dataset(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _project_harbor_task_summary(value: dict[str, Any]) -> dict[str, Any]:
+def _project_harbor_task_summary(value: dict[str, Any], role: str) -> dict[str, Any]:
     diagnostics = value.get("diagnostics")
+    extra_keys = ("revision",) if role == ANNOTATOR_ROLE else ()
     return {
         **{
             key: value[key]
@@ -303,6 +314,7 @@ def _project_harbor_task_summary(value: dict[str, Any]) -> dict[str, Any]:
                 "task_comments",
                 "scoring_comments",
                 "scoring_comment_count",
+                *extra_keys,
             )
             if key in value
         },

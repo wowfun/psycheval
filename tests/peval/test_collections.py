@@ -210,7 +210,13 @@ def test_task_columns_publish_empty_definitions_and_reject_stale_edits(
     url = "/api/harbor/task-columns"
     datasets = "/api/collections/datasets"
     before = guest.get(datasets + "/status").json()
-    col = {"key": "qa", "type": "enum", "options": ["OK", "NOK"], "granularity": "task"}
+    col = {
+        "key": "qa",
+        "type": "enum",
+        "options": ["OK", "NOK"],
+        "granularity": "task",
+        "annotator_editable": False,
+    }
     item_col = {**col, "granularity": "item"}
     create = {"previous": None, "column": col}
     assert guest.patch(url, json=create).status_code == 403
@@ -233,14 +239,42 @@ def test_task_columns_publish_empty_definitions_and_reject_stale_edits(
         != status["task_columns_revision"]
         == view["task_columns_revision"]
     )
-    changed = {**col, "options": ["YES", "NO"]}
+    changed = {**col, "options": ["YES", "NO"], "annotator_editable": True}
     assert (
         admin.patch(url, json={"previous": col, "column": changed}).status_code == 200
     )
+    assert guest.get(datasets).json()["task_columns"][0]["annotator_editable"] is True
     assert admin.patch(url, json={"previous": col, "column": None}).status_code == 409
     assert admin.patch(url, json={"previous": changed, "column": None}).json()[
         "task_columns"
     ] == [item_col]
+    # Legacy task-columns.json entries without annotator_editable normalize to False and stay editable without spurious 409.
+    legacy_path = (
+        runtime.store.paths.root / ".peval" / "collections" / "task-columns.json"
+    )
+    legacy_path.write_text(
+        json.dumps(
+            [{"key": "legacy", "granularity": "task", "type": "text", "options": []}]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    legacy_before = {
+        "key": "legacy",
+        "granularity": "task",
+        "type": "text",
+        "options": [],
+        "annotator_editable": False,
+    }
+    legacy_after = {**legacy_before, "annotator_editable": True}
+    assert guest.get(datasets).json()["task_columns"] == [legacy_before]
+    assert (
+        admin.patch(
+            url, json={"previous": legacy_before, "column": legacy_after}
+        ).status_code
+        == 200
+    )
+    assert guest.get(datasets).json()["task_columns"] == [legacy_after]
     assert (
         admin.patch(
             url, json={"previous": None, "column": {**col, "key": "category"}}

@@ -329,3 +329,99 @@ test("Scoring-item custom columns retain separate values within a Task", async (
 
   } finally { await stopFixture(fixture); }
 });
+
+test("Tasks custom columns (annotator): admin grants and revokes cell edit permission with task.toml persistence", async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  const fixture = await startFixture({
+    PEVAL_E2E_TASK_SCORING: "1",
+    PEVAL_E2E_PASSWORD: "admin-secret",
+    PEVAL_E2E_ANNOTATOR_PASSWORD: "ann-secret",
+    PYTHONPATH: process.cwd(),
+  });
+  let annotatorContext;
+  try {
+    const headers = { Origin: fixture.origin };
+    expect((await page.request.post(`${fixture.origin}/api/session`, {
+      headers,
+      data: { role: "admin", password: "admin-secret" },
+    })).ok()).toBeTruthy();
+
+    await page.goto(`${fixture.origin}/datasets`);
+    const adminTable = page.locator("[data-harbor-overview]");
+    await expect(adminTable.locator("tbody tr")).toHaveCount(3);
+
+    // 1. Admin creates a dropdown column (default admin-only).
+    const adminColumns = page.locator("[data-task-columns-control]");
+    await adminColumns.locator(".column-control > summary").click();
+    await adminColumns.locator("[data-column-header-action]").click();
+    const createForm = page.locator('[data-custom-column-form="create"]');
+    await createForm.locator('input[name="key"]').fill("review_status");
+    await createForm.locator('select[name="type"]').selectOption("enum");
+    await createForm.locator('textarea[name="options"]').fill("Approved\nNeeds fix");
+    await expect(createForm.locator('input[name="annotator_editable"]')).not.toBeChecked();
+    await createForm.locator('button[type="submit"]').click();
+    await expect(createForm).toHaveCount(0);
+    await expect(adminTable.locator('th[data-table-column="meta:review_status"]')).toBeVisible();
+
+    // 2. Annotator signs in and sees the column read-only while annotator_editable is false.
+    annotatorContext = await browser.newContext();
+    const annotator = await annotatorContext.newPage();
+    const errors = [];
+    annotator.on("pageerror", error => errors.push(error.message));
+    expect((await annotator.request.post(`${fixture.origin}/api/session`, {
+      headers,
+      data: { role: "annotator", user_id: "alice", password: "ann-secret" },
+    })).ok()).toBeTruthy();
+
+    await annotator.goto(`${fixture.origin}/datasets`);
+    const annTable = annotator.locator("[data-harbor-overview]");
+    const annRow = name => annTable.locator("tbody tr").filter({ has: annotator.locator('td[data-table-column-key="task"]', { hasText: new RegExp(`^${name}$`) }) });
+    const annCell = (name, key) => annRow(name).locator(`td[data-table-column-key="${key}"]`);
+    await expect(annTable.locator('th[data-table-column="meta:review_status"]')).toBeVisible();
+    await annCell("scored", "meta:review_status").dblclick();
+    await expect(annCell("scored", "meta:review_status").locator(".table-cell-editor-control")).toHaveCount(0);
+
+    // 3. Admin edits the column to enable annotator editing.
+    await adminColumns.locator(".column-control > summary").click();
+    await adminColumns.locator('[data-column-action="edit"][data-column-action-target="meta:review_status"]').click();
+    const editForm = page.locator('[data-custom-column-form="edit"]');
+    await editForm.locator('input[name="annotator_editable"]').check();
+    await editForm.locator('button[type="submit"]').click();
+    await expect(editForm).toHaveCount(0);
+
+    // 4. Annotator receives updated permission via background status check, edits native cell, and sees WorkBuddy stay read-only.
+    await expect(annCell("scored", "meta:review_status")).toHaveClass(/table-cell-editable/, { timeout: 12_000 });
+    await annCell("office-one", "meta:review_status").dblclick();
+    await expect(annCell("office-one", "meta:review_status").locator(".table-cell-editor-control")).toHaveCount(0);
+
+    await annCell("scored", "meta:review_status").dblclick();
+    const select = annCell("scored", "meta:review_status").locator("select.table-cell-editor-control");
+    await expect(select).toBeVisible();
+    await select.selectOption("Approved");
+    await select.press("Enter");
+    await expect(annCell("scored", "meta:review_status")).toHaveText("Approved");
+
+    // Value persists across reload and into task.toml.
+    await annotator.reload();
+    await expect(annCell("scored", "meta:review_status")).toHaveText("Approved");
+    const taskToml = await (await page.request.get(`${fixture.origin}/api/harbor/datasets/native/tasks/scored/files/task.toml`)).json();
+    expect(taskToml.content).toContain('review_status = "Approved"');
+
+    // 5. Admin revokes annotator permission -> annotator cell returns to read-only.
+    await adminColumns.locator(".column-control > summary").click();
+    await adminColumns.locator('[data-column-action="edit"][data-column-action-target="meta:review_status"]').click();
+    const revokeForm = page.locator('[data-custom-column-form="edit"]');
+    await expect(revokeForm.locator('input[name="annotator_editable"]')).toBeChecked();
+    await revokeForm.locator('input[name="annotator_editable"]').uncheck();
+    await revokeForm.locator('button[type="submit"]').click();
+    await expect(revokeForm).toHaveCount(0);
+
+    await expect(annCell("scored", "meta:review_status")).not.toHaveClass(/table-cell-editable/, { timeout: 12_000 });
+    await annCell("scored", "meta:review_status").dblclick();
+    await expect(annCell("scored", "meta:review_status").locator(".table-cell-editor-control")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await annotatorContext?.close();
+    await stopFixture(fixture);
+  }
+});

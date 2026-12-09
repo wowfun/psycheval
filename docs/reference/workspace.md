@@ -272,11 +272,13 @@ native Task's `task.toml` using format-preserving `tomlkit` updates validated
 against Harbor's `TaskConfig` before atomic replacement. Reserved `[metadata]`
 keys (`category`, `difficulty`, `source_case`, and `psycheval_scoring_items`)
 are excluded from custom columns. Column types (`text`, `enum` with dropdown options, `number`, `boolean`,
-`list`), options and granularity are shared workspace definitions. An open Datasets
+`list`), options, granularity, and annotator editability (`annotator_editable`,
+defaulting to `false`) are shared workspace definitions. An open Datasets
 page picks up definition changes on its next inventory status check. All users
 see new empty columns in the applicable table and Columns control. Personal column
 visibility and order still apply. Populated keys without a definition are discovered
-from Task metadata with inferred types. Creating a column with an
+from Task metadata with inferred types and remain administrator-only until an
+administrator saves a shared definition enabling annotator edits. Creating a column with an
 optional default value batch-writes only editable Tasks without overwriting
 existing values; leaving the default blank displays an empty column whose values
 persist when individual cells are edited. Inline cell edits require the Task's
@@ -286,7 +288,13 @@ current-value preview, and remove the key from `[metadata]` when cleared.
 Deleting a custom column removes its shared definition and, when confirmed for
 populated keys, batch-removes the key from editable Tasks' `task.toml`. Guests
 and read-only WorkBuddy Datasets can read, filter, sort, group, and export custom
-columns, while mutations remain administrator-only and native-Dataset-only.
+columns. Column definition management, batch metadata operations, undefined
+discovered columns, and complex TOML values remain administrator-only; annotators
+may inline-edit or clear individual cells on writable native Harbor Datasets only
+for custom columns whose shared definition enables `annotator_editable` for that
+exact `(key, granularity)` pair, validated server-side against the column's
+declared type and dropdown options, and receiving path-safe Task projections
+without administrator operation links.
 
 Task and Leaderboard summaries share grouping, comparison-group and metric
 selectors, table disclosure, bar presentation, and image export primitives.
@@ -878,12 +886,16 @@ author. Because annotators share one workspace password, `user_id` is
 self-asserted attribution rather than per-user cryptographic authentication.
 
 Guests receive allowlisted, path-safe projections and read-only exports.
-Annotators receive the same path-safe projections as guests plus CRUD access only
-to workspace-overlay Task comments, scoring-item comments and Trial scoring-result comments
-(restricted to editing or deleting comments matching their own annotator
-`user_id`); configuration, source paths, Task/Dataset file edits, `task.toml`
-metadata writes, Trial notes/tags/state edits, Job execution, Judge runs, ACP
-Copilot, and localhost file-manager reveal remain administrator-only.
+Annotators receive the same path-safe projections as guests (plus the opaque
+content-hash Task `revision` needed for `If-Match` concurrency checks), CRUD
+access to workspace-overlay Task comments, scoring-item comments and Trial
+scoring-result comments (restricted to editing or deleting comments matching
+their own annotator `user_id`), and single-cell `task.toml` metadata edits on
+writable native Harbor Datasets strictly for custom columns whose shared
+definition enables `annotator_editable`; configuration, source paths, custom
+column definition management, batch metadata writes, arbitrary Task/Dataset file
+edits, Trial notes/tags/state edits, Job execution, Judge runs, ACP Copilot, and
+localhost file-manager reveal remain administrator-only.
 Administrators may inspect source locations, refresh, moderate any comment, and
 mutate workspace or Dataset state. Authorization is centralized and unclassified
 routes fail closed; hiding a browser control is not an access check.

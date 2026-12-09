@@ -132,9 +132,54 @@ test("creation checks for a column discovered while the form is open", async () 
 });
 
 test("declared empty columns retain their types and options across inventory refreshes", () => {
-  const definitions = [{ key: "qa", type: "enum", options: ["OK", "NOK"] }];
-  const [column] = custom.discoverCustomColumns([], definitions);
-  assert.equal(column.type, "enum");
-  assert.deepEqual(column.options, ["OK", "NOK"]);
-  assert.equal(column.defined, true);
+  const definitions = [
+    { key: "qa", type: "enum", options: ["OK", "NOK"], annotator_editable: true },
+    { key: "qa", granularity: "item", type: "text", options: [] },
+  ];
+  const [taskCol, itemCol] = custom.discoverCustomColumns([], definitions);
+  assert.equal(taskCol.type, "enum");
+  assert.deepEqual(taskCol.options, ["OK", "NOK"]);
+  assert.equal(taskCol.defined, true);
+  assert.equal(taskCol.annotatorEditable, true);
+  assert.equal(itemCol.granularity, "item");
+  assert.equal(itemCol.annotatorEditable, false);
+});
+
+test("custom column modal exposes annotator_editable in create and edit modes", async () => {
+  const submitted = [];
+  const createModal = custom.openCustomColumnModal({
+    mode: "create",
+    keyExists: () => false,
+    scopeCounts: () => ({ visible: 1, selected: 0, readOnly: 0 }),
+    onSubmit: payload => {
+      submitted.push(payload);
+      return true;
+    },
+  });
+  const createForm = createModal.querySelector("form");
+  const createCheckbox = createForm.querySelector('input[name="annotator_editable"]');
+  assert.equal(createCheckbox.checked, false);
+  createForm.elements.key.value = "qa_review";
+  createCheckbox.checked = true;
+  createForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].annotatorEditable, true);
+
+  const editModal = custom.openCustomColumnModal({
+    mode: "edit",
+    column: { rawKey: "qa_review", type: "text", options: [], annotatorEditable: true },
+    onSubmit: payload => {
+      submitted.push(payload);
+      return true;
+    },
+  });
+  const editForm = editModal.querySelector("form");
+  const editCheckbox = editForm.querySelector('input[name="annotator_editable"]');
+  assert.equal(editCheckbox.checked, true);
+  editCheckbox.checked = false;
+  editForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[1].annotatorEditable, false);
 });

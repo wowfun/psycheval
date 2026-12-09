@@ -93,7 +93,13 @@ function normalizeSchemaEntry(entry) {
   }
   const type = VALID_COLUMN_TYPES.has(entry.type) ? entry.type : "text";
   const options = type === "enum" ? parseEnumOptions(entry.options) : [];
-  return { key, type: type === "enum" && !options.length ? "text" : type, options, ...(entry.granularity === "item" ? { granularity: "item" } : {}) };
+  return {
+    key,
+    type: type === "enum" && !options.length ? "text" : type,
+    options,
+    annotatorEditable: Boolean(entry.annotator_editable),
+    ...(entry.granularity === "item" ? { granularity: "item" } : {}),
+  };
 }
 
 function isComplexCustomValue(value) {
@@ -223,6 +229,7 @@ function discoverColumns(allInventoryRows, schemas, granularity) {
       type: schema ? schema.type : inferredType,
       options: schema?.type === "enum" ? [...schema.options] : [],
       defined: Boolean(schema),
+      annotatorEditable: Boolean(schema?.annotatorEditable),
       inferredType,
       hasData: Boolean(stats?.count),
       hasWritableData: Boolean(stats?.hasWritableData),
@@ -339,6 +346,7 @@ function openCustomColumnModal({
 
   const initialType = VALID_COLUMN_TYPES.has(column?.type) ? column.type : "text";
   const initialOptions = Array.isArray(column?.options) ? column.options.join("\n") : "";
+  const initialAnnotatorEditable = Boolean(column?.annotatorEditable);
   const typeOptions = [
     ["text", t("task_custom_type_text", "Text")],
     ["enum", t("task_custom_type_enum", "Dropdown (Enum)")],
@@ -367,6 +375,11 @@ function openCustomColumnModal({
       <span>${esc(t("task_custom_column_options", "Dropdown options (one per line)"))}</span>
       <textarea name="options" rows="4" autocomplete="off">${esc(initialOptions)}</textarea>
     </label>
+    <label class="action-form-check" data-custom-annotator-field>
+      <input name="annotator_editable" type="checkbox" ${initialAnnotatorEditable ? "checked" : ""}>
+      <span>${esc(t("task_custom_column_annotator_editable", "Allow annotators to edit cells"))}</span>
+    </label>
+    <p class="action-form-hint">${esc(t("task_custom_column_annotator_hint", "Signed-in annotators can edit or clear values in this column for writable native Harbor Tasks (persisted to task.toml)."))}</p>
     ${isEdit ? "" : `
       <label data-custom-default-field>
         <span>${esc(t("task_custom_column_default", "Default value (optional)"))}</span>
@@ -392,6 +405,7 @@ function openCustomColumnModal({
   const typeSelect = form.querySelector('select[name="type"]');
   const optionsField = form.querySelector("[data-custom-options-field]");
   const optionsInput = form.querySelector('textarea[name="options"]');
+  const annotatorEditableInput = form.querySelector('input[name="annotator_editable"]');
   const defaultHost = form.querySelector("[data-custom-default-host]");
   const defaultHint = form.querySelector("[data-custom-default-hint]");
   const scopeField = form.querySelector("[data-custom-scope-field]");
@@ -448,8 +462,8 @@ function openCustomColumnModal({
 
   function setControlsBusy(active) {
     form.toggleAttribute("aria-busy", active);
-    form.querySelectorAll("button, select").forEach(node => { node.disabled = active; });
-    form.querySelectorAll("input, textarea").forEach(node => {
+    form.querySelectorAll('button, select, input[type="checkbox"]').forEach(node => { node.disabled = active; });
+    form.querySelectorAll('input:not([type="checkbox"]), textarea').forEach(node => {
       if (isEdit && node === keyInput) return;
       node.readOnly = active;
     });
@@ -585,7 +599,8 @@ function openCustomColumnModal({
       busy = true;
       setControlsBusy(true);
       feedback.pending();
-      const accepted = await onSubmit({ key, type, options, defaultValue, scope, ...(granularity === "item" ? { granularity } : {}) });
+      const annotatorEditable = Boolean(annotatorEditableInput?.checked);
+      const accepted = await onSubmit({ key, type, options, annotatorEditable, defaultValue, scope, ...(granularity === "item" ? { granularity } : {}) });
       busy = false;
       if (accepted !== false) close();
       else feedback.clear();
