@@ -233,6 +233,22 @@ def installation(tmp_path):
     return dict(installation_dir=root, profile_dir=profile, auth_file=auth)
 
 
+def versioned_installation(tmp_path, versions):
+    """Desktop 5.12+ Squirrel layout: runtime and resources under versions/."""
+    config = installation(tmp_path)
+    root = config["installation_dir"]
+    flat = root / "resources"
+    (root / "WorkBuddy.exe").unlink()
+    for version in versions:
+        target = root / "versions" / version
+        shutil.copytree(flat, target / "resources")
+        product = target / "resources/app.asar.unpacked/cli/product.json"
+        product.write_text(json.dumps({"genieVersion": version}), encoding="utf-8")
+        (target / "WorkBuddy-app.exe").write_text("fixture")
+    shutil.rmtree(flat)
+    return config
+
+
 def test_workbuddy_requires_explicit_model_and_owned_launch(tmp_path):
     config = installation(tmp_path)
     with pytest.raises(ValueError, match="model_name"):
@@ -288,6 +304,80 @@ def test_workbuddy_metadata_parse_is_bounded(tmp_path):
     )
     with pytest.raises(ValueError, match="configuration"):
         HostWorkBuddyAgent(logs_dir=tmp_path / "logs", model_name="a", **config)
+
+
+def test_workbuddy_resolves_versioned_desktop_layout(tmp_path):
+    config = versioned_installation(tmp_path, ["5.9.3", "5.12.3"])
+    agent = HostWorkBuddyAgent(logs_dir=tmp_path / "logs", model_name="b", **config)
+    root = config["installation_dir"]
+    runtime = root / "versions/5.12.3/WorkBuddy-app.exe"
+    assert agent.runtime_exe == runtime
+    assert agent.cli_dir == root / "versions/5.12.3/resources/app.asar.unpacked/cli"
+    assert agent.desktop_version == "5.12.3"
+    assert agent.cli_version == "2.165.0"
+    assert agent.argv[0] == str(runtime)
+
+
+def test_workbuddy_versioned_layout_prefers_the_highest_version(tmp_path):
+    config = versioned_installation(tmp_path, ["5.12.9", "5.12.10"])
+    agent = HostWorkBuddyAgent(logs_dir=tmp_path / "logs", model_name="b", **config)
+    assert agent.desktop_version == "5.12.10"
+
+
+def test_workbuddy_versioned_layout_requires_the_selected_runtime(tmp_path):
+    config = versioned_installation(tmp_path, ["5.12.3"])
+    (config["installation_dir"] / "versions/5.12.3/WorkBuddy-app.exe").unlink()
+    with pytest.raises(FileNotFoundError, match="runtime or authentication"):
+        HostWorkBuddyAgent(logs_dir=tmp_path / "logs", model_name="b", **config)
+
+
+def test_product_config_seed_prefers_canonical_then_newest_valid(tmp_path):
+    from psycheval.harbor.agents.workbuddy import _product_config_seed
+
+    cache = tmp_path / "profile/cache"
+    cache.mkdir(parents=True)
+    valid = {"authentication": {"id": "workbuddy-desktop"}}
+    older = cache / "acc-product-config-v3-1-aaaa.json"
+    newer = cache / "acc-product-config-v3-2-bbbb.json"
+    older.write_text(json.dumps(valid), encoding="utf-8")
+    newer.write_text(
+        json.dumps({"authentication": {"id": "../escape"}}), encoding="utf-8"
+    )
+    newer.touch()
+    os.utime(newer, (2000000000, 2000000000))
+    os.utime(older, (1000000000, 1000000000))
+    assert _product_config_seed(tmp_path / "profile") == older
+    newest = cache / "acc-product-config-v3-3-cccc.json"
+    newest.write_text(json.dumps(valid), encoding="utf-8")
+    os.utime(newest, (3000000000, 3000000000))
+    assert _product_config_seed(tmp_path / "profile") == newest
+    canonical = cache / "acc-product-config-v3.json"
+    canonical.write_text(json.dumps(valid), encoding="utf-8")
+    assert _product_config_seed(tmp_path / "profile") == canonical
+
+
+def test_product_config_seed_requires_a_valid_authentication_identity(tmp_path):
+    from psycheval.harbor.agents.workbuddy import _product_config_seed
+
+    cache = tmp_path / "profile/cache"
+    cache.mkdir(parents=True)
+    (cache / "acc-product-config-v3-1-aaaa.json").write_text(
+        json.dumps({"authentication": {"id": "../escape"}}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="product configuration seed is missing"):
+        _product_config_seed(tmp_path / "profile")
+
+
+def test_workbuddy_accepts_suffixed_product_config_seed(tmp_path):
+    config = installation(tmp_path)
+    cache = config["profile_dir"] / "cache"
+    canonical = cache / "acc-product-config-v3.json"
+    content = canonical.read_bytes()
+    canonical.unlink()
+    suffixed = cache / "acc-product-config-v3-1234-abcd.json"
+    suffixed.write_bytes(content)
+    agent = HostWorkBuddyAgent(logs_dir=tmp_path / "logs", model_name="b", **config)
+    assert agent._product_config == suffixed
 
 
 def test_inspection_cannot_submit_prompts(tmp_path):
@@ -640,6 +730,34 @@ def test_required_product_seed_disappearing_after_construction_is_contextual(tmp
         try:
             with pytest.raises(ValueError, match="WorkBuddy.*product.*missing"):
                 await agent.setup(host)
+        finally:
+            await host.stop(True)
+
+    asyncio.run(scenario())
+
+
+@windows
+def test_suffixed_product_config_seed_lands_under_the_canonical_name(tmp_path):
+    async def scenario():
+        config = installation(tmp_path)
+        cache = config["profile_dir"] / "cache"
+        canonical = cache / "acc-product-config-v3.json"
+        content = canonical.read_bytes()
+        canonical.unlink()
+        suffixed = cache / "acc-product-config-v3-1234-abcd.json"
+        suffixed.write_bytes(content)
+        host = make_environment(tmp_path / "host")
+        await host.start(False)
+        agent = HostWorkBuddyAgent(
+            logs_dir=host.trial_paths.agent_dir, model_name="b", **config
+        )
+        try:
+            await agent.setup(host)
+            seeded = (
+                Path(agent._child_env["XDG_CONFIG_HOME"])
+                / "cache/acc-product-config-v3.json"
+            )
+            assert seeded.read_bytes() == content
         finally:
             await host.stop(True)
 

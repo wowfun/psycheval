@@ -227,6 +227,16 @@ CodeBuddy CLI on Windows and reports the Agent name `workbuddy`.
 CLI version identity comes from the native `package.json` version field. The
 installation must contain `dist/codebuddy-lite-wb.mjs`; the adapter selects this
 bundle through the native launcher and specifies `--acp-transport stdio`.
+Two desktop layouts are recognized: the flat Desktop 5.9 layout, with
+`WorkBuddy.exe` beside `resources/app.asar.unpacked/cli`, and the versioned
+Desktop 5.12+ layout, with `versions/<version>/WorkBuddy-app.exe` and
+`versions/<version>/resources/app.asar.unpacked/cli`, selecting the highest
+version directory. The profile supplies `models.json`, `keyblob`, `device-id`
+and one product configuration seed: the canonical
+`cache/acc-product-config-v3.json`, or, when that file is absent, the most
+recently modified `acc-product-config-v3-*.json` record in `cache/` with a
+valid authentication identity; the Trial's private profile receives the
+selected seed under the canonical name.
 Supply explicit absolute `installation_dir`,
 `profile_dir` and `auth_file` paths and an exact advertised `model_name`.
 `inspect_workbuddy` accepts the same paths and returns version and model

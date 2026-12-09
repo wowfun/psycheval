@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -140,6 +141,80 @@ def _version(value):
     return value
 
 
+PRODUCT_CONFIG_SEED = "cache/acc-product-config-v3.json"
+
+
+def _version_key(name):
+    return tuple(
+        int(part) if part else 0 for part in re.split(r"(\d+)", name) if part.isdigit()
+    )
+
+
+def _resolve_layout(installation_dir):
+    """Resolve the desktop runtime files inside a WorkBuddy installation.
+
+    Desktop 5.9 keeps one flat layout: ``WorkBuddy.exe`` beside
+    ``resources/app.asar.unpacked/cli``. Desktop 5.12+ uses a versioned Squirrel
+    layout where the Electron runtime and resources live under
+    ``versions/<version>/`` (the runtime is ``WorkBuddy-app.exe``) and the root
+    ``WorkBuddy.exe`` is only an update launcher. Return the runtime executable
+    and the CLI directory for the selected layout.
+    """
+    flat_cli = installation_dir / "resources/app.asar.unpacked/cli"
+    if flat_cli.is_dir():
+        return installation_dir / "WorkBuddy.exe", flat_cli
+    layouts = []
+    versions = installation_dir / "versions"
+    if versions.is_dir():
+        for version_dir in versions.iterdir():
+            cli = version_dir / "resources/app.asar.unpacked/cli"
+            if cli.is_dir():
+                layouts.append((version_dir.name, version_dir, cli))
+    if layouts:
+        _, version_dir, cli = max(layouts, key=lambda item: _version_key(item[0]))
+        for name in ("WorkBuddy-app.exe", "WorkBuddy.exe"):
+            runtime = version_dir / name
+            if runtime.is_file():
+                return runtime, cli
+        return version_dir / "WorkBuddy-app.exe", cli
+    return installation_dir / "WorkBuddy.exe", flat_cli
+
+
+def _product_config_seed(profile_dir):
+    """Resolve the desktop product configuration seed in a profile.
+
+    Desktop 5.9 writes one ``cache/acc-product-config-v3.json``; Desktop 5.12+
+    writes one ``acc-product-config-v3-<pid>-<uuid>.json`` per launch and no
+    canonical file. Prefer the canonical name, then the most recently modified
+    suffixed record carrying a valid authentication identity.
+    """
+    canonical = profile_dir / PRODUCT_CONFIG_SEED
+    if canonical.exists():
+        _authentication_id(_json(canonical))
+        return canonical
+    cache = profile_dir / "cache"
+    try:
+        entries = list(cache.iterdir())
+    except OSError:
+        entries = []
+    records = [
+        entry
+        for entry in entries
+        if entry.is_file()
+        and entry.name.startswith("acc-product-config-v3-")
+        and entry.name.endswith(".json")
+    ]
+    records.sort(key=lambda entry: entry.stat(follow_symlinks=False).st_mtime_ns,
+                 reverse=True)
+    for entry in records:
+        try:
+            _authentication_id(_json(entry))
+        except ValueError:
+            continue
+        return entry
+    raise ValueError("WorkBuddy product configuration seed is missing")
+
+
 def _authentication_id(document):
     value = _field(document, "authentication", "id")
     if (
@@ -175,15 +250,15 @@ class HostWorkBuddyAgent(HostACPAgent):
         self.installation_dir = _path(installation_dir, "installation_dir")
         self.profile_dir = _path(profile_dir, "profile_dir")
         self.auth_file = _path(auth_file, "auth_file")
-        self.cli_dir = self.installation_dir / "resources/app.asar.unpacked/cli"
+        self.runtime_exe, self.cli_dir = _resolve_layout(self.installation_dir)
         product = _json(self.cli_dir / "product.json")
         package = _json(self.cli_dir / "package.json")
         self.desktop_version = _version(product.get("genieVersion"))
         self.cli_version = _version(package.get("version"))
-        _authentication_id(_json(self.profile_dir / "cache/acc-product-config-v3.json"))
+        self._product_config = _product_config_seed(self.profile_dir)
         self._inspection = _inspection
         for path in (
-            self.installation_dir / "WorkBuddy.exe",
+            self.runtime_exe,
             self.cli_dir / "bin/codebuddy",
             self.cli_dir / "dist/codebuddy-lite-wb.mjs",
             self.auth_file,
@@ -233,7 +308,7 @@ class HostWorkBuddyAgent(HostACPAgent):
         super().__init__(
             *args,
             argv=[
-                str(self.installation_dir / "WorkBuddy.exe"),
+                str(self.runtime_exe),
                 str(Path(__file__).with_name("workbuddy_bootstrap.cjs")),
                 str(self.cli_dir / "bin/codebuddy"),
                 "--acp",
@@ -285,13 +360,14 @@ class HostWorkBuddyAgent(HostACPAgent):
         if self._profile_seeded:
             return
         config = Path(self._child_env["XDG_CONFIG_HOME"])
-        for name in (
-            "models.json",
-            "keyblob",
-            "device-id",
-            "cache/acc-product-config-v3.json",
-        ):
-            source = _path(self.profile_dir / name, "profile seed")
+        seeds = [
+            ("models.json", self.profile_dir / "models.json"),
+            ("keyblob", self.profile_dir / "keyblob"),
+            ("device-id", self.profile_dir / "device-id"),
+            (PRODUCT_CONFIG_SEED, self._product_config),
+        ]
+        for name, seed in seeds:
+            source = _path(seed, "profile seed")
             try:
                 content = (
                     _model_seed(
@@ -301,7 +377,7 @@ class HostWorkBuddyAgent(HostACPAgent):
                     else _read_seed(source)
                 )
             except FileNotFoundError:
-                if name == "cache/acc-product-config-v3.json":
+                if name == PRODUCT_CONFIG_SEED:
                     raise ValueError(
                         "WorkBuddy product configuration seed is missing"
                     ) from None
@@ -310,7 +386,7 @@ class HostWorkBuddyAgent(HostACPAgent):
                 destination = config / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(content)
-        product_path = config / "cache/acc-product-config-v3.json"
+        product_path = config / PRODUCT_CONFIG_SEED
         auth_id = _authentication_id(_json(product_path))
         auth = (
             Path(self._child_env["LOCALAPPDATA"])
