@@ -1,5 +1,5 @@
 // @ts-check
-import { SUBMENU_DETAILS_SELECTOR } from "../modules/toolbar-menu.js";
+import { closeRouteDisclosures } from "./disclosures.js";
 import { decodeWorkspaceLocation, encodeWorkspaceLocation } from "./workspace-location.js";
 const SHAREABLE_PAGES = new Set(["home", "reports", "datasets"]);
 
@@ -445,10 +445,7 @@ function createWorkspaceApp({ platform, initialPage, pageLoaders, publishSnapsho
   function closeTemporarySurfaces(page) {
     const root = roots.get(page);
     if (!root) return;
-    root.querySelectorAll("details[open]").forEach(details => {
-      if (details.closest("[data-preserve-disclosures]") && !details.matches(SUBMENU_DETAILS_SELECTOR)) return;
-      details.removeAttribute("open");
-    });
+    closeRouteDisclosures(root);
     root.querySelectorAll("[data-route-transient]").forEach(surface => {
       surface.setAttribute("hidden", "");
     });

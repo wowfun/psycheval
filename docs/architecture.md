@@ -199,8 +199,9 @@ page adapters own capture/restoration of query and detail state. Anonymous View
 predicates belong to the existing serve query, summary and export boundary and
 do not enter Saved View storage. See the
 [location contract](reference/state-and-data.md#shareable-workspace-locations).
-The initial browser kernel includes the pure location codec and shared query
-and presentation-state vocabulary. Shared table and summary primitives accept
+The initial browser kernel includes the pure location codec, numeric query
+conditions, and rules for closing transient disclosures on navigation. Toolbar
+menu positioning and input handlers load with the menus. Shared table and summary primitives accept
 explicit presentation state and callbacks without importing Home runtime or
 location policy. Home owns catalog sorting, facets, metric provenance, and link
 validation; Datasets owns Task aggregation and its summary state. Both consume

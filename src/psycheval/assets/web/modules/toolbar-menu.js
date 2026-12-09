@@ -1,4 +1,4 @@
-const SUBMENU_DETAILS_SELECTOR = ".export-menu,.filter-control,.column-control,.toolbar-menu";
+import { SUBMENU_DETAILS_SELECTOR } from "../app/disclosures.js";
 const OPEN_SUBMENU_DETAILS_SELECTOR = SUBMENU_DETAILS_SELECTOR.split(",").map(selector => `${selector}[open]`).join(",");
 const boundDocuments = new WeakSet();
 const boundMenus = new WeakSet();
