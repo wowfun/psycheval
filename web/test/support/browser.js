@@ -22,6 +22,7 @@ const GLOBAL_NAMES = [
   "HTMLTextAreaElement",
   "HTMLButtonElement",
   "HTMLSelectElement",
+  "Option",
   "requestAnimationFrame",
   "cancelAnimationFrame",
   "fetch",
@@ -42,11 +43,7 @@ function installBrowserDom(body, options = {}) {
   for (const name of GLOBAL_NAMES) {
     const value = name === "fetch" && options.fetch
       ? options.fetch
-      : name === "requestAnimationFrame"
-      ? callback => callback(0)
-      : name === "cancelAnimationFrame"
-        ? () => {}
-        : dom.window[name];
+      : dom.window[name];
     Object.defineProperty(globalThis, name, {
       configurable: true,
       writable: true,
@@ -91,4 +88,5 @@ function pointerClick(target) {
   }
 }
 
-export { installBrowserDom, pointerClick, submitActionForm };
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+export { installBrowserDom, nextFrame, pointerClick, submitActionForm };

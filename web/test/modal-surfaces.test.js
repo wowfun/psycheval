@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installBrowserDom, pointerClick } from "./support/browser.js";
+import { installBrowserDom, nextFrame, pointerClick } from "./support/browser.js";
 import { closeModalSurface, openModalSurface } from "../../src/psycheval/assets/web/modules/modal-surfaces.js";
 
 test("a reference picker keeps its ancestor open and traps focus inside the child", () => {
@@ -164,7 +164,7 @@ test("closing clears the gesture and discards the old close request", () => {
   } finally { browser.cleanup(); }
 });
 
-test("suspending a dialog clears its pending gesture and preserves its close request and focus", () => {
+test("suspending a dialog clears its pending gesture and preserves its close request and focus", async () => {
   const browser = fixture();
   try {
     const { root } = browser;
@@ -172,6 +172,7 @@ test("suspending a dialog clears its pending gesture and preserves its close req
     const input = root.querySelector("input");
     let requests = 0;
     openModalSurface(root, { focusTarget: input, onRequestClose: () => { requests++; closeModalSurface(root); } });
+    await nextFrame();
     pointer(root, "pointerdown"); pointer(root, "pointerup");
     const nested = document.createElement("div");
     nested.hidden = true;
@@ -181,6 +182,7 @@ test("suspending a dialog clears its pending gesture and preserves its close req
     assert.equal(root.hidden, true);
     closeModalSurface(nested);
     assert.equal(root.hidden, false);
+    await nextFrame();
     assert.equal(document.activeElement, input);
     pointer(root, "click");
     assert.equal(root.hidden, false);

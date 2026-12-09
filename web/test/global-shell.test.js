@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { installBrowserDom, pointerClick } from "./support/browser.js";
+import { installBrowserDom, nextFrame, pointerClick } from "./support/browser.js";
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -24,6 +24,7 @@ test("the login backdrop closes through its lifecycle and restores focus", async
     pointerClick(dialog);
     assert.equal(dialog.hidden, true);
     assert.equal(document.body.classList.contains("admin-login-open"), false);
+    await nextFrame();
     assert.equal(document.activeElement, opener);
   } finally { browser.cleanup(); }
 });

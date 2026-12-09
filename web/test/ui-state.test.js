@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { installBrowserDom, pointerClick } from "./support/browser.js";
+import { installBrowserDom, nextFrame, pointerClick } from "./support/browser.js";
 
 const browser = installBrowserDom(`
   <script type="application/json" id="peval-i18n">{}</script>
@@ -366,10 +366,12 @@ test("Configuration adds ACP agents and saves same-name prompt overrides", async
     assert.equal(panel.hidden, true);
     open.click();
     assert.equal(panel.hidden, false);
+    await nextFrame();
     assert.equal(document.activeElement, root.querySelector('[name="agent_id"]'));
     root.querySelector('[name="agent_id"]').value = "unfinished";
     root.querySelector("[data-acp-agent-form-cancel]").click();
     assert.equal(panel.hidden, true);
+    await nextFrame();
     assert.equal(document.activeElement, open);
     open.click();
     assert.equal(root.querySelector('[name="agent_id"]').value, "opencode");
@@ -394,6 +396,7 @@ test("Configuration adds ACP agents and saves same-name prompt overrides", async
       }],
     });
     assert.equal(panel.hidden, true);
+    await nextFrame();
     assert.equal(document.activeElement, open);
     assert.match(root.querySelector("[data-acp-agent-config]").textContent, /opencode/);
 
@@ -1002,7 +1005,7 @@ test("Category summary preserves server groups for missing and literal dash valu
   }
 });
 
-test("the Saved View backdrop restores focus and releases the open body class", () => {
+test("the Saved View backdrop restores focus and releases the open body class", async () => {
   const opener = document.createElement("button");
   document.body.append(opener);
   const dialog = document.querySelector("[data-view-save-dialog]");
@@ -1014,11 +1017,12 @@ test("the Saved View backdrop restores focus and releases the open body class", 
     pointerClick(dialog);
     assert.equal(dialog.hidden, true);
     assert.equal(document.body.classList.contains("view-save-open"), false);
+    await nextFrame();
     assert.equal(document.activeElement, opener);
   } finally { modals.closeModalSurface(dialog); opener.remove(); }
 });
 
-test("remaining dialog surfaces are mutually exclusive and restore focus", () => {
+test("remaining dialog surfaces are mutually exclusive and restore focus", async () => {
   const opener = document.createElement("button");
   const login = document.createElement("div");
   const savedView = document.createElement("div");
@@ -1038,6 +1042,7 @@ test("remaining dialog surfaces are mutually exclusive and restore focus", () =>
     focusTarget: login.querySelector("button"),
   });
   assert.equal(login.hidden, false);
+  await nextFrame();
   assert.equal(document.activeElement, login.querySelector("button"));
 
   modals.openModalSurface(savedView, {
@@ -1049,6 +1054,7 @@ test("remaining dialog surfaces are mutually exclusive and restore focus", () =>
   assert.equal(savedView.hidden, false);
 
   modals.closeModalSurface(savedView);
+  await nextFrame();
   assert.equal(document.activeElement, opener);
   login.remove();
   savedView.remove();

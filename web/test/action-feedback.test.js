@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installBrowserDom, pointerClick, submitActionForm } from "./support/browser.js";
+import { installBrowserDom, nextFrame, pointerClick, submitActionForm } from "./support/browser.js";
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -401,6 +401,7 @@ test("action forms retain failed input, map structured field errors, and prevent
     assert.equal(form.querySelector('[type="submit"]').disabled, false);
     pointerClick(root);
     assert.equal(document.querySelector(".action-form-overlay"), null);
+    await nextFrame();
     assert.equal(document.activeElement, opener);
   } finally { browser.cleanup(); }
 });
