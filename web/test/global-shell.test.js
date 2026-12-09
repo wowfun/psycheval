@@ -90,6 +90,15 @@ test("locale and logout failures restore controls and surface the server error",
       "/api/config",
       "/api/session",
     ]);
+
+    // Escape does not dismiss underlying shell overlays while a native <dialog open> is active.
+    const nativeDialog = document.createElement("dialog");
+    nativeDialog.setAttribute("open", "");
+    document.body.append(nativeDialog);
+    const esc = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    nativeDialog.dispatchEvent(esc);
+    assert.equal(esc.defaultPrevented, false);
+    nativeDialog.remove();
   } finally {
     browser.cleanup();
   }

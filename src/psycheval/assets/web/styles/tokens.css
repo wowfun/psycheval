@@ -1,0 +1,54 @@
+@layer aui.tokens, aui.base, aui.components;
+
+@layer aui.tokens {
+  .aui-root {
+    color-scheme: light dark;
+    --aui-font-sans: system-ui, -apple-system, sans-serif;
+    --aui-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --aui-bg: light-dark(#fff, #0f141c);
+    --aui-bg-subtle: light-dark(#f6f7f9, #161d27);
+    --aui-bg-elevated: light-dark(#fff, #1a222e);
+    --aui-bg-hover: light-dark(rgb(15 23 42 / 0.05), rgb(248 250 252 / 0.07));
+    --aui-fg: light-dark(#0f172a, #f1f5f9);
+    --aui-fg-muted: light-dark(#475569, #94a3b8);
+    --aui-fg-subtle: #64748b;
+    --aui-border: light-dark(#e2e8f0, #263142);
+    --aui-border-strong: light-dark(#cbd5e1, #37475e);
+    --aui-accent: light-dark(#0f172a, #f8fafc);
+    --aui-accent-fg: light-dark(#fff, #0f172a);
+    --aui-focus-ring: light-dark(#2563eb, #60a5fa);
+    --aui-danger: light-dark(#dc2626, #f87171);
+    --aui-danger-bg: light-dark(#fef2f2, rgb(220 38 38 / 0.16));
+    --aui-warn: light-dark(#b45309, #fbbf24);
+    --aui-warn-bg: light-dark(#fffbeb, rgb(245 158 11 / 0.16));
+    --aui-success: light-dark(#15803d, #4ade80);
+    --aui-backdrop: light-dark(rgb(15 23 42 / 0.36), rgb(2 6 23 / 0.62));
+    --aui-shadow-sm: light-dark(
+      0 1px 2px rgb(15 23 42 / 0.06),
+      0 1px 2px rgb(0 0 0 / 0.3)
+    );
+    --aui-shadow-lg: light-dark(
+      0 12px 32px -4px rgb(15 23 42 / 0.16),
+      0 16px 36px -4px rgb(0 0 0 / 0.5)
+    );
+    --aui-radius-sm: 6px;
+    --aui-radius-md: 8px;
+    --aui-radius-lg: 12px;
+    --aui-space-1: 4px;
+    --aui-space-2: 8px;
+    --aui-space-3: 12px;
+    --aui-space-4: 16px;
+    color: var(--aui-fg);
+    accent-color: var(--aui-accent);
+  }
+
+  .aui-root[data-aui-theme="light"],
+  .aui-root[data-aui-resolved-theme="light"] {
+    color-scheme: light;
+  }
+
+  .aui-root[data-aui-theme="dark"],
+  .aui-root[data-aui-resolved-theme="dark"] {
+    color-scheme: dark;
+  }
+}

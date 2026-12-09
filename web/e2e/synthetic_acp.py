@@ -155,12 +155,9 @@ for line in sys.stdin:
         result(request_id, {})
     elif method == "session/load":
         session_id = params["sessionId"]
-        envelope_token = "44444444444444444444444444444444"
         replay_chunks = (
-            '[peval://source/e2e-restored]\n{"score":0}',
-            f"\n\n<pretty-aui-user-message-v1-{envelope_token}>\n",
-            "Only the restored browser query",
-            f"\n</pretty-aui-user-message-v1-{envelope_token}>",
+            "Only the restored ",
+            "browser query",
         )
         for chunk in replay_chunks:
             send(

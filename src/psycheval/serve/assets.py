@@ -45,8 +45,7 @@ def packaged_web_asset(path: str) -> bytes:
         not relative
         or candidate.is_absolute()
         or not (
-            relative.endswith(".js")
-            or relative.endswith(".js.map")
+            relative.endswith((".js", ".js.map", ".css"))
             or relative == "timing-sources.json"
         )
         or "\\" in relative

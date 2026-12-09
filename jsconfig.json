@@ -10,5 +10,5 @@
     "strict": false,
     "skipLibCheck": true
   },
-  "include": ["src/psycheval/assets/web/app/**/*.js"]
+  "include": ["src/psycheval/assets/web/app/**/*.js", "src/psycheval/assets/web/ui/*.js"]
 }

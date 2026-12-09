@@ -21,6 +21,12 @@ WORKSPACE_STYLESHEET_PARTS = (
     "css/26-detail-sidebar.css",
     "css/28-workspace-reports.css",
     "css/30-workspace-views.css",
+    "web/styles/tokens.css",
+    "web/styles/base.css",
+    "web/styles/controls.css",
+    "web/styles/overlays.css",
+    "web/styles/session.css",
+    "web/styles/composer.css",
     "css/32-acp-client.css",
     "css/34-jobs.css",
 )

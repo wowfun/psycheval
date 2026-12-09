@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "lang": "js",
+  "importMode": "vendor",
+  "vendorDir": "src/psycheval/assets/web/vendor/pretty-aui",
+  "uiDir": "src/psycheval/assets/web/ui",
+  "cssDir": "src/psycheval/assets/web/styles"
+}

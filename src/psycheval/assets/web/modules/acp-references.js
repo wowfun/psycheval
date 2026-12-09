@@ -58,7 +58,7 @@ function chooseReferences(items, signal) {
     });
     const active = document.activeElement;
     openModalSurface(root, {
-      opener: active?.shadowRoot?.activeElement || active,
+      opener: active,
       focusTarget: root.querySelector("input:not(:disabled),button"),
       onClose: finish,
     });

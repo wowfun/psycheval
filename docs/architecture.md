@@ -285,18 +285,21 @@ same-origin WebSocket. An authenticated bridge remains bound to the exact
 administrator session that opened it; logout revokes every bridge and process
 owned by that session. On POSIX, shutdown owns the complete new-session process
 group and escalates surviving descendants after the grace period even when the
-group leader has already exited. The vendored `pretty-aui` standalone client owns ACP
-negotiation, sessions, interactions, normalized state, and rendering; serve
+group leader has already exited. The vendored `@pretty-aui/acp` controller and
+its session store own negotiation, sessions, interactions and drafts; serve
 does not maintain a second protocol projection. Psycheval supplies a
 workspace- and Agent-scoped browser preference adapter so new conversations can
 reuse the currently selected model across reconnects and page loads, and asks
 `pretty-aui` to apply the fixed `plan` mode before publishing every genuinely
 new conversation. Existing conversations retain their Agent-owned mode and
-model; recognition and session configuration remain owned by `pretty-aui`. The gateway
+model; Psycheval's `ui/session-config.js` renders session configuration controls
+over the session store's config options, and `modules/acp-client.js` tracks the
+selected model preference. The gateway
 does not enter the retained-session conversion, report, workspace overlay, or
 Harbor evidence paths. ACP conversations remain Agent-owned runtime state. Psycheval supplies
-administrator-selected plain-text references through the generic `pretty-aui`
-composer action seam. Source, Dataset and report owners expose lightweight
+administrator-selected plain-text references and prompt menus from
+`modules/acp-prompt-menu.js`, inserting returned text through the session store's
+`runComposerAction` seam. Source, Dataset and report owners expose lightweight
 locators; the serve adapter combines those locations with cached catalog
 observations without loading evidence bodies or recalculating Task digests.
 Plugin locations are retained during normal catalog reconciliation. Catalog-owned
@@ -305,11 +308,12 @@ projections. The browser
 supplies the selected source, trajectory and step identity; it never infers a
 child trajectory from a step number alone.
 
-`pretty-aui` owns the composer menus, session list and turn disclosures, controller-scoped drafts, images,
-submission recovery, message budgets and rendering. Host actions return text;
+Psycheval owns its copied Light DOM recipes, including the composer menus,
+session organizer and transcript presentation. The session store owns
+controller-scoped drafts, images and submission recovery. Host actions return text;
 the controller appends it to the current owning session's latest draft. Ordinary
-text is never parsed back into hidden attachments. Historical Context injection
-activities remain recoverable but never become new live references. The
+text is never parsed back into hidden attachments. History displays the messages
+replayed by the Agent; it does not reconstruct a separate context activity. The
 [workspace contract](reference/workspace.md) owns reference disclosure and draft
 lifetime. Terminal turns refresh current catalog/detail projections because a
 tool may have committed a report before completion or cancellation. Psycheval

@@ -61,7 +61,7 @@ class PevalServeHtmlTests(unittest.TestCase):
         self.assertNotIn("<style", html)
         self.assertNotIn("__CSS__", html)
         self.assertIn(
-            '<script type="module" src="/assets/peval/main.js" nonce="static-render"></script>',
+            '<script type="module" src="/assets/peval/main.js"></script>',
             html,
         )
         self.assertNotIn('id="peval-data"', html)
@@ -83,10 +83,9 @@ class PevalServeHtmlTests(unittest.TestCase):
                 "annotator_login_enabled": False,
                 "local_client": False,
                 "initial_page": "home",
-                "csp_nonce": "static-render",
             },
         )
-        self.assertEqual(html.count('nonce="static-render"'), 3)
+        self.assertNotIn(" nonce=", html)
         local_html = render_serve_html(
             workspace_id="workspace-one", role="admin", local_client=True
         )

@@ -1,0 +1,40 @@
+@layer aui.components {
+  .aui-composer {
+    border-block-start: 1px solid var(--aui-border);
+    padding: var(--aui-space-2) var(--aui-space-3);
+    background: var(--aui-bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: var(--aui-space-2);
+  }
+
+  .aui-composer__textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 56px;
+    max-height: 180px;
+    padding: var(--aui-space-2);
+    border: 1px solid var(--aui-border-strong);
+    border-radius: var(--aui-radius-md);
+    background: var(--aui-bg);
+    color: var(--aui-fg);
+    font: inherit;
+    resize: vertical;
+  }
+
+  .aui-composer__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--aui-space-2);
+    flex-wrap: wrap;
+  }
+
+  .aui-composer__thumb {
+    width: 48px;
+    height: 48px;
+    object-fit: cover;
+    border-radius: var(--aui-radius-sm);
+    border: 1px solid var(--aui-border);
+  }
+}

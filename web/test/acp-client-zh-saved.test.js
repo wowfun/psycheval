@@ -34,10 +34,7 @@ test.after(() => browser.cleanup());
 
 test("Chinese prompt groups are ordered without automatic insertion or saved selection", async () => {
   await acp.initializeAcp();
-  const menu = acp.composerActions().find(action => action.id === "prompts");
-  assert.deepEqual(menu.children.map(group => group.label), ["中文", "English"]);
-  assert.ok(menu.children[0].children.some(action => action.label === "评测复盘"));
-  const saved = JSON.parse(window.localStorage.getItem("peval:zh-saved:acp-client"));
-  assert.equal("prompt_asset_id" in saved, false);
-  assert.equal("prompt_asset_explicit" in saved, false);
+  const groups = acp.getPromptGroups();
+  assert.deepEqual(groups.map(group => group.label), ["中文", "English"]);
+  assert.ok(groups[0].children.some(action => action.label === "评测复盘"));
 });

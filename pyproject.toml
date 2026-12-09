@@ -2,7 +2,7 @@
 name = "psycheval"
 dynamic = ["version", "readme"]
 description = "Agent evaluation, Harbor integration, and trajectory analysis tools"
-license = "MIT AND Apache-2.0 AND BSD-3-Clause"
+license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "src/psycheval/assets/web/vendor/pretty-aui/LICENSE", "src/psycheval/assets/web/vendor/pretty-aui/THIRD_PARTY_LICENSES.txt"]
 requires-python = ">=3.12,<3.15"
 dependencies = [

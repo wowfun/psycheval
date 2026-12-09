@@ -30,7 +30,6 @@ def render_serve_html(
     annotator_login_enabled: bool = False,
     local_client: bool = False,
     serve_page: str = "home",
-    csp_nonce: str = "static-render",
     effective_timezone: str = "UTC",
 ) -> str:
     normalized_page = normalize_serve_page(serve_page)
@@ -58,7 +57,6 @@ def render_serve_html(
         "annotator_login_enabled": annotator_enabled,
         "local_client": bool(local_client),
         "initial_page": normalized_page,
-        "csp_nonce": csp_nonce,
     }
     normalized_description = str(workspace_description or "").strip()
     if normalized_description:
@@ -85,7 +83,6 @@ def render_serve_html(
                 annotator_login_enabled=annotator_enabled,
             ),
             "TITLE": escape(messages["serve_title"]),
-            "CSP_NONCE": escape(csp_nonce, quote=True),
             "I18N": safe_json_for_script(json.dumps(messages, ensure_ascii=False)),
             "RENDER_OPTIONS": safe_json_for_script(
                 json.dumps(render_options, ensure_ascii=False)

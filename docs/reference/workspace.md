@@ -934,34 +934,40 @@ workspace while navigating and while opening or closing a configuration dialog.
 On narrow screens its Configure agents link dismisses the full-screen drawer
 so the Agent settings are accessible. Navigation preserves the chat controller.
 Copilot uses the workspace's light palette for its native controls and scrollbars
-regardless of the operating system theme. The browser persists drawer and Agent
+regardless of the operating system theme. The wheel supplies its browser modules
+and stylesheet from the workspace origin. Neither scripts nor stylesheets
+require a per-request nonce. The browser persists drawer and Agent
 preferences and reconnect session identity. Text and images belong to the live
 controller's session instance. In-page navigation, session selection and
 same-controller reconnection preserve drafts; explicit disconnect, Agent change,
-page reload and controller destruction end that guarantee. Old persistent
-context and prompt-selection fields are removed without resetting other
-preferences.
+page reload and controller destruction end that guarantee. Loading Copilot on a clean profile does not create a preference record.
 The host connection controls follow controller connection state, including
 recovery initiated by the chat's Retry action.
 
-The composer places References and Prompts above the input. References follows
+The composer offers References and Prompts next to the attachment control. References follows
 the current workspace object selected by the user or an explicit location. A change
 while its picker is open invalidates that selection. Each prompt shows a
 single-line preview beside its name. Hovering the row reveals the full template.
-The add button precedes Mode and groups images and Agent commands. The model
-control beside Send shows the model name and effort. The model list groups
-choices by provider. Separate Model and
-Effort rows open the choices advertised by the Agent. Larger model lists
-support search. Completed turns group
+Images and Agent commands have separate controls. The session toolbar shows
+Model, Mode and Effort when advertised by the Agent. The model list groups
+qualified choices by provider. Larger model lists
+support search. Changing a setting keeps keyboard focus on its control; a rejected
+change leaves the Agent's last acknowledged value selected. Starting fresh after
+an error requires confirmation before discarding the local transcript and draft. Completed turns group
 their intermediate steps behind a disclosure. Local submission and final-answer
-times remain visible when known. History replay supplies no substitute for
+times remain visible across session switches when known. History replay supplies no substitute for
 missing original times.
 
-Administrators share session pins, archives and display aliases within the workspace, scoped to the configured Agent and session ID. The session drawer reloads these preferences on open. Its row actions expose archive and pin directly on hover or keyboard focus and in the menu on touch. Pins sort first, and reading history preserves activity order and age. Archiving a session leaves its work accessible from Archived. The Agent owns its original title, messages and deletion. The stored activity
+Transcript Markdown is rendered incrementally. It supports headings, flat lists
+and read-only task checkboxes, quotes, fenced code, tables and explicit links.
+Raw HTML is text, and Markdown image references do not load remote images.
+Copying an answer preserves its original Markdown, including indentation.
+
+Administrators share session pins, archives and display aliases within the workspace, scoped to the configured Agent and session ID. Opening the session dialog refreshes the first Agent page and the shared preferences. Its row actions expose archive and pin directly on hover or keyboard focus and in the menu on touch. Pins sort first. Within each group, the Agent's activity time takes precedence over locally observed creation time. Reading history does not create a timestamp. Archiving a session leaves its work accessible from Archived. The Agent owns its original title, messages and deletion. The stored activity
 time and Agent title are display hints for off-page sessions. An edit from an
 older session listing preserves newer dated hints. Concurrent changes to different preference fields merge,
 and the last write to the same field wins. A damaged or oversized organization
-file produces a drawer-local error and is preserved for recovery.
+file produces an alert in the session dialog and is preserved for recovery.
 
 Inserting references or templates appends editable
 text after a blank paragraph, preserves existing text, and never sends it.
@@ -1008,7 +1014,10 @@ published through `peval publish evaluation-report`.
 Images retain original bytes and support selection, paste and composer drop;
 ordinary files are not uploaded. Mixed text/image clipboard content prefers
 text. File drops elsewhere never navigate the page. Unsupported images or Agent
-capabilities leave the draft intact. Image admission, delivery uncertainty and
+capabilities leave existing draft content intact. A mixed selection keeps valid images
+and identifies rejected files. Sent previews can be revisited across sessions until
+the controller's bounded preview cache evicts them or the controller is destroyed.
+Image admission, delivery uncertainty and
 memory ownership follow the upstream composer contract. The gateway advertises
 its message byte budget to the connector; subprocess lines, bidirectional frames
 and the WebSocket server enforce that same value. Provider-specific and

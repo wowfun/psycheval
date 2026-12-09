@@ -251,14 +251,14 @@ receive source paths or revision metadata.
 ## Psycheval Copilot
 
 After adding an allowlisted Agent such as OpenCode in Configuration, use
-**Copilot** in the administrator header. Connect the Agent and use the
-`pretty-aui` session controls to create, select, or close conversations. Select
-a model in the composer and new conversations reuse it; the preference survives
+**Copilot** in the administrator header. Connect the Agent, choose **New session**
+to start a conversation, or open **Session** to switch or organize conversations. Select
+a model in the session toolbar and new conversations reuse it; the preference survives
 page reloads for the same Workspace and Agent. Existing conversations retain
 their own Agent-managed model. Every new conversation starts in the Agent's
 `plan` mode, while an opened conversation retains its Agent-managed mode.
 
-Use **+** for images and Agent commands, or **Prompts** for templates. Select a source, Task, step or report, then choose **References** above the input. The current object starts selected; related materials
+Choose **Images** to attach an image, **Commands** for an Agent command, or **Prompts** for a template. Select a source, Task, step or report, then choose **References**. The current object starts selected; related materials
 are optional. Review the locations and insert the selected text. References and
 templates append after your existing draft, remain editable and never send
 automatically. They are ordinary text and are not repeated on later turns.
@@ -288,9 +288,8 @@ later edits are never overwritten. **Append undelivered draft** explicitly merge
 a retained failed submission; an over-budget merge changes neither input.
 Uncertain delivery never triggers an automatic resend.
 
-Connection notices and errors stay in their owning live transcript. Older
-**Context injection** activities remain readable when restored from Agent
-history and never become new attachments. After every terminal turn, including
+Connection notices and errors stay in their owning live session. References
+in replayed messages remain text; they are not added to a new draft. After every terminal turn, including
 cancellation, the Workspace refreshes its catalog because a tool may have
 committed a report. When no Agent is configured, the connection control links to
 the ACP Agent form in **Configuration**.

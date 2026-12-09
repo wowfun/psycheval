@@ -81,19 +81,19 @@ test("ACP v1 fallback never flashes a connection error", async ({ page }) => {
   const observed = await page.evaluate(async () => {
     const acp = await import("/assets/peval/modules/acp-client.js");
     const connecting = acp.connectAcpAgent();
-    const mounted = acp.acpState.mounted;
+    const controller = acp.acpState.connectingSession?.controller ?? acp.acpState.mounted?.controller;
     const states = [];
     const alerts = [];
     const record = () => {
-      const snapshot = mounted.controller.getSnapshot();
-      states.push({ phase: snapshot.phase, error: snapshot.error?.code });
+      const snapshot = controller.store.getSnapshot();
+      states.push(snapshot.connectionPhase);
     };
-    const unsubscribe = mounted.controller.subscribe(record);
+    const unsubscribe = controller.store.onLifecycle(record);
     const host = document.querySelector("[data-acp-chat]");
     const observer = new MutationObserver(() => {
-      for (const alert of host.shadowRoot.querySelectorAll('[role="alert"]')) alerts.push(alert.textContent);
+      for (const alert of host.querySelectorAll('[role="alert"]:not([hidden])')) alerts.push(alert.textContent);
     });
-    observer.observe(host.shadowRoot, { subtree: true, childList: true, characterData: true, attributes: true });
+    observer.observe(host, { subtree: true, childList: true, characterData: true, attributes: true });
     record();
     try {
       const connected = await connecting;
@@ -105,8 +105,8 @@ test("ACP v1 fallback never flashes a connection error", async ({ page }) => {
     }
   });
   expect(observed.connected).toBe(true);
-  expect(observed.states.at(-1)).toEqual({ phase: "idle", error: undefined });
-  expect(observed.states.filter(state => state.phase === "error" || state.error)).toEqual([]);
+  expect(observed.states.at(-1)).toBe("connected");
+  expect(observed.states).not.toContain("error");
   expect(observed.alerts).toEqual([]);
   expect(sockets).toHaveLength(2);
 });
@@ -120,7 +120,7 @@ test("an Agent without image support rejects selection and preserves the text dr
   await chat.locator('input[type="file"]').setInputFiles({name:"image.png",mimeType:"image/png",buffer:Buffer.from("fixture")});
   await expect(chat.getByRole("alert")).toContainText("does not accept images");
   await expect(chat.locator("textarea")).toHaveValue("Keep this draft");
-  await expect(chat.locator(".paui-composer-images img")).toHaveCount(0);
+  await expect(chat.locator(".aui-composer img")).toHaveCount(0);
 });
 
 test("disconnected drawer keeps controls above the full-height placeholder", async ({
@@ -296,7 +296,8 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
 
   const response = await page.goto(fixture.origin);
   const csp = response.headers()["content-security-policy"];
-  expect(csp).toContain("script-src 'self' 'nonce-");
+  expect(csp.split("; ")).toContain("script-src 'self'");
+  expect(csp).not.toContain("'nonce-");
   expect(csp).not.toContain("'unsafe-eval'");
 
   const sourceRow = page.locator("tr[data-source-key]").first();
@@ -331,18 +332,8 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
   ]);
 
   const chat = page.locator("[data-acp-chat]");
-  const noticeRows = chat.locator(
-    '[data-pretty-aui-slot="activity"][data-kind="notice"]',
-  );
-  await expect(noticeRows).toHaveCount(1);
-  await expect(noticeRows.first()).toHaveAttribute("data-level", "info");
-  await expect(noticeRows.first().getByRole("status")).toHaveText(
-    "Local agent connected",
-  );
-  await expect(noticeRows.first().locator(".paui-host-notice")).toHaveCSS(
-    "background-color",
-    "rgba(0, 0, 0, 0)",
-  );
+  const notice = chat.getByRole("status");
+  await expect(notice).toHaveText("Local agent connected");
   const composer = chat.locator("textarea");
   await composer.fill("Review this evaluation.");
   await chat.getByRole("button", { name: "References", exact:true }).click();
@@ -354,24 +345,23 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
   const insertedText = await composer.inputValue();
   expect(insertedText).toContain("peval view tr");
   expect(insertedText).toContain("evidence_path:");
-  await expect(chat.locator('[data-pretty-aui-slot="composer-context-item"]')).toHaveCount(0);
-  await chat.locator(".paui-send").click();
+  await chat.getByRole("button", {name:"Send",exact:true}).click();
   await expect(chat).toContainText("Synthetic response: the evaluation evidence is ready for review.");
-  const steps = chat.getByRole("button", {name:/Completed in/});
+  const steps = chat.locator(".acp-turn > details > summary").filter({hasText:/Completed in/});
   await steps.click();
   await expect(chat).toContainText("Explain the failure cluster");
   await steps.click();
-  await expect(chat.locator('[data-kind="context"]')).toHaveCount(0);
+  await expect(chat.locator('.aui-msg[data-role="user"] > div').first()).toHaveText(insertedText);
   await composer.fill("Review it one more time.");
-  await chat.locator(".paui-send").click();
-  await expect(chat.locator('[data-kind="context"]')).toHaveCount(0);
-  const actionRows = chat.locator('[data-pretty-aui-slot="message-actions"]');
+  await chat.getByRole("button", {name:"Send",exact:true}).click();
+  await expect(chat.locator('.aui-msg[data-role="user"]').last().locator(":scope > div").first()).toHaveText("Review it one more time.");
+  const actionRows = chat.locator(".acp-message-actions");
   await expect(actionRows).toHaveCount(4);
   await expect(chat.getByRole("button", { name: "Copy" })).toHaveCount(4);
   const firstUserMessage = chat
-    .locator(".paui-turn")
+    .locator(".acp-turn")
     .first()
-    .locator('.paui-message[data-role="user"]');
+    .locator('.aui-msg[data-role="user"]');
   const firstUserTime = firstUserMessage.locator("time");
   await expect(firstUserTime).toHaveText(/^\d{2}:\d{2}$/);
   await expect(firstUserTime).toHaveCSS("opacity", "1");
@@ -405,9 +395,6 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
     await expect(chat).toContainText("Synthetic response");
     await expect(composer).toBeEnabled();
     await expect(composer).toHaveValue("Draft survives page navigation.");
-    await expect(
-      chat.locator('[data-pretty-aui-slot="composer-context-item"]'),
-    ).toHaveCount(0);
   }
 
   const workspace = page.locator(".workspace");
@@ -431,7 +418,7 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
     element.scrollTop = 0;
   });
 
-  const transcript = chat.locator(".paui-body");
+  const transcript = chat.locator(".aui-stream");
   const scrollGeometry = await transcript.evaluate((element) => {
     element.scrollTop = 0;
     return {
@@ -464,9 +451,9 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
     )
     .toBeLessThanOrEqual(1);
   const bottomGap = await chat.evaluate((element) => {
-    const transcript = element.shadowRoot.querySelector(".paui-body");
-    const activities = element.shadowRoot.querySelectorAll(
-      '[data-pretty-aui-slot="activity"]',
+    const transcript = element.querySelector(".aui-stream");
+    const activities = element.querySelectorAll(
+      '.acp-turn',
     );
     const last = activities.item(activities.length - 1);
     return (
@@ -482,17 +469,10 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
     );
     element.dispatchEvent(new Event("scroll"));
   });
-  const toBottom = chat.locator(".paui-to-bottom");
+  const toBottom = chat.locator(".acp-jump");
   await expect(toBottom).toBeVisible();
-  const buttonOffset = await chat.evaluate((element) => {
-    const transcript = element.shadowRoot.querySelector(".paui-body");
-    const button = element.shadowRoot.querySelector(".paui-to-bottom");
-    return (
-      transcript.getBoundingClientRect().bottom -
-      button.getBoundingClientRect().bottom
-    );
-  });
-  expect(buttonOffset).toBeLessThanOrEqual(24);
+  await toBottom.click();
+  await expect(toBottom).toBeHidden();
 
   await drawer.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.locator("[data-acp-drawer]")).toBeHidden();
@@ -539,20 +519,13 @@ test("restored OpenCode-shaped history shows and copies only the user query", as
 
   await page.reload();
   await expect(chat.locator("textarea")).toBeEnabled();
-  const userMessage = chat.locator('.paui-message[data-role="user"]');
-  const userContent = userMessage.locator(".paui-message__content");
+  const userMessage = chat.locator('.aui-msg[data-role="user"]');
+  const userContent = userMessage.locator(":scope > div:first-child");
   await expect(userMessage).toHaveCount(1);
   await expect(userContent).toHaveText("Only the restored browser query");
   await expect(userContent).not.toContainText('"score":0');
   await expect(userContent).not.toContainText("pretty-aui-user-message-v1");
-  const restoredContext = chat.locator('[data-kind="context"]');
-  await expect(restoredContext).toHaveCount(1);
-  await expect(restoredContext.locator("summary")).toContainText(
-    "[peval://source/e2e-restored]",
-  );
-  await restoredContext.locator("summary").click();
-  await expect(restoredContext).toContainText('"score":0');
-  await expect(restoredContext).not.toContainText("pretty-aui-user-message-v1");
+  await expect(userMessage.locator("time")).toHaveCount(0);
 
   await userMessage.getByRole("button", { name: "Copy" }).click();
   await expect
@@ -560,7 +533,7 @@ test("restored OpenCode-shaped history shows and copies only the user query", as
     .toBe("Only the restored browser query");
 });
 
-test("running sessions show a decorative spinner after the title", async ({
+test("the current running session remains identifiable in the session organizer", async ({
   page,
 }) => {
   await page.goto(fixture.origin);
@@ -573,17 +546,41 @@ test("running sessions show a decorative spinner after the title", async ({
   await composer.fill("Hold the running session");
   await composer.press("Enter");
   await expect(
-    chat.locator('.paui-presence[data-phase="running"]'),
+    chat.locator('.aui-badge[data-status="running"]'),
   ).toBeVisible();
   await chat.getByRole("button", { name: "Session", exact: true }).click();
-  const runningSpinner = chat.locator(".paui-session__spinner");
-  await expect(runningSpinner).toHaveCount(1);
-  await expect(runningSpinner).toHaveAttribute("aria-hidden", "true");
+  const dialog = chat.getByRole("dialog");
+  await expect(dialog.locator('[data-session-id="visual-session-1"]')).toBeVisible();
   await expect(chat.getByText("Earlier session", { exact: true })).toBeVisible({
     timeout: 1_000,
   });
-  await chat.getByRole("button", { name: "Close", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("[data-acp-drawer]")).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Session", exact: true })).toBeFocused();
   await expect(composer).toBeEnabled({ timeout: 5_000 });
+  // Open organizer again, enter inline rename, Escape cancels rename, second Escape closes only the dialog.
+  await chat.getByRole("button", { name: "Session", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  const firstRow = dialog.locator(".acp-session-row").first();
+  await firstRow.click({ button: "right" });
+  const rowMenu = dialog.getByRole("menu");
+  await expect(rowMenu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(rowMenu).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await firstRow.click({ button: "right" });
+  await dialog.getByRole("menuitem", { name: "Rename session", exact: true }).click();
+  const renameInput = dialog.locator("form input");
+  await expect(renameInput).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(renameInput).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("[data-acp-drawer]")).toBeVisible();
+  await composer.fill("Still interactive after Escape");
+  await expect(composer).toHaveValue("Still interactive after Escape");
 });
 
 test("structured Execute, Read, and Diff rows expose semantic cards and copies", async ({
@@ -602,8 +599,8 @@ test("structured Execute, Read, and Diff rows expose semantic cards and copies",
   await composer.press("Enter");
   await expect(chat).toContainText("Synthetic response");
 
-  await chat.getByRole("button",{name:/Completed in/}).last().click();
-  const tools = chat.locator(".paui-tool");
+  await chat.locator(".acp-turn > details > summary").filter({hasText:/Completed in/}).last().click();
+  const tools = chat.locator(".aui-tool");
   await expect(tools).toHaveCount(3);
   for (const tool of await tools.all()) await tool.locator("summary").click();
 
@@ -614,7 +611,7 @@ test("structured Execute, Read, and Diff rows expose semantic cards and copies",
   await expect
     .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n")))
     .toBe("alpha\nbeta\n");
-  await expect(terminal.locator(".paui-tool-terminal__output")).toHaveCSS(
+  await expect(terminal.locator(".acp-tool-output")).toHaveCSS(
     "overflow-x",
     "auto",
   );
@@ -636,15 +633,15 @@ test("structured Execute, Read, and Diff rows expose semantic cards and copies",
     );
 
   const diff = chat.locator('[data-tool-block="diff"]');
-  await expect(diff.locator('[data-line-kind="add"]')).toHaveCount(4);
-  await expect(diff.locator('[data-line-kind="delete"]')).toHaveCount(3);
+  const oldLines = Array.from({length: 5}, (_, i) => `− old line ${i + 1}`);
+  const newLines = Array.from({length: 5}, (_, i) => `+ new line ${i + 1}`);
+  await expect(diff.locator(".acp-tool-output")).toHaveText([...oldLines.slice(0, 3), ...newLines.slice(-4)].join("\n"));
   await diff.getByRole("button", { name: "... more 3 lines" }).click();
-  await expect(diff.locator('[data-line-kind="add"]')).toHaveCount(5);
-  await expect(diff.locator('[data-line-kind="delete"]')).toHaveCount(5);
+  await expect(diff.locator(".acp-tool-output")).toHaveText([...oldLines, ...newLines].join("\n"));
 
   expect(
     await chat.evaluate((element) => {
-      const root = element.shadowRoot.querySelector(".pretty-aui");
+      const root = element;
       return root.scrollWidth - root.clientWidth;
     }),
   ).toBeLessThanOrEqual(0);
@@ -665,11 +662,16 @@ test("session list uses the fixed-height chat viewport and scrolls independently
     await expect(newChat).toBeEnabled();
   }
   await chat.getByRole("button", { name: "Session", exact: true }).click();
-  const list = chat.locator(".paui-session-list");
+  const list = chat.locator(".acp-session-list");
   await expect(list).toBeVisible();
+  const locallyCreated = list.locator('[data-session-id^="visual-session-"]');
+  await expect(locallyCreated.first()).toHaveAttribute("aria-current", "true");
+  await expect(locallyCreated.locator("time")).toHaveCount(5);
+  const dates = await list.locator("time").evaluateAll(times => times.map(time => Date.parse(time.dateTime)));
+  expect(dates).toEqual([...dates].sort((a, b) => b - a));
   const compactGeometry = await list.evaluate((element) => {
     const listBox = element.getBoundingClientRect();
-    const rowBoxes = [...element.querySelectorAll(".paui-session")].map((row) =>
+    const rowBoxes = [...element.querySelectorAll(".acp-session-row")].map((row) =>
       row.getBoundingClientRect(),
     );
     return {
@@ -689,33 +691,15 @@ test("session list uses the fixed-height chat viewport and scrolls independently
   await chat.getByRole("button", { name: "Session", exact: true }).click();
   await expect(list).toBeVisible();
   const geometry = await chat.evaluate((element) => {
-    const shadow = element.shadowRoot;
-    const root = shadow.querySelector(".pretty-aui");
-    const backdrop = shadow.querySelector(".paui-drawer-backdrop");
-    const drawer = shadow.querySelector(".paui-drawer");
-    const list = shadow.querySelector(".paui-session-list");
-    const rootBox = root.getBoundingClientRect();
-    const backdropBox = backdrop.getBoundingClientRect();
-    const drawerBox = drawer.getBoundingClientRect();
-    const listBox = list.getBoundingClientRect();
-    return {
-      backdropBottom: backdropBox.bottom,
-      backdropHeight: backdropBox.height,
-      drawerBottom: drawerBox.bottom,
-      listBottom: listBox.bottom,
-      listClientHeight: list.clientHeight,
-      listOverflowY: getComputedStyle(list).overflowY,
-      listScrollHeight: list.scrollHeight,
-      rootBottom: rootBox.bottom,
-      rootHeight: rootBox.height,
-    };
+    const dialog = element.querySelector("dialog[open]");
+    const list = dialog.querySelector(".acp-session-list");
+    const bounds = dialog.getBoundingClientRect();
+    return {dialogTop:bounds.top, dialogBottom:bounds.bottom, listBottom:list.getBoundingClientRect().bottom, viewport:window.innerHeight,
+      listClientHeight:list.clientHeight, listScrollHeight:list.scrollHeight, listOverflowY:getComputedStyle(list).overflowY};
   });
-  expect(
-    Math.abs(geometry.backdropHeight - geometry.rootHeight),
-  ).toBeLessThanOrEqual(2);
-  expect(geometry.backdropBottom).toBeLessThanOrEqual(geometry.rootBottom + 1);
-  expect(geometry.drawerBottom).toBeLessThanOrEqual(geometry.rootBottom + 1);
-  expect(geometry.listBottom).toBeLessThanOrEqual(geometry.drawerBottom + 1);
+  expect(geometry.dialogBottom).toBeLessThanOrEqual(geometry.viewport);
+  expect(geometry.dialogTop).toBeGreaterThanOrEqual(0);
+  expect(geometry.listBottom).toBeLessThanOrEqual(geometry.dialogBottom + 1);
   expect(geometry.listClientHeight).toBeGreaterThan(200);
   expect(geometry.listOverflowY).toBe("auto");
   expect(geometry.listScrollHeight).toBeGreaterThan(geometry.listClientHeight);

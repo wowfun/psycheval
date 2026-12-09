@@ -65,3 +65,9 @@ test("lightweight shared seams do not import the Home runtime", () => {
     assert.equal(staticGraph(module).has("modules/runtime.js"), false, module);
   }
 });
+
+test("global-shell does not statically import the Copilot runtime", () => {
+  const graph = staticGraph("modules/global-shell.js");
+  assert.equal(graph.has("modules/acp-client.js"), false);
+  assert.equal([...graph].some(path => path.startsWith("vendor/pretty-aui/")), false);
+});

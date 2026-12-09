@@ -1,9 +1,11 @@
 // @ts-check
 
-import {
-  createWebSocketConnector,
-  mountChat,
-} from "../vendor/pretty-aui/pretty-aui.js";
+import { createAcpController, createWebSocketConnector } from "../vendor/pretty-aui/acp.js";
+import { measureScrollbarCompensation } from "../vendor/pretty-aui/core/scrollbar.js";
+import { isModelConfig } from "../ui/dom.js";
+import { mountSessionPanel } from "../ui/session-panel.js";
+import { mountSessionOrganizer } from "./acp-organizer.js";
+import { mountPromptMenu } from "./acp-prompt-menu.js";
 import {
   refreshWorkspace,
   snapshotWorkspace,
@@ -11,10 +13,10 @@ import {
 } from "../app/workspace-runtime.js";
 import { chooseReferences } from "./acp-references.js";
 import { serveApi } from "./http.js";
-import { RENDER_OPTIONS, adminMode, esc, listValue, t } from "./shared.js";
+import { RENDER_OPTIONS, adminMode, listValue, t } from "./shared.js";
 
 const MAX_MODEL_PREFERENCE_LENGTH = 16 * 1024;
-const MAX_NOTICE_LENGTH = 16 * 1024;
+const MAX_PLACEHOLDER_NOTICE_CHARS = 16 * 1024;
 
 const acpState = {
   initialized: false,
@@ -24,12 +26,11 @@ const acpState = {
   cwd: "",
   agentId: "",
   mounted: null,
-  unsubscribeController: null,
+  connectingSession: null,
   maxMessageBytes: undefined,
   prompts: [],
   opener: null,
   connecting: false,
-  mountGeneration: 0,
 };
 
 function drawer() {
@@ -38,39 +39,17 @@ function drawer() {
   );
 }
 
-function workspaceScrollbarWidth() {
-  const workspace = /** @type {HTMLElement | null} */ (
-    document.querySelector(".workspace")
-  );
-  if (!workspace) return 0;
-  return Math.max(0, workspace.offsetWidth - workspace.clientWidth);
-}
-
-function syncScrollbarCompensation() {
-  if (!document.body.classList.contains("acp-drawer-open")) return;
-  document.documentElement.style.setProperty(
-    "--acp-scrollbar-compensation",
-    `${workspaceScrollbarWidth()}px`,
-  );
-}
-
 function startScrollbarCompensation() {
   stopScrollbarCompensation();
-  syncScrollbarCompensation();
-  const workspace = document.querySelector(".workspace");
-  if (!workspace || typeof window.ResizeObserver !== "function") return;
-  acpState.scrollbarObserver = new window.ResizeObserver(
-    syncScrollbarCompensation,
-  );
-  acpState.scrollbarObserver.observe(workspace);
+  const workspace = /** @type {HTMLElement} */ (document.querySelector(".workspace"));
+  if (workspace) acpState.scrollbarObserver = measureScrollbarCompensation({
+    scrollContainer: workspace, target: document.documentElement, property: "--acp-scrollbar-compensation",
+  });
 }
 
 function stopScrollbarCompensation() {
-  acpState.scrollbarObserver?.disconnect();
+  acpState.scrollbarObserver?.destroy();
   acpState.scrollbarObserver = null;
-  document.documentElement.style.removeProperty(
-    "--acp-scrollbar-compensation",
-  );
 }
 
 function storageKey() {
@@ -80,14 +59,10 @@ function storageKey() {
 async function initializeAcp() {
   if (acpState.initialized || !adminMode() || !drawer()) return;
   acpState.initialized = true;
-  restoreUiState();
+  const saved = restoreUiState();
   bindControls();
   window.addEventListener("peval:workspace-context", () => {
-    if (!acpState.mounted) return;
-    const available = Boolean(currentReference());
-    if (referenceAvailable === available) return;
-    referenceAvailable = available;
-    acpState.mounted.controller.refreshComposerActions();
+    acpState.mounted?.actions.syncReference();
   });
   document.querySelectorAll("[data-acp-open]").forEach(button => {
     /** @type {HTMLButtonElement} */ (button).disabled = false;
@@ -98,7 +73,6 @@ async function initializeAcp() {
   });
   try {
     await loadCatalogs();
-    const saved = readSavedUi();
     if (saved.open && acpState.agents.length) {
       openAcpDrawer(document.querySelector("[data-acp-open]"));
     }
@@ -125,11 +99,22 @@ function applyAgentCatalog(agentPayload) {
   if (!acpState.agents.some(agent => agent.id === acpState.agentId)) {
     acpState.agentId = acpState.agents[0]?.id || "";
   }
+  const select = /** @type {HTMLSelectElement} */ (document.querySelector("[data-acp-agent]"));
+  if (select) {
+    const entries = acpState.agents.length ? acpState.agents : [{id: "", title: t("acp_no_agents", "No agents configured")}];
+    select.replaceChildren(...entries.map(({id, title}) => {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = title;
+      return option;
+    }));
+    select.value = acpState.agentId;
+  }
 }
 
 function applyPromptCatalog(promptPayload) {
   acpState.prompts = listValue(promptPayload);
-  acpState.mounted?.controller.refreshComposerActions();
+  acpState.mounted?.actions.refresh();
 }
 
 async function refreshPromptCatalog() {
@@ -176,7 +161,7 @@ function bindControls() {
     renderControls();
   });
   document.querySelector("[data-acp-connect]")?.addEventListener("click", () => {
-    if (acpState.mounted?.controller.getSnapshot().phase === "error") void reconnectAcpAgent();
+    if (acpState.mounted?.phase === "error") void reconnectAcpAgent();
     else if (acpState.mounted) void disconnectAcpAgent();
     else void connectAcpAgent();
   });
@@ -201,7 +186,7 @@ function openAcpDrawer(opener = null) {
   startScrollbarCompensation();
   document.querySelector("[data-acp-open]")?.setAttribute("aria-expanded", "true");
   persistUiState({ open: true });
-  if (acpState.mounted) acpState.mounted.focusComposer();
+  if (acpState.mounted) acpState.mounted.panel.focusComposer();
   else /** @type {HTMLElement | null} */ (document.querySelector("[data-acp-connect]"))?.focus();
   return true;
 }
@@ -232,79 +217,126 @@ async function connectAcpAgent(options = {}) {
   ) {
     return false;
   }
-  const host = document.querySelector("[data-acp-chat]");
+  const host = /** @type {HTMLElement} */ (document.querySelector("[data-acp-chat]"));
   if (!host) return false;
   const agentId = acpState.agentId;
   const savedSessionId = options.fresh ? "" : savedSession(agentId);
-  const generation = ++acpState.mountGeneration;
   clearPlaceholderError();
   acpState.connecting = true;
   renderControls();
 
-  const mounted = mountChat(host, {
-    options: {
-      connector: createWebSocketConnector(websocketUrl(agentId), {
-        cookies: "include",
-        maxMessageBytes: acpState.maxMessageBytes,
-      }),
-      protocol: "auto",
-      session: { cwd: acpState.cwd },
-      initialSession: savedSessionId
-        ? { type: "open", sessionId: savedSessionId }
-        : { type: "new" },
-      newSessionMode: "plan",
-      modelPreference: {
-        get: () => savedModel(agentId),
-        set: value => saveModel(agentId, value),
-      },
-      composerActions,
-      allowAuthentication: false,
-      clientInfo: {
-        name: "psycheval",
-        title: "Psycheval",
-        version: "0.1.0",
-      },
-      onEvent: event => handleChatEvent(event, agentId, generation),
-    },
-    sessionOrganization: {
-      list: () => serveApi(`/api/acp/agents/${encodeURIComponent(agentId)}/organization`),
-      patch: ({sessionId, title, updatedAt}, changes) => serveApi(`/api/acp/agents/${encodeURIComponent(agentId)}/organization`, {
-        method: "PATCH", body: {sessionId, title, updatedAt, ...changes},
-      }),
-    },
-    surface: "sidebar",
-    colorScheme: "light",
-    labels: prettyLabels(),
-    ...(RENDER_OPTIONS.csp_nonce
-      ? { styleNonce: String(RENDER_OPTIONS.csp_nonce) }
-      : {}),
+  const controller = createAcpController({
+    connector: createWebSocketConnector(websocketUrl(agentId), {maxMessageBytes: acpState.maxMessageBytes}),
+    protocol: "auto",
+    limits: {maxAttachmentsPerDraft: 4},
+    defaultSession: {cwd: acpState.cwd},
+    newSessionMode: "plan",
+    get modelPreference() { return savedModel(agentId); },
+    allowAuthentication: false,
+    clientInfo: {name: "psycheval", title: "Psycheval", version: "0.1.0"},
   });
-  acpState.mounted = mounted;
+  let activeKey = null;
+  let phase = "connecting";
+  const reported = new WeakSet();
+  /** @type {{ controller: typeof controller; unsubscribe: () => void }} */
+  const pending = { controller, unsubscribe: () => {} };
+  acpState.connectingSession = pending;
+  const isCurrent = () =>
+    acpState.connectingSession === pending || acpState.mounted?.controller === controller;
+  pending.unsubscribe = controller.store.onLifecycle(event => {
+    if (!isCurrent()) return;
+    if (event.type === "session_selected") {
+      activeKey = event.sessionKey;
+      if (acpState.mounted?.controller === controller) {
+        acpState.mounted.activeKey = event.sessionKey;
+        acpState.mounted.actions.cancelSelection();
+      }
+      const row = controller.store.getSessionSummaries().find(row => row.sessionKey === event.sessionKey);
+      saveSession(agentId, row?.remoteSessionId);
+    } else if (event.type === "phase_changed" && phase !== event.connectionPhase) {
+      phase = event.connectionPhase;
+      if (acpState.mounted?.controller === controller) {
+        acpState.mounted.phase = phase;
+      }
+      renderControls();
+    } else if (event.type === "turn_settled") {
+      void refreshWorkspace("catalog").catch(error => console.error("peval: workspace refresh after ACP turn failed", error));
+    } else if (event.type === "error") {
+      if (showNotice(errorMessage(event.error), true, event.sessionKey)) reported.add(event.error);
+    }
+  });
   renderControls();
   try {
-    await mounted.ready;
-    if (generation !== acpState.mountGeneration || acpState.mounted !== mounted) {
-      return false;
-    }
-    acpState.connecting = false;
-    let phase = mounted.controller.getSnapshot().phase;
-    acpState.unsubscribeController = mounted.controller.subscribe(() => {
-      if (generation !== acpState.mountGeneration || acpState.mounted !== mounted) return;
-      const next = mounted.controller.getSnapshot().phase;
-      if (next === phase) return;
-      phase = next;
-      renderControls();
+    await controller.connect();
+    if (acpState.connectingSession !== pending) return false;
+    const initialKey = savedSessionId ? await controller.openSession(savedSessionId) : await controller.newSession();
+    if (acpState.connectingSession !== pending) return false;
+    activeKey ??= initialKey;
+    const attempt = (operation, key = activeKey) => {
+      return operation.catch(error => {
+        if (!isCurrent() || reported.has(error)) return;
+        showNotice(errorMessage(error), true, key);
+      });
+    };
+    const panel = mountSessionPanel({
+      container: host,
+      store: controller.store,
+      theme: "light",
+      allowImages: controller.promptCapabilities.image,
+      onSend: key => controller.send(key),
+      onNewSession: () => attempt(controller.newSession().then(key => organizer.rememberCreation(key))),
+      onInterrupt: key => attempt(controller.interrupt(key), key),
+      onResetSession: key => {
+        if (window.confirm(t("acp_confirm_reset", "Start a fresh session? This discards the current local transcript and draft."))) {
+          attempt(controller.resetSession(key).then(nextKey => organizer.rememberCreation(nextKey)), key);
+        }
+      },
+      onReconnect: () => { void reconnectAcpAgent(); },
+      onSetConfigOption: (key, id, value) => {
+        const option = controller.store.getSessionSnapshot(key)?.configOptions.find(item => item.id === id);
+        return attempt(controller.setConfigOption(key, id, value).then(() => {
+          if (isCurrent() && isModelConfig(option ?? { id })) {
+            const accepted = controller.store.getSessionSnapshot(key)?.configOptions.find(item => item.id === id);
+            if (accepted) saveModel(agentId, accepted.currentValue);
+          }
+        }), key);
+      },
     });
+    const organizer = mountSessionOrganizer(host, panel.topbar, controller, agentId, acpState.cwd, () => activeKey);
+    if (!savedSessionId) organizer.rememberCreation(initialKey);
+    const actions = mountPromptMenu(
+      host,
+      panel.actionsHost,
+      controller.store,
+      () => activeKey,
+      { hasReference: () => Boolean(currentReference()), loadReference: loadWorkbenchReference, getPromptGroups },
+      message => showNotice(message, true),
+    );
+    acpState.connectingSession = null;
+    acpState.mounted = {
+      controller,
+      panel,
+      actions,
+      organizer,
+      unsubscribe: pending.unsubscribe,
+      phase,
+      activeKey,
+      reported,
+    };
+    acpState.connecting = false;
     persistUiState({ auto_connect: true });
     showNotice(t("acp_connected", "Local agent connected"));
     renderControls();
-    if (!drawer()?.hidden) mounted.focusComposer();
+    if (!drawer()?.hidden) panel.focusComposer();
     return true;
   } catch (error) {
-    if (generation !== acpState.mountGeneration || acpState.mounted !== mounted) {
+    if (acpState.connectingSession !== pending) {
       return false;
     }
-    await releaseMounted(mounted);
+    acpState.connectingSession = null;
+    acpState.connecting = false;
+    pending.unsubscribe();
+    await controller.destroy();
     if (
       savedSessionId &&
       error?.code === "SESSION_REJECTED" &&
@@ -313,7 +345,6 @@ async function connectAcpAgent(options = {}) {
       forgetSavedSession(agentId);
       return connectAcpAgent({ fresh: true });
     }
-    acpState.connecting = false;
     persistUiState({ auto_connect: false });
     showNotice(errorMessage(error), true);
     renderControls();
@@ -327,56 +358,43 @@ async function reconnectAcpAgent() {
   acpState.connecting = true;
   renderControls();
   try { await mounted.controller.reconnect(); return true; }
-  catch (error) { showNotice(errorMessage(error), true); return false; }
-  finally { acpState.connecting = false; renderControls(); }
+  catch (error) {
+    if (acpState.mounted === mounted && !mounted.reported.has(error)) showNotice(errorMessage(error), true);
+    return false;
+  } finally {
+    if (acpState.mounted === mounted) {
+      acpState.connecting = false;
+      renderControls();
+    }
+  }
 }
 
 async function disconnectAcpAgent(options = {}) {
   const mounted = acpState.mounted;
-  ++acpState.mountGeneration;
-  acpState.unsubscribeController?.();
-  acpState.unsubscribeController = null;
+  const pending = acpState.connectingSession;
   acpState.mounted = null;
+  acpState.connectingSession = null;
   acpState.connecting = false;
-  if (mounted) await mounted.unmount();
+  if (pending) {
+    pending.unsubscribe();
+    await pending.controller.destroy();
+  }
+  if (mounted) await releaseMounted(mounted);
   if (options.persist !== false) persistUiState({ auto_connect: false });
   clearPlaceholderError();
   renderControls();
-  return Boolean(mounted);
+  return Boolean(mounted || pending);
 }
 
 async function releaseMounted(mounted) {
-  if (acpState.mounted === mounted) {
-    acpState.unsubscribeController?.();
-    acpState.unsubscribeController = null;
-    acpState.mounted = null;
-  }
-  acpState.connecting = false;
-  await mounted.unmount();
+  mounted.unsubscribe();
+  mounted.actions.destroy();
+  mounted.organizer.destroy();
+  mounted.panel.destroy();
+  await mounted.controller.destroy();
 }
 
-function handleChatEvent(event, agentId, generation) {
-  if (generation !== acpState.mountGeneration) return;
-  if (event.type === "session_changed") {
-    saveSession(agentId, event.sessionId);
-    return;
-  }
-  if (event.type === "turn_completed") {
-    void refreshWorkspace("catalog").catch(error => {
-      console.error("peval: workspace refresh after ACP turn failed", error);
-    });
-    return;
-  }
-  if (event.type === "error") {
-    renderControls();
-    showNotice(
-      event.error?.message || t("error", "Error"),
-      true,
-      event.sessionId,
-    );
-  }
-}
-
+/** @returns {{kind:"source", source_key:string, trajectory_id?:string, step_id?:string} | {kind:"dataset_task", dataset_id:string, task:string} | {kind:"report", report_ref:string} | null} */
 function currentReference() {
   const context = snapshotWorkspace().context || {};
   if ((context.page === "home" || context.page === "reports") && context.report_ref) {
@@ -394,28 +412,31 @@ function currentReference() {
   return null;
 }
 
-let referenceAvailable = false;
-function composerActions() {
-  referenceAvailable = Boolean(currentReference());
+async function loadWorkbenchReference({ signal }) {
+  const reference = currentReference();
+  if (!reference) return;
+  const referenceKey = JSON.stringify(reference);
+  const stillSelected = () => !signal.aborted && JSON.stringify(currentReference()) === referenceKey;
+  const payload = await serveApi("/api/acp/reference-candidates", { method: "POST", body: { reference }, signal });
+  if (!stillSelected()) return;
+  const text = await chooseReferences(listValue(payload?.items), signal);
+  return stillSelected() ? text : undefined;
+}
+
+function getPromptGroups() {
   const languages = document.documentElement.lang.toLowerCase().startsWith("zh") ? ["zh", "en"] : ["en", "zh"];
-  return [
-    ...(referenceAvailable ? [{ id: "workbench", placement: "shortcut", label: t("acp_references", "References"), run: async ({ signal }) => {
-      const reference = currentReference();
-      if (!reference) return;
-      const identity = JSON.stringify(reference);
-      const payload = await serveApi("/api/acp/reference-candidates", { method: "POST", body: { reference }, signal });
-      if (identity !== JSON.stringify(currentReference()) || signal.aborted) return undefined;
-      const text = await chooseReferences(listValue(payload?.items), signal);
-      return identity === JSON.stringify(currentReference()) ? text : undefined;
-    } }] : []),
-    { id: "prompts", placement: "shortcut", label: t("acp_prompts", "Prompts"), children: languages.map(language => ({
-      id: `prompts:${language}`, label: language === "zh" ? "中文" : "English",
-      children: acpState.prompts.filter(prompt => String(prompt.id).endsWith("-zh-cn") === (language === "zh")).map(prompt => ({
-        id: `prompt:${prompt.id}`, label: prompt.title, description: prompt.content,
+  return languages.map(language => ({
+    id: `prompts:${language}`,
+    label: language === "zh" ? "中文" : "English",
+    children: acpState.prompts
+      .filter(prompt => String(prompt.id).endsWith("-zh-cn") === (language === "zh"))
+      .map(prompt => ({
+        id: `prompt:${prompt.id}`,
+        label: prompt.title,
+        description: prompt.content,
         run: () => String(prompt.content || ""),
       })),
-    })) },
-  ];
+  }));
 }
 
 function websocketUrl(agentId) {
@@ -423,189 +444,23 @@ function websocketUrl(agentId) {
   return `${scheme}//${window.location.host}/api/acp/agents/${encodeURIComponent(agentId)}/ws`;
 }
 
-function prettyLabels() {
-  return {
-    composerAdd: t("acp_composer_add", "Add to message"),
-    addImages: t("acp_images", "Images"),
-    imagesUnsupported: t("acp_images_unsupported", "This Agent does not accept images. Your draft is unchanged."),
-    removeImage: name => `${t("acp_remove_image", "Remove image")}: ${name}`,
-    recoverDraft: t("acp_recover_draft", "Append undelivered draft"),
-    imageUnavailable: t("acp_image_unavailable", "Image unavailable"),
-    imageUnavailableDetails: t("acp_image_unavailable_details", "Image preview released from local memory; Agent history is unchanged."),
-    imageError: issue => ({
-      count: t("acp_image_error_count", "A message allows at most four images."),
-      budget: t("acp_image_error_budget", "Images exceed the remaining 8 MiB base64 budget."),
-      type: t("acp_image_error_type", "Image signature and MIME must match PNG, JPEG, WebP or GIF."),
-      dimensions: t("acp_image_error_dimensions", "Images must fit 8,000 pixels per edge and 16 million pixels total."),
-      decode: t("acp_image_error_decode", "The image could not be read or decoded."),
-    })[issue],
-    imageBudget: (used, remaining) => `${(used / 1048576).toFixed(2)} / 8 MiB · ${(remaining / 1048576).toFixed(2)} MiB ${t("acp_remaining", "remaining")}`,
-    accept: t("acp_continue", "Continue"),
-    addContext: t("acp_add_context", "Add context"),
-    agentName: agent => agent ? `${agent} Agent` : t("agent", "Agent"),
-    agentOngoing: t("acp_agent_ongoing", "Ongoing"),
-    agentCompleted: t("acp_agent_completed", "Completed"),
-    agentFailed: t("acp_agent_failed", "Failed"),
-    agentCancelled: t("acp_agent_cancelled", "Cancelled"),
-    agentBackground: t("acp_agent_background", "Started in background"),
-    agentObserved: duration => formatLabel("acp_agent_observed", "Observed {duration}", { duration }),
-    assistantName: t("acp_assistant", "Psycheval Copilot"),
-    authRequired: t("acp_auth_required", "Authentication required"),
-    binaryChange: t("acp_binary_change", "Binary or structural change"),
-    cancel: t("cancel", "Cancel"),
-    changedFiles: t("acp_changed_files", "Changed files"),
-    close: t("close", "Close"),
-    commands: t("acp_commands", "Commands"),
-    composerPlaceholder: t("acp_prompt_placeholder", "Ask about this evaluation…"),
-    contextInjection: t("acp_context_injection", "Context injection"),
-    contextSelection: t("acp_context_selection", "Context for next prompt"),
-    contextTruncated: total => formatLabel(
-      "acp_context_truncated",
-      "Context display truncated ({count} characters total).",
-      { count: total.toLocaleString() },
-    ),
-    copied: t("acp_copied", "Copied"),
-    copy: t("acp_copy", "Copy"),
-    decline: t("acp_decline", "Decline"),
-    deleteSession: t("acp_delete_session", "Delete session"),
-    emptyDescription: t("acp_empty_description", "Messages, tool activity, and plans will appear here."),
-    emptyTitle: t("acp_empty_title", "Start a conversation"),
-    error: t("error", "Error"),
-    finish: t("acp_finish", "I've finished"),
-    historyGap: t("acp_history_gap", "Earlier messages are unavailable for this session."),
-    historyGapTitle: t("acp_history_gap_title", "Partial history"),
-    loadMore: t("acp_load_more", "Load more"),
-    mode: t("acp_mode", "Mode"),
-    modelSearch: t("acp_search_models", "Search models"),
-    noMatchingModels: t("acp_no_matching_models", "No matching models"),
-    back: t("acp_back", "Back"),
-    newChat: t("acp_new_session", "New session"),
-    noSessions: t("acp_no_session", "No session yet"),
-    openLink: t("acp_open_link", "Open link"),
-    openChildSession: t("acp_open_child_session", "Open child session"),
-    permission: t("acp_permission", "Permission"),
-    pendingInteractions: count => count === 1 ? t("acp_one_pending_interaction", "1 pending interaction") : formatLabel(
-      "acp_pending_interactions",
-      "{count} pending interactions",
-      { count },
-    ),
-    plan: t("acp_plan", "Plan"),
-    retry: t("acp_retry", "Retry"),
-    removeContext: label => `${t("acp_remove_context", "Remove context")}: ${label}`,
-    resource: t("acp_resource", "Resource"),
-    scrollToLatest: t("acp_scroll_latest", "Scroll to latest message"),
-    send: t("acp_send", "Send"),
-    pinned: t("acp_pinned", "Pinned"),
-    sessionTimeUnknown: t("acp_session_time_unknown", "Time unavailable"),
-    pinSession: t("acp_pin", "Pin session"),
-    unpinSession: t("acp_unpin", "Unpin session"),
-    archiveSession: t("acp_archive", "Archive session"),
-    restoreSession: t("acp_restore", "Restore session"),
-    renameSession: t("acp_rename", "Rename session"),
-    archivedSessions: t("acp_archived", "Archived"),
-    defaultWorkspace: t("acp_default_workspace", "Default workspace"),
-    turnCompleted: seconds => seconds === undefined ? t("acp_completed", "Completed") :
-      formatLabel("acp_turn_duration", "Completed in {duration}", {duration: [
-        seconds >= 60 && formatLabel("acp_duration_minutes", "{count}min", {count: Math.floor(seconds / 60)}),
-        formatLabel("acp_duration_seconds", "{count}s", {count: seconds % 60}),
-      ].filter(Boolean).join(" ")}),
-    sessionAge: formatSessionAgeLabel,
-    sessionActions: title => formatLabel(
-      "acp_session_actions",
-      "Actions for {title}",
-      { title },
-    ),
-    sessionPhase: phase => t(`acp_phase_${phase}`, phase),
-    sessionUntitled: t("acp_untitled_session", "Untitled session"),
-    sessions: t("acp_session", "Session"),
-    stop: t("acp_stop", "Stop"),
-    thinking: t("acp_thinking", "Thinking"),
-    terminalOutputInActivity: t("acp_terminal_output", "Terminal output is shown in the activity stream."),
-    tool: t("acp_tool", "Tool"),
-    toolCollapseLines: t("acp_tool_collapse_lines", "Show less"),
-    toolExpandLines: hidden => formatLabel(
-      "acp_tool_expand_lines",
-      "... more {count} lines",
-      { count: hidden.toLocaleString() },
-    ),
-    toolInput: t("acp_tool_input", "Input"),
-    toolNoOutput: t("acp_tool_no_output", "No output"),
-    toolOutput: t("acp_tool_output", "Output"),
-    toolResult: t("acp_tool_result", "tool result"),
-    unsupportedContent: type => formatLabel(
-      "acp_unsupported_content",
-      "Unsupported agent content: {type}",
-      { type },
-    ),
-    unsafeResourceLink: t("acp_unsafe_resource_link", "unsafe resource link"),
-    usage: (used, size) => `${formatUsage(used)} / ${formatUsage(size)}`,
-    you: t("you", "You"),
-    confirmDeleteSession: title => formatLabel(
-      "acp_confirm_delete_session",
-      "Delete “{title}”?",
-      { title },
-    ),
-    backToSession: title => formatLabel(
-      "acp_back_to_session",
-      "Back to {title}",
-      { title },
-    ),
-  };
-}
-
-function formatSessionAgeLabel(value, unit) {
-  if (unit === "now") return t("acp_session_age_now", "now");
-  const labels = {
-    minute: ["acp_session_age_minute", "{count}min"],
-    hour: ["acp_session_age_hour", "{count}h"],
-    day: ["acp_session_age_day", "{count}d"],
-    week: ["acp_session_age_week", "{count}w"],
-    month: ["acp_session_age_month", "{count}m"],
-    year: ["acp_session_age_year", "{count}y"],
-  };
-  const [key, fallback] = labels[unit] || ["acp_session_age_now", "now"];
-  return formatLabel(key, fallback, { count: value.toLocaleString() });
-}
-
-function formatLabel(key, fallback, values) {
-  let value = String(t(key, fallback));
-  for (const [name, replacement] of Object.entries(values)) {
-    value = value.replaceAll(`{${name}}`, String(replacement));
-  }
-  return value;
-}
-
-function formatUsage(value) {
-  return value < 1_000_000_000_000
-    ? value.toLocaleString()
-    : value.toExponential(2);
-}
-
 function renderControls() {
   const select = /** @type {HTMLSelectElement | null} */ (
     document.querySelector("[data-acp-agent]")
   );
   if (select) {
-    select.innerHTML = acpState.agents.length
-      ? acpState.agents
-          .map(
-            agent =>
-              `<option value="${esc(agent.id)}" ${agent.id === acpState.agentId ? "selected" : ""}>${esc(agent.title)}</option>`,
-          )
-          .join("")
-      : `<option value="">${esc(t("acp_no_agents", "No agents configured"))}</option>`;
     select.disabled = !acpState.agents.length || acpState.connecting || Boolean(acpState.mounted);
   }
   const connect = /** @type {HTMLButtonElement | null} */ (
     document.querySelector("[data-acp-connect]")
   );
   if (connect) {
-    connect.textContent = acpState.mounted?.controller.getSnapshot().phase === "error"
+    connect.textContent = acpState.mounted?.phase === "error"
       ? t("acp_reconnect", "Reconnect")
       : acpState.mounted
       ? t("acp_disconnect", "Disconnect")
       : t("acp_connect", "Connect");
-    connect.disabled = !selectedAgent() || acpState.connecting || acpState.mounted?.controller.getSnapshot().phase === "connecting";
+    connect.disabled = !selectedAgent() || acpState.connecting || acpState.mounted?.phase === "reconnecting";
     connect.hidden = !acpState.agents.length;
   }
   const configure = /** @type {HTMLElement | null} */ (
@@ -622,48 +477,32 @@ function selectedAgent() {
   return acpState.agents.find(agent => agent.id === acpState.agentId) || null;
 }
 
-function showNotice(message, error = false, sessionId = undefined) {
-  const text = boundedNoticeText(message);
+function showNotice(message, error = false, sessionKey = acpState.mounted?.activeKey) {
+  const text = String(message || "");
   if (!text) return false;
   const controller = acpState.mounted?.controller;
-  if (controller) {
+  if (controller && sessionKey) {
     try {
-      return controller.appendNotice({
-        text,
-        level: error ? "error" : "info",
-        ...(sessionId ? { sessionId } : {}),
-      });
-    } catch {
-      return false;
+      controller.store.addNotice(sessionKey, { text, tone: error ? "error" : "info" });
+    } catch (cause) {
+      if (cause?.code === "SESSION_NOT_FOUND") return false;
+      throw cause;
     }
+    return true;
   }
   if (!error) return false;
   const placeholder = /** @type {HTMLElement | null} */ (
     document.querySelector("[data-acp-placeholder]")
   );
   if (!placeholder) return false;
-  placeholder.textContent = text;
+  placeholder.textContent =
+    text.length <= MAX_PLACEHOLDER_NOTICE_CHARS
+      ? text
+      : `${text.slice(0, MAX_PLACEHOLDER_NOTICE_CHARS - 1)}…`;
   placeholder.classList.add("danger");
   placeholder.setAttribute("role", "alert");
   placeholder.hidden = false;
   return true;
-}
-
-function boundedNoticeText(message) {
-  const text = String(message || "");
-  const encoder = new TextEncoder();
-  if (encoder.encode(text).byteLength <= MAX_NOTICE_LENGTH) return text;
-  const suffix = "…";
-  const budget = MAX_NOTICE_LENGTH - encoder.encode(suffix).byteLength;
-  let bytes = 0;
-  let end = 0;
-  for (const character of text) {
-    const next = encoder.encode(character).byteLength;
-    if (bytes + next > budget) break;
-    bytes += next;
-    end += character.length;
-  }
-  return `${text.slice(0, end)}${suffix}`;
 }
 
 function clearPlaceholderError() {
@@ -680,6 +519,10 @@ function clearPlaceholderError() {
 }
 
 function errorMessage(error) {
+  if (error?.code === "AUTH_REQUIRED") return t("acp_auth_required", "Authentication required");
+  if (error?.code === "INITIALIZE_REJECTED") {
+    return t("acp_connection_failed", "Could not initialize the connection to the Agent.");
+  }
   return error?.message || String(error || t("error", "Error"));
 }
 
@@ -696,15 +539,12 @@ function readSavedUi(throwOnError = false) {
 function restoreUiState() {
   const saved = readSavedUi();
   acpState.agentId = typeof saved.agent_id === "string" ? saved.agent_id : "";
-  persistUiState();
+  return saved;
 }
 
-function persistUiState(extra = {}, throwOnError = false) {
+function persistUiState(extra, throwOnError = false) {
   try {
-    const saved = readSavedUi(throwOnError);
-    delete saved.contexts;
-    delete saved.prompt_asset_id;
-    delete saved.prompt_asset_explicit;
+    const saved = readSavedUi();
     window.localStorage.setItem(
       storageKey(),
       JSON.stringify({
@@ -726,6 +566,7 @@ function savedSession(agentId) {
 
 function saveSession(agentId, sessionId) {
   const saved = readSavedUi();
+  if (saved.sessions?.[agentId] === sessionId) return;
   const sessions = { ...(saved.sessions || {}) };
   if (sessionId) sessions[agentId] = sessionId;
   else delete sessions[agentId];
@@ -736,9 +577,8 @@ function forgetSavedSession(agentId) {
   saveSession(agentId, undefined);
 }
 
-// Let pretty-aui diagnose model-store failures while keeping the session usable.
 function savedModel(agentId) {
-  const models = readSavedUi(true).models;
+  const models = readSavedUi().models;
   if (
     !models ||
     typeof models !== "object" ||
@@ -757,14 +597,14 @@ function saveModel(agentId, value) {
     saved.models && typeof saved.models === "object" && !Array.isArray(saved.models)
       ? saved.models
       : {};
-  persistUiState({ models: { ...existing, [agentId]: value } }, true);
+  if (existing[agentId] !== value) persistUiState({ models: { ...existing, [agentId]: value } }, true);
 }
 
 function validModelPreference(value) {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    new TextEncoder().encode(value).byteLength <= MAX_MODEL_PREFERENCE_LENGTH
+    value.length <= MAX_MODEL_PREFERENCE_LENGTH
   );
 }
 
@@ -773,8 +613,9 @@ export {
   closeAcpDrawer,
   connectAcpAgent,
   currentReference,
-  composerActions,
   disconnectAcpAgent,
+  getPromptGroups,
   initializeAcp,
+  loadWorkbenchReference,
   openAcpDrawer,
 };

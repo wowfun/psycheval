@@ -1,20 +1,22 @@
 import { beginFeedback } from "./action-feedback.js";
 // @ts-check
 
-import { closeAcpDrawer, initializeAcp } from "./acp-client.js";
 import { serveApi } from "./http.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { adminMode, t } from "./shared.js";
 import { bindToolbarMenus } from "./toolbar-menu.js";
 
 let bound = false;
+/** @type {typeof import("./acp-client.js") | null} */
+let acpModule = null;
 
 function initializeGlobalShell() {
   if (bound) return;
   bound = true;
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.key !== "Escape") return;
-    if (closeAcpDrawer() || closeAdminLogin()) event.preventDefault();
+    if (document.querySelector("dialog[open]")) return;
+    if (acpModule?.closeAcpDrawer() || closeAdminLogin()) event.preventDefault();
   });
   window.addEventListener("peval:workspace-navigate", () => {
     closeAdminLogin({ restoreFocus: false });
@@ -30,7 +32,14 @@ function initializeGlobalShell() {
       /** @type {HTMLSelectElement} */ (event.target),
     ));
   });
-  void initializeAcp();
+  if (adminMode() && document.querySelector("[data-acp-drawer]")) {
+    void import("./acp-client.js")
+      .then(mod => {
+        acpModule = mod;
+        return mod.initializeAcp();
+      })
+      .catch(error => console.error("peval: failed to load Copilot client", error));
+  }
 }
 
 function bindAuthenticationControls() {

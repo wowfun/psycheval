@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import secrets
 import stat
 import tempfile
 import tomllib
@@ -587,15 +586,12 @@ def _register_static_routes(app: FastAPI) -> None:
         }
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers=headers)
-        return Response(
-            data,
-            media_type=(
-                "application/json; charset=utf-8"
-                if path.endswith((".js.map", ".json"))
-                else "application/javascript; charset=utf-8"
-            ),
-            headers=headers,
-        )
+        media_type = "application/javascript; charset=utf-8"
+        if path.endswith((".js.map", ".json")):
+            media_type = "application/json; charset=utf-8"
+        elif path.endswith(".css"):
+            media_type = "text/css"
+        return Response(data, media_type=media_type, headers=headers)
 
 
 def _serve_page(request: Request, page: str) -> HTMLResponse:
@@ -603,7 +599,6 @@ def _serve_page(request: Request, page: str) -> HTMLResponse:
     access_control: ServeAccess = request.app.state.access
     current = identity_for(request)
     role = current.role
-    csp_nonce = secrets.token_urlsafe(24)
     return HTMLResponse(
         render_serve_html(
             locale=runtime.config.locale,
@@ -628,11 +623,10 @@ def _serve_page(request: Request, page: str) -> HTMLResponse:
             annotator_login_enabled=access_control.annotator_login_enabled,
             local_client=(role == ADMIN_ROLE and is_localhost_request(request)),
             serve_page=page,
-            csp_nonce=csp_nonce,
         ),
         headers={
             "Cache-Control": "no-store",
-            "Content-Security-Policy": _workspace_csp(request, csp_nonce),
+            "Content-Security-Policy": _workspace_csp(request),
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
@@ -645,7 +639,7 @@ _CSP_HOST = re.compile(
 )
 
 
-def _workspace_csp(request: Request, nonce: str) -> str:
+def _workspace_csp(request: Request) -> str:
     host = request.headers.get("host", "")
     websocket_source = ""
     if _CSP_HOST.fullmatch(host):
@@ -656,8 +650,8 @@ def _workspace_csp(request: Request, nonce: str) -> str:
     return "; ".join(
         [
             "default-src 'none'",
-            f"script-src 'self' 'nonce-{nonce}'",
-            f"style-src-elem 'self' 'nonce-{nonce}'",
+            "script-src 'self'",
+            "style-src-elem 'self'",
             "style-src-attr 'unsafe-inline'",
             "img-src 'self' data: blob:",
             "media-src 'self' data: blob:",

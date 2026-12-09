@@ -26,16 +26,19 @@ test("image bytes, preview lifetime, mixed paste and page drop stay within the c
   await chat.locator('input[type="file"]').setInputFiles({name: "pixel.png", mimeType: "image/png", buffer: Buffer.from(png, "base64")});
   await expect(chat.getByRole("img", {name: "pixel.png"})).toBeVisible();
   await expect(chat).toContainText("MiB");
-  const draft = () => page.evaluate(async () => (await import("/assets/peval/modules/acp-client.js")).acpState.mounted.controller.getSnapshot().draft);
-  expect((await draft()).images[0].data).toBe(png);
+  const draft = () => page.evaluate(async () => {
+    const {controller, activeKey} = (await import("/assets/peval/modules/acp-client.js")).acpState.mounted;
+    return controller.store.composer.getSnapshot(activeKey);
+  });
+  expect((await draft()).attachments[0].dataBase64).toBe(png);
   const previewURLs = await page.evaluate(() => [...window.__previewURLs]);
   await composer.fill("Typing preserves the decoded preview");
   await expect(composer).toHaveValue("Typing preserves the decoded preview");
   expect(await page.evaluate(() => [...window.__previewURLs])).toEqual(previewURLs);
   await composer.fill("");
-  const firstSession = await page.evaluate(async () => (await import("/assets/peval/modules/acp-client.js")).acpState.mounted.controller.getSnapshot().sessionId);
+  const firstSession = await page.evaluate(async () => { const {controller, activeKey} = (await import("/assets/peval/modules/acp-client.js")).acpState.mounted; return controller.store.getSessionSnapshot(activeKey).remoteSessionId; });
   await chat.getByRole("button", {name: "New session"}).click();
-  await expect.poll(() => page.evaluate(() => window.__previewURLs.size)).toBe(0);
+  await expect.poll(() => page.evaluate(() => window.__previewURLs.size)).toBe(1);
   await page.evaluate(async id => (await import("/assets/peval/modules/acp-client.js")).acpState.mounted.controller.openSession(id), firstSession);
   await expect(chat.getByRole("img", {name: "pixel.png"})).toBeVisible();
   const paste = await composer.evaluate((node, data) => {
@@ -47,7 +50,7 @@ test("image bytes, preview lifetime, mixed paste and page drop stay within the c
     return event.defaultPrevented;
   }, png);
   expect(paste).toBe(false);
-  expect((await draft()).images).toHaveLength(1);
+  expect((await draft()).attachments).toHaveLength(1);
   for (const type of ["drop", "paste"]) {
     await composer.evaluate((node, {data, type}) => {
       const transfer = new DataTransfer();
@@ -57,7 +60,7 @@ test("image bytes, preview lifetime, mixed paste and page drop stay within the c
         : new ClipboardEvent("paste", {bubbles:true,cancelable:true,clipboardData:transfer}));
     }, {data:png, type});
     await expect(chat.getByRole("img", {name:`${type}.png`})).toBeVisible();
-    expect((await draft()).images).toHaveLength(2);
+    expect((await draft()).attachments).toHaveLength(2);
     await chat.getByRole("button", {name:`Remove image: ${type}.png`,exact:true}).click();
     await expect(chat.getByRole("img", {name:`${type}.png`})).toHaveCount(0);
   }
@@ -68,11 +71,13 @@ test("image bytes, preview lifetime, mixed paste and page drop stay within the c
   });
   expect(prevented).toBe(true);
   await testInfo.attach("composer", {body: await page.screenshot(), contentType:"image/png"});
-  await chat.locator(".paui-send").click();
+  await chat.getByRole("button",{name:"Send",exact:true}).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toEqual([{type:"image",mimeType:"image/png",data:png}]);
-  await expect.poll(() => page.evaluate(() => window.__previewURLs.size)).toBe(0);
   await expect(composer).toHaveValue("");
+  await expect(chat.getByRole("img",{name:"pixel.png"})).toBeVisible();
+  await page.getByRole("button",{name:"Disconnect",exact:true}).click();
+  await expect.poll(() => page.evaluate(() => window.__previewURLs.size)).toBe(0);
 });
 
 test("Chinese image validation uses localized labels and preserves the draft", async ({page}) => {
@@ -84,10 +89,17 @@ test("Chinese image validation uses localized labels and preserves the draft", a
     await page.getByRole("button", {name:"连接",exact:true}).click();
     const chat = page.locator("[data-acp-chat]");
     await chat.locator("textarea").fill("保留此草稿");
-    await chat.locator('input[type="file"]').setInputFiles({name:"mismatch.jpg",mimeType:"image/jpeg",buffer:Buffer.from(png,"base64")});
+    await chat.locator('input[type="file"]').setInputFiles([
+      {name:"mismatch.jpg",mimeType:"image/jpeg",buffer:Buffer.from(png,"base64")},
+      {name:"valid.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")},
+    ]);
     await expect(chat.getByRole("alert")).toContainText("图片文件签名与 MIME 必须匹配");
     await expect(chat.locator("textarea")).toHaveValue("保留此草稿");
-    await expect(chat.locator(".paui-composer-images img")).toHaveCount(0);
+    await expect(chat.getByRole("img", {name:"valid.png"})).toBeVisible();
+    const image = n => ({name:`${n}.png`,mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+    await chat.locator('input[type="file"]').setInputFiles([2,3,4,5].map(image));
+    await expect(chat.locator(".aui-composer img")).toHaveCount(4);
+    await expect(chat.getByRole("alert")).toContainText("5.png: 每条消息最多添加四张图片");
     await chat.getByRole("button", {name:"引用",exact:true}).click();
     await expect(page.locator(".acp-reference-picker").getByRole("checkbox", {name:"来源",exact:true})).toBeChecked();
     await page.locator(".acp-reference-picker").getByRole("button", {name:"取消",exact:true}).click();
@@ -159,7 +171,7 @@ test("reference preview selection preserves checks and a cancelled suspended pic
     root.id = "synthetic-newer-modal"; root.hidden = true; root.setAttribute("aria-modal", "true");
     document.body.append(root); openModalSurface(root);
     const controller = acpState.mounted.controller;
-    const id = controller.getSnapshot().sessionId;
+    const id = controller.store.getSessionSnapshot(acpState.mounted.activeKey).remoteSessionId;
     await controller.newSession();
     return id;
   });
@@ -204,37 +216,28 @@ test("flat template groups support keyboard navigation and focus restoration", a
   await page.getByRole("button", {name:"Copilot",exact:true}).click();
   await page.getByRole("button", {name:"Connect",exact:true}).click();
   const chat = page.locator("[data-acp-chat]");
-  const add = chat.getByRole("button", {name:"Add to message",exact:true});
   const mode = chat.getByRole("combobox", {name:"Mode",exact:true});
   await expect(mode).toBeVisible();
-  await expect(add).toBeEnabled();
   for (const width of [1280,390]) {
     await page.setViewportSize({width,height:850});
-    await add.focus();
-    await page.keyboard.press("Tab");
-    await expect(mode).toBeFocused();
-    const addBox = await add.boundingBox(), modeBox = await mode.boundingBox();
-    expect(addBox.x + addBox.width).toBeLessThanOrEqual(modeBox.x + 1);
-    await add.click();
-    const geometry = await chat.evaluate(host => {
-      const panel = host.shadowRoot.querySelector(".paui-composer-menu__panel");
-      const card = host.shadowRoot.querySelector(".paui-composer");
-      const a = panel.getBoundingClientRect(), b = card.getBoundingClientRect();
-      return {left: a.left-b.left, right:a.right-b.right, above:a.bottom<=b.top,
-        sameColor:getComputedStyle(panel).backgroundColor===getComputedStyle(card).backgroundColor};
-    });
-    expect(Math.abs(geometry.left)).toBeLessThanOrEqual(1);
-    expect(Math.abs(geometry.right)).toBeLessThanOrEqual(1);
-    expect(geometry.above && geometry.sameColor).toBe(true);
-    await page.keyboard.press("Escape");
+    const images = chat.getByRole("button",{name:"Images",exact:true});
+    await expect(images).toBeInViewport({ratio:1});
+    await expect(mode).toBeInViewport({ratio:1});
+    const [imagesBox, modeBox] = await Promise.all([images.boundingBox(), mode.boundingBox()]);
+    expect(
+      imagesBox.x + imagesBox.width <= modeBox.x ||
+      modeBox.x + modeBox.width <= imagesBox.x ||
+      imagesBox.y + imagesBox.height <= modeBox.y ||
+      modeBox.y + modeBox.height <= imagesBox.y,
+    ).toBe(true);
   }
   const trigger = chat.getByRole("button", {name:"Prompts",exact:true});
-  await trigger.click();
+  await trigger.press("Enter");
   const english = chat.getByRole("group", {name:"English",exact:true});
   const first = english.getByRole("menuitem").first();
   await expect(first).toBeFocused();
-  await expect(first).toHaveCSS("outline-style", "none");
-  await expect(first).not.toHaveCSS("box-shadow", "none");
+  await expect(first).not.toHaveCSS("outline-style", "none");
+  const titleEl = first.locator(".acp-prompt-title");
   const preview = first.locator("small");
   const text = await preview.textContent();
   expect(text.trim().length).toBeGreaterThan(40);
@@ -243,8 +246,16 @@ test("flat template groups support keyboard navigation and focus restoration", a
   await expect(first).toHaveAccessibleDescription(text);
   await expect(preview).toHaveCSS("text-overflow", "ellipsis");
   expect(await preview.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+  // Prompt titles must stay single-line (not squeezed into vertical columns) in both English and Chinese.
+  const zhTitle = chat.getByRole("group", { name: "中文", exact: true }).locator(".acp-prompt-title").first();
+  for (const label of [titleEl, zhTitle]) {
+    const box = await label.boundingBox();
+    expect(box.height).toBeLessThanOrEqual(28);
+  }
   const menu = chat.getByRole("menu", {name:"Prompts"});
-  expect(await menu.evaluate(node => getComputedStyle(node, "::-webkit-scrollbar").width)).toBe("8px");
+  await expect(menu).toBeInViewport({ratio:1});
+  const [menuBox, triggerBox] = await Promise.all([menu.boundingBox(), trigger.boundingBox()]);
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(triggerBox.y + 4);
   await page.keyboard.press("ArrowDown");
   await expect(english.getByRole("menuitem").nth(1)).toBeFocused();
   await page.keyboard.press("Escape");
@@ -266,82 +277,62 @@ test("session organization is shared across browser contexts without writes on h
   };
   const list = chat => chat.getByRole("button",{name:"Session",exact:true}).click();
   const action = async (chat, title, name) => {
-    const row = chat.locator(".paui-session").filter({has:chat.page().locator(".paui-session__title",{hasText:title})});
+    const row = chat.locator(".acp-session-row").filter({has:chat.page().getByRole("button",{name:title,exact:true})});
     await row.hover();
-    if (name !== "Rename session") {
-      const actions = row.locator(".paui-session__actions button");
-      await expect(actions.nth(0)).toHaveAccessibleName(`Actions for ${title}`);
-      await expect(actions.nth(1)).toHaveAccessibleName(/^(Archive|Restore) session$/);
-      await expect(actions.nth(2)).toHaveAccessibleName(/^(Pin|Unpin) session$/);
-      await expect(chat.getByRole("tooltip")).toContainText(title);
-      if (name === "Pin session") {
-        const [rowBox, tipBox] = await Promise.all([row.boundingBox(), chat.getByRole("tooltip").boundingBox()]);
-        expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(rowBox.x);
-        expect(Math.abs(tipBox.y - rowBox.y)).toBeLessThanOrEqual(2);
-        const label = row.locator(".paui-session__title");
-        expect(await label.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
-        await expect.poll(() => label.evaluate(el =>
-          el.firstElementChild.getBoundingClientRect().right - el.getBoundingClientRect().right
-        )).toBeLessThanOrEqual(1);
-      }
-      await row.getByRole("button",{name,exact:true}).click();
-      return;
-    }
+    if (name !== "Rename session") { await row.getByRole("button",{name,exact:true}).click(); return; }
     await row.click({button:"right"});
     await chat.getByRole("menuitem",{name,exact:true}).click();
   };
   try {
     await page.emulateMedia({colorScheme:"dark"});
-    const first = await connect(page);
-    const cursors = [];
+    const cursors = [], firstPages = [];
+    page.on("websocket", socket => socket.on("framesent", frame => {
+      const data = JSON.parse(String(frame.payload));
+      if (data.method === "session/list" && !data.params.cursor) firstPages.push(data.id);
+    }));
     peer.on("websocket", socket => socket.on("framesent", frame => {
       const data = JSON.parse(String(frame.payload));
       if (data.method === "session/list") cursors.push(data.params.cursor);
     }));
+    const first = await connect(page);
     const second = await connect(peer);
     const writes = [];
     page.on("request", request => {if (request.url().endsWith("/organization") && request.method() === "PATCH") writes.push(request);});
     await list(first);
-    await expect(first.locator(".pretty-aui")).toHaveCSS("color-scheme","light");
-    await first.locator(".paui-drawer > header strong").hover();
-    await expect(first.getByRole("button",{name:"Archived",exact:true})).toHaveCSS("background-color","rgba(0, 0, 0, 0)");
-    const group = first.locator(".paui-session-group").first();
-    await group.click();
-    await expect(group).toHaveAttribute("aria-expanded","false");
-    await expect(first.locator(".paui-session")).toHaveCount(0);
-    await group.click();
-    const titles = first.locator(".paui-session__title");
+    await expect(first).toHaveCSS("color-scheme","light");
+    const titles = first.locator(".acp-session-name");
     await first.getByRole("button",{name:/load more/i}).click();
     await expect(titles).toContainText(["Previous page"]);
     const order = await titles.allTextContents();
     await first.getByRole("button",{name:"Previous page",exact:true}).click();
     await list(first);
     await expect(titles).toHaveText(order);
-    await expect(first.locator(".paui-session").filter({hasText:"Previous page"})).not.toContainText("Idle");
+    await expect.poll(() => firstPages.length).toBe(2);
+    await expect(first.locator(".acp-session-row").filter({hasText:"Previous page"})).not.toContainText("Idle");
     expect(writes).toHaveLength(0);
     await action(first, "Previous page", "Rename session");
     const rename = first.getByRole("textbox",{name:"Rename session"});
     await expect(rename).toBeFocused();
-    await expect(rename).toHaveCSS("outline-style","none");
     await rename.fill(alias);
     await rename.press("Enter");
-    await expect(first.locator(".paui-header")).toContainText(alias);
+    await expect(titles.filter({hasText:alias})).toHaveCount(1);
     await expect(first.getByRole("button", {name:`Actions for ${alias}`,exact:true})).toBeFocused();
     await action(first, alias, "Pin session");
-    await expect(first.locator(".paui-session").first()).toContainText(alias);
+    await expect(first.locator(".acp-session-row").first()).toContainText(alias);
     await action(first, alias, "Archive session");
     await expect(titles).not.toContainText([alias]);
+    await expect(titles.first()).toBeFocused();
     await list(second);
     await second.getByRole("button", {name:"Archived", exact:true}).click();
-    await expect(second.locator(".paui-session__title")).toHaveText([alias]);
+    await expect(second.locator(".acp-session-name")).toHaveText([alias]);
     expect(cursors).not.toContain("older");
-    const archivedRow = second.locator(".paui-session");
-    await expect(archivedRow.locator(".paui-session__quick").first()).toBeHidden();
+    const archivedRow = second.locator(".acp-session-row");
+    await expect(archivedRow.locator(".acp-quick").first()).toBeHidden();
     const touchMenu = archivedRow.getByRole("button",{name:`Actions for ${alias}`});
     await expect(touchMenu).toHaveCSS("opacity","1");
     await touchMenu.tap();
     await second.getByRole("menuitem",{name:"Restore session",exact:true}).tap();
-    await second.getByRole("dialog").getByRole("button",{name:"Session",exact:true}).click();
-    await expect(second.locator(".paui-session__title").first()).toHaveText(alias);
+    await second.getByRole("button",{name:"Archived",exact:true}).tap();
+    await expect(second.locator(".acp-session-name").first()).toHaveText(alias);
   } finally { await other.close(); }
 });

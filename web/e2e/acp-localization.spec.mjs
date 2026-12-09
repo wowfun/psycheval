@@ -38,20 +38,22 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await chat.getByRole("menuitem", { name: "评测复盘" }).click();
   await expect(chat.locator("textarea")).toHaveValue(/按需读取引用/);
   await chat.locator("textarea").fill("检查复制标签");
-  await chat.locator(".paui-send").click();
+  await chat.getByRole("button",{name:"发送",exact:true}).click();
   await expect(chat).toContainText("Synthetic response");
   await expect(chat.getByRole("button", { name: "复制" })).toHaveCount(2);
   await chat.getByRole("button", { name: "复制" }).first().click();
   await expect(chat.getByRole("button", { name: "已复制" })).toBeVisible();
 
   await chat.locator("textarea").fill("Show structured tools");
-  await chat.locator(".paui-send").click();
-  await chat.locator(".paui-turn").last().getByRole("button",{name:/已完成，用时/}).click();
-  await expect(chat.locator(".paui-tool")).toHaveCount(3);
-  for (const tool of await chat.locator(".paui-tool").all()) {
+  await chat.getByRole("button",{name:"发送",exact:true}).click();
+  await expect(chat.locator(".aui-tool")).toHaveCount(3);
+  await chat.locator(".acp-turn").filter({has: chat.page().locator(".aui-tool")})
+    .locator(":scope > details > summary").filter({hasText:/已完成/}).click();
+  for (const tool of await chat.locator(".aui-tool").all()) {
     await tool.locator("summary").click();
   }
   const read = chat.locator('[data-tool-block="read"]');
+  await expect(read.locator("summary .aui-badge")).toHaveText("已完成");
   await expect(read.getByRole("button", { name: "复制" })).toBeVisible();
   await read.getByRole("button", { name: "... 其余 2 行" }).click();
   await expect(read.getByRole("button", { name: "收起" })).toBeVisible();
@@ -62,9 +64,9 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
     dialog.getByRole("button", { name: "关闭会话" }),
   ).toHaveCount(0);
   const catalogSession = dialog
-    .locator(".paui-session")
+    .locator(".acp-session-row")
     .filter({ hasText: "Earlier session" });
-  await expect(catalogSession).toContainText("现在");
+  await expect(catalogSession.getByRole("button", {name:"Earlier session",exact:true})).toBeVisible();
   await catalogSession.hover();
   const actions = catalogSession.getByRole("button", {
     name: "Earlier session 的操作",
@@ -81,7 +83,34 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await expect(actions).toBeFocused();
 });
 
-test("old prompt selections are removed without inserting a draft", async ({ page }) => {
+test("permission defaults and form errors use the workspace language", async ({page}) => {
+  await page.goto(fixture.origin);
+  await page.getByRole("button", {name:"Copilot"}).click();
+  await page.getByRole("button", {name:"连接", exact:true}).click();
+  const chat = page.locator("[data-acp-chat]");
+  await expect(chat.locator("textarea")).toBeEnabled();
+  await page.evaluate(async () => {
+    const {acpState} = await import("/assets/peval/modules/acp-client.js");
+    const {controller, activeKey:sessionKey} = acpState.mounted;
+    const sessionId = controller.store.getSessionSnapshot(sessionKey).remoteSessionId;
+    controller.store.registerInteraction({sessionKey, interaction: {
+      sessionId, id:"review-permission", type:"permission", title:"读取笔记", options:[],
+    }});
+    controller.store.registerInteraction({sessionKey, interaction: {
+      sessionId, id:"review form 2", type:"elicitation", mode:"form", message:"选择笔记",
+      requestedSchema:{type:"object", required:["note"], properties:{note:{type:"string",title:"笔记"}}},
+    }});
+  });
+  const permission = chat.getByRole("region").filter({has:page.getByRole("heading", {name:"读取笔记"})});
+  await expect(permission.getByRole("button", {name:"允许", exact:true})).toBeVisible();
+  await expect(permission.getByRole("button", {name:"拒绝", exact:true})).toBeVisible();
+  await chat.getByRole("button", {name:"继续", exact:true}).click();
+  const field = chat.locator('.aui-interaction input[aria-invalid="true"]');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAccessibleDescription("必填");
+});
+
+test("unknown saved preference keys do not insert a draft or overwrite retained models", async ({ page }) => {
   await page.goto(fixture.origin);
   const workspaceId = await page.locator("#peval-render-options").evaluate(node => JSON.parse(node.textContent || "{}").workspace_id);
   await page.evaluate(id => window.localStorage.setItem(`peval:${id}:acp-client`, JSON.stringify({prompt_asset_id:"report-review",contexts:[{id:"old"}],models:{other:"retained"}})), workspaceId);
@@ -90,6 +119,5 @@ test("old prompt selections are removed without inserting a draft", async ({ pag
   await page.getByRole("button", { name: "连接", exact: true }).click();
   await expect(page.locator("[data-acp-chat] textarea")).toHaveValue("");
   const saved = await page.evaluate(id => JSON.parse(window.localStorage.getItem(`peval:${id}:acp-client`)), workspaceId);
-  expect(saved.prompt_asset_id).toBeUndefined(); expect(saved.contexts).toBeUndefined();
   expect(saved.models.other).toBe("retained");
 });

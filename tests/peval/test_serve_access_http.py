@@ -189,16 +189,16 @@ class ServeAccessHttpTests(unittest.TestCase):
                 self.assertNotIn("harbor_mounts", guest_options)
                 self.assertNotIn("load_error", guest_options)
                 self.assertEqual(guest_options["workspace_id"], runtime.workspace_id)
-                nonce = guest_options["csp_nonce"]
-                self.assertIn(
-                    f"script-src 'self' 'nonce-{nonce}'",
-                    headers["content-security-policy"],
-                )
+                directives = headers["content-security-policy"].split("; ")
+                self.assertIn("script-src 'self'", directives)
+                self.assertIn("style-src-elem 'self'", directives)
+                self.assertNotIn("'nonce-", headers["content-security-policy"])
+                self.assertNotIn("csp_nonce", guest_options)
                 self.assertIn(
                     f"connect-src 'self' ws://127.0.0.1:{server.server_port}",
                     headers["content-security-policy"],
                 )
-                self.assertEqual(shell.count(f'nonce="{nonce}"'.encode()), 3)
+                self.assertNotIn(b" nonce=", shell)
                 self.assertNotIn(str(root), json.dumps(guest_options))
 
                 for asset_path in (
@@ -217,13 +217,19 @@ class ServeAccessHttpTests(unittest.TestCase):
                 status, headers, source_map = self.request(
                     server,
                     "GET",
-                    "/assets/peval/vendor/pretty-aui/pretty-aui.js.map",
+                    "/assets/peval/vendor/pretty-aui/acp.js.map",
                 )
                 self.assertEqual(status, 200, source_map[:200])
                 self.assertEqual(
                     headers["content-type"], "application/json; charset=utf-8"
                 )
                 self.assertIn("sources", json.loads(source_map))
+                status, headers, css = self.request(
+                    server, "GET", "/assets/peval/styles/tokens.css"
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["content-type"], "text/css; charset=utf-8")
+                self.assertTrue(css.strip())
                 status, headers, timing = self.request(
                     server, "GET", "/assets/peval/timing-sources.json"
                 )

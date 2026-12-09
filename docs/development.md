@@ -15,17 +15,27 @@ Python runtime code lives under `src/psycheval`; all Python behavior tests live
 under `tests` and use normal package imports. Browser modules live under
 `src/psycheval/assets/web`, ship as authored ESM, and are exercised by the Node
 tests under `web` without an application bundle. The exception is the checked-in
-`pretty-aui` standalone under `src/psycheval/assets/web/vendor/pretty-aui`.
-Python wheels and browser tests use those files directly. To update them,
-download the tarball from the [pretty-aui releases](https://github.com/wowfun/pretty-aui/releases),
-extract it, and copy the complete standalone directory, including both licenses:
+ACP runtime under `src/psycheval/assets/web/vendor/pretty-aui` (vendored from
+`pretty-aui` `0.2.0` with `--packages acp`). Wheels and browser
+tests use those files directly. From the repository root, use the CLI from the
+selected `pretty-aui` tarball to export the runtime and review the copied recipes:
 
 ```console
-node scripts/vendor-pretty-aui.mjs /path/to/package/dist/standalone
-node scripts/vendor-pretty-aui.mjs /path/to/package/dist/standalone --check
+pnpm run vendor:pretty-aui /path/to/package/bin/pretty-aui.mjs
+pnpm run vendor:pretty-aui /path/to/package/bin/pretty-aui.mjs --check
+node /path/to/package/bin/pretty-aui.mjs diff session-panel menu
 ```
 
-Review the vendor diff and run `pnpm run check` against the copied assets.
+The vendor command executes the selected CLI and updates only `vendor/pretty-aui`;
+use a trusted package. `ui/dom.js` and `ui/session-config.js` are Psycheval originals; the other
+modules in `ui/` (`code-block.js`, `composer.js`, `interaction-card.js`,
+`menu.js`, `session-panel.js`, `tool-card.js`) and `styles/` are host-owned copies
+adapted from `pretty-aui` `0.2.0`. Review `diff` before adopting registry changes:
+local adaptations are expected, and shared recipe styles can contain unused
+selectors. Run `pnpm run check` against the resulting assets.
+
+For stylesheet debugging the asset server also exposes the individual recipe
+files at `/assets/peval/styles/`. The workspace itself requests only the combined stylesheet.
 
 Keep Harbor-specific adapters at the pinned public `0.24.0` seams under
 `psycheval.harbor`; package-wide CLI, trajectory, report, and workspace code
@@ -66,9 +76,8 @@ only runtime source, build metadata (including Hatch's `.gitignore` input), READ
 and required licenses. The wheel is
 built from that sdist. Generated metadata is the only payload beyond tracked
 source and license copies; the artifact checker compares filenames and bytes.
-The project's own code remains MIT. The distribution includes Apache-2.0 and
-BSD-3-Clause components; DOMPurify is distributed under its Apache-2.0 option.
-Keep all bundled license notices intact.
+The project's own code remains MIT. The vendored runtime includes its license
+and the notices for bundled code.
 
 PR installation checks export frozen runtime constraints using
 `uv export --frozen --no-dev --no-hashes --no-emit-project`, then pass that file to

@@ -51,8 +51,8 @@ def test_authored_code_files_stay_below_semantic_split_threshold() -> None:
 
 def test_semantic_split_scope_excludes_only_the_generated_web_vendor() -> None:
     assert not _is_authored_code(
-        ROOT / GENERATED_WEB_VENDOR / "pretty-aui/pretty-aui.js",
-        GENERATED_WEB_VENDOR / "pretty-aui/pretty-aui.js",
+        ROOT / GENERATED_WEB_VENDOR / "pretty-aui/acp.js",
+        GENERATED_WEB_VENDOR / "pretty-aui/acp.js",
     )
     assert _is_authored_code(
         ROOT / "src/psycheval/assets/web/modules/acp-client.js",
@@ -65,7 +65,7 @@ def test_distribution_declares_the_repository_license() -> None:
         "project"
     ]
 
-    assert project["license"] == "MIT AND Apache-2.0 AND BSD-3-Clause"
+    assert project["license"] == "MIT AND Apache-2.0"
     assert len(project["license-files"]) == 3
     assert (ROOT / "LICENSE").read_text(encoding="utf-8").startswith("MIT License\n")
 
@@ -80,20 +80,18 @@ def test_installed_metadata_and_copied_adapter_share_the_package_version() -> No
 
 
 def test_vendored_pretty_aui_consolidates_third_party_licenses() -> None:
-    standalone = ROOT / GENERATED_WEB_VENDOR / "pretty-aui"
-    assert standalone.joinpath("LICENSE").is_file()
-    third_party = standalone.joinpath("THIRD_PARTY_LICENSES.txt").read_text(
+    vendor = ROOT / GENERATED_WEB_VENDOR / "pretty-aui"
+    assert vendor.joinpath("LICENSE").is_file()
+    third_party = vendor.joinpath("THIRD_PARTY_LICENSES.txt").read_text(
         encoding="utf-8"
     )
     for package_name in (
         "@agentclientprotocol/sdk",
-        "dompurify",
-        "marked",
-        "preact",
+        "jekyll-obsidian",
         "zod",
     ):
         assert package_name in third_party
-    assert not standalone.joinpath("licenses").exists()
+    assert not vendor.joinpath("licenses").exists()
 
 
 def test_ci_uses_least_privilege_and_avoids_duplicate_branch_runs() -> None:

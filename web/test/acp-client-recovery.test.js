@@ -7,7 +7,7 @@ const calls = [];
 const response = payload => new Response(JSON.stringify(payload), { status: 200 });
 const browser = installBrowserDom(`
   <script type="application/json" id="peval-i18n">{}</script>
-  <script type="application/json" id="peval-render-options">{"role":"admin","initial_page":"home","workspace_id":"ownership-test","csp_nonce":"test-nonce"}</script>
+  <script type="application/json" id="peval-render-options">{"role":"admin","initial_page":"home","workspace_id":"ownership-test"}</script>
   <button data-acp-open>Copilot</button>
   <div data-acp-backdrop hidden></div>
   <aside data-acp-drawer hidden>
@@ -152,14 +152,10 @@ test.after(async () => {
   else globalThis.WebSocket = previousWebSocket;
 });
 
-test("the host clears obsolete attachment state without eager-loading content", async () => {
+test("the host initializes agent and prompt catalogs without eager-loading sessions", async () => {
   await acp.initializeAcp();
 
   assert.deepEqual(calls, ["/api/acp/agents", "/api/prompts"]);
-  const saved = JSON.parse(window.localStorage.getItem("peval:ownership-test:acp-client"));
-  assert.equal("contexts" in saved, false);
-  assert.equal("prompt_asset_id" in saved, false);
-  assert.equal("prompt_asset_explicit" in saved, false);
   assert.equal(calls.some(path => path.includes("/sessions")), false);
 });
 
@@ -188,11 +184,10 @@ test("corrupt browser state cannot block a fresh session or its Agent default", 
   assert.deepEqual(StaleSessionSocket.modelUpdates, [
     { sessionId: "fresh-session", id: "model", value: "fast" },
   ]);
-  assert.equal(acp.acpState.mounted.controller.getSnapshot().phase, "idle");
-  assert.equal(
-    acp.acpState.mounted.controller.getSnapshot().configOptions[0].currentValue,
-    "balanced",
-  );
+  const { controller, activeKey } = acp.acpState.mounted;
+  const session = controller.store.getSessionSnapshot(activeKey);
+  assert.equal(session.phase, "idle");
+  assert.equal(session.configOptions[0].currentValue, "balanced");
   assert.doesNotThrow(() =>
     JSON.parse(
       window.localStorage.getItem("peval:ownership-test:acp-client"),

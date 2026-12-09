@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { installBrowserDom } from "./support/browser.js";
+import { installBrowserDom, nextFrame } from "./support/browser.js";
 
 const calls = [];
 const contextRequests = [];
 const modelUpdates = [];
 const prompts = [];
 let referenceGate;
+let earlyFinalGate;
 const backgroundErrorPrefix = "background session failed ";
 const oversizedBackgroundError = `${backgroundErrorPrefix}${"😀".repeat(
   8 * 1024,
@@ -48,7 +49,7 @@ const fetchStub = async (path, options = {}) => {
 
 const browser = installBrowserDom(`
   <script type="application/json" id="peval-i18n">{}</script>
-  <script type="application/json" id="peval-render-options">{"role":"admin","initial_page":"home","workspace_id":"workspace-test","csp_nonce":"test-nonce"}</script>
+  <script type="application/json" id="peval-render-options">{"role":"admin","initial_page":"home","workspace_id":"workspace-test"}</script>
   <button data-acp-open aria-expanded="false" disabled>Copilot</button>
   <main class="workspace"></main>
   <div data-acp-backdrop hidden></div>
@@ -96,6 +97,10 @@ class SyntheticAcpSocket extends window.EventTarget {
 
   #handle(message) {
     if (message.method === "initialize") {
+      if (SyntheticAcpSocket.rejectConnection) {
+        this.#message({jsonrpc:"2.0", id:message.id, error:{code:-32603, message:"fixture offline"}});
+        return;
+      }
       this.#result(message.id, {
         protocolVersion: 1,
         agentInfo: { name: "synthetic", title: "Synthetic Agent", version: "1.0" },
@@ -126,6 +131,10 @@ class SyntheticAcpSocket extends window.EventTarget {
         id: message.params.configId,
         value: message.params.value,
       });
+      if (message.params.value === "fixture/model-12") {
+        this.#message({jsonrpc:"2.0", id:message.id, error:{code:-32603, message:"Model unavailable"}});
+        return;
+      }
       this.#result(message.id, {
         configOptions: [modelConfig(message.params.value)],
       });
@@ -159,6 +168,10 @@ class SyntheticAcpSocket extends window.EventTarget {
         },
       });
       const cancelled = JSON.stringify(message.params.prompt).includes("cancelled terminal");
+      if (JSON.stringify(message.params.prompt).includes("early final") && earlyFinalGate) {
+        void earlyFinalGate.then(() => this.#result(message.id, { stopReason: "end_turn" }));
+        return;
+      }
       this.#result(message.id, { stopReason: cancelled ? "cancelled" : "end_turn" });
     }
   }
@@ -187,6 +200,7 @@ function modelConfig(currentValue) {
     options: [
       { value: "fast", name: "Fast" },
       { value: "balanced", name: "Balanced" },
+      ...Array.from({length:13}, (_, i) => ({value:`fixture/model-${i}`, name:`Model ${i}`})),
     ],
   };
 }
@@ -198,6 +212,14 @@ window.WebSocket = SyntheticAcpSocket;
 const workspaceRuntime = await import("../../src/psycheval/assets/web/app/workspace-runtime.js");
 const acp = await import("../../src/psycheval/assets/web/modules/acp-client.js");
 
+function currentKey(controller) { return controller.store.getSnapshot().activeSessionKey; }
+function snapshot(controller) { return controller.store.getSessionSnapshot(currentKey(controller)); }
+function setDraft(controller, text) { controller.store.composer.setText(currentKey(controller), text); }
+function runAction(runFn) {
+  return acp.acpState.mounted.actions.run(runFn);
+}
+function sendText(controller, text) { return controller.send(currentKey(controller), [{type: "text", text}]).settled; }
+
 test.after(async () => {
   await acp.disconnectAcpAgent();
   browser.cleanup();
@@ -205,7 +227,7 @@ test.after(async () => {
   else globalThis.WebSocket = previousWebSocket;
 });
 
-test("Psycheval appends references through the controller and cleans legacy preferences", async () => {
+test("Psycheval appends references through the controller without touching other preferences", async () => {
   const workspaceRefreshes = [];
   workspaceRuntime.setWorkspaceApp({ invalidate(changes) { workspaceRefreshes.push(changes); }, async navigate() {} });
   workspaceRuntime.setWorkspaceSnapshotProvider(() => ({ context: { page: "home", source_key: "source-6", trajectory_id: "old", step_id: "1" }, dirty: false }));
@@ -214,29 +236,25 @@ test("Psycheval appends references through the controller and cleans legacy pref
   const opener = document.querySelector("[data-acp-open]");
   acp.openAcpDrawer(opener);
   const controller = acp.acpState.mounted.controller;
-  await controller.ready;
   const host = document.querySelector("[data-acp-chat]");
-  await waitFor(() => host.shadowRoot.querySelector("textarea"));
-  assert.equal(controller.getSnapshot().contextSelection.canAdd, false);
-  assert.equal(host.shadowRoot.querySelectorAll('[aria-label="Add to message"]').length, 1);
+  await waitFor(() => host.querySelector("textarea"));
+  assert.equal(host.querySelectorAll(".aui-composer textarea").length, 1);
   const saved = JSON.parse(window.localStorage.getItem("peval:workspace-test:acp-client"));
-  for (const key of ["contexts", "prompt_asset_id", "prompt_asset_explicit"]) assert.equal(key in saved, false);
   assert.equal(saved.models.another, "another-model");
-  controller.setDraft("Analyze this.");
-  const reference = controller.getComposerActions().find(action => action.id === "workbench");
+  setDraft(controller, "Analyze this.");
   workspaceRuntime.setWorkspaceSnapshotProvider(() => ({ context: { page: "home", source_key: "source-7", trajectory_id: "child", step_id: "4" }, dirty: false }));
-  const pending = controller.runComposerAction(reference);
+  const pending = runAction(acp.loadWorkbenchReference);
   await waitFor(() => document.querySelector(".acp-reference-picker"));
-  controller.setDraft("Analyze this. Preserve my later edit.");
+  setDraft(controller, "Analyze this. Preserve my later edit.");
   document.querySelector('.acp-reference-picker button[type="submit"]').click();
   assert.equal(await pending, true);
-  const text = controller.getSnapshot().draft.text;
+  const text = snapshot(controller).composer.text;
   assert.equal(text, "Analyze this. Preserve my later edit.\n\nsource_ref: source-7\ntrajectory_id: child\nstep_id: 4");
   assert.equal(document.querySelector("[data-acp-drawer]").hidden, false);
-  await controller.sendDraft().done;
+  await controller.send(currentKey(controller)).settled;
   assert.deepEqual(prompts[0], [{ type: "text", text }]);
-  assert.equal(controller.getSnapshot().draft.text, "");
-  await controller.send("No repeated references.").done;
+  assert.equal(snapshot(controller).composer.text, "");
+  await sendText(controller, "No repeated references.");
   assert.deepEqual(prompts[1], [{ type: "text", text: "No repeated references." }]);
   assert.equal(contextRequests.length, 1);
   assert.ok(workspaceRefreshes.length >= 2);
@@ -246,12 +264,12 @@ test("Psycheval appends references through the controller and cleans legacy pref
 
 test("prompt actions append without selecting or sending a default", async () => {
   const controller = acp.acpState.mounted.controller;
-  controller.setDraft("existing");
-  const promptsMenu = controller.getComposerActions().find(action => action.id === "prompts");
-  assert.deepEqual(promptsMenu.children.map(group => group.label), ["English", "中文"]);
-  assert.equal(promptsMenu.children[0].children[0].description, "Review this evaluation.");
-  await controller.runComposerAction(promptsMenu.children[0].children[0]);
-  assert.equal(controller.getSnapshot().draft.text, "existing\n\nReview this evaluation.");
+  setDraft(controller, "existing");
+  const groups = acp.getPromptGroups();
+  assert.deepEqual(groups.map(group => group.label), ["English", "中文"]);
+  assert.equal(groups[0].children[0].description, "Review this evaluation.");
+  await runAction(groups[0].children[0].run);
+  assert.equal(snapshot(controller).composer.text, "existing\n\nReview this evaluation.");
   assert.equal(prompts.length, 2);
 });
 
@@ -259,22 +277,25 @@ test("cancelled terminal turns refresh catalog without hidden context resolution
   const refreshes = [];
   workspaceRuntime.setWorkspaceApp({ invalidate(changes) { refreshes.push(changes); }, async navigate() {} });
   const controller = acp.acpState.mounted.controller;
-  await controller.send("cancelled terminal").done;
+  await sendText(controller, "cancelled terminal");
   assert.ok(refreshes.length);
   assert.equal(contextRequests.length, 1);
 });
 
 test("background errors remain scoped and bounded", async () => {
   const controller = acp.acpState.mounted.controller;
-  const first = controller.getSnapshot().sessionId;
-  const turn = controller.send("fail in background");
+  const first = snapshot(controller).remoteSessionId;
+  const turn = sendText(controller, "fail in background");
   await controller.newSession();
-  await assert.rejects(turn.done, /background session failed/);
-  assert.equal(controller.getSnapshot().activities.some(item => item.type === "notice" && item.level === "error"), false);
+  await assert.rejects(turn, /background session failed/);
+  assert.equal(snapshot(controller).notices.some(item => item.tone === "error"), false);
   await controller.openSession(first);
-  const notice = controller.getSnapshot().activities.find(item => item.type === "notice" && item.level === "error");
+  const notice = snapshot(controller).notices.find(item => item.tone === "error");
   assert.ok(notice);
-  assert.ok(new TextEncoder().encode(notice.text).length <= 16 * 1024);
+  assert.ok(notice.text.length <= 16 * 1024);
+  assert.ok(notice.text.startsWith(backgroundErrorPrefix));
+  assert.equal(notice.text.endsWith("tail"), false);
+  assert.ok(notice.text.isWellFormed());
   await controller.newSession();
 });
 
@@ -290,7 +311,7 @@ test("prompt asset invalidation refreshes presets without replacing live chat", 
   );
   assert.equal(acp.acpState.mounted, mounted);
   assert.equal(SyntheticAcpSocket.instances.length, socketCount);
-  assert.ok(document.querySelector("[data-acp-chat]").shadowRoot);
+  assert.ok(document.querySelector("[data-acp-chat].aui-session"));
 });
 
 test("a failed post-turn workspace refresh is reported without an unhandled rejection", async () => {
@@ -314,8 +335,8 @@ test("a failed post-turn workspace refresh is reported without an unhandled reje
   try {
     const controller = acp.acpState.mounted.controller;
     await controller.newSession();
-    const turn = controller.send("refresh failure");
-    await turn.done;
+    const turn = sendText(controller, "refresh failure");
+    await turn;
     await waitFor(() => errors.length === 1);
     await new Promise(resolve => setImmediate(resolve));
 
@@ -325,6 +346,7 @@ test("a failed post-turn workspace refresh is reported without an unhandled reje
   } finally {
     process.off("unhandledRejection", captureUnhandled);
     console.error = previousConsoleError;
+    workspaceRuntime.setWorkspaceApp(null);
   }
 });
 
@@ -340,18 +362,17 @@ for (const during of ["fetch", "picker"]) test(`navigating during reference ${du
   const controller = acp.acpState.mounted.controller;
   let context = {page: "home", source_key: "source-old"};
   workspaceRuntime.setWorkspaceSnapshotProvider(() => ({context, dirty:false}));
-  controller.setDraft("keep navigation draft");
+  setDraft(controller, "keep navigation draft");
   let release;
   if (during === "fetch") referenceGate = new Promise(resolve => { release = resolve; });
   try {
-    const action = controller.getComposerActions().find(item => item.id === "workbench");
-    const pending = controller.runComposerAction(action);
+    const pending = runAction(acp.loadWorkbenchReference);
     if (during === "picker") await waitFor(() => document.querySelector(".acp-reference-picker"));
     context = {page: "datasets", dataset_id: "new", task: "new"};
     if (during === "fetch") release();
     else document.querySelector('.acp-reference-picker button[type="submit"]').click();
     assert.equal(await pending, false);
-    assert.equal(controller.getSnapshot().draft.text, "keep navigation draft");
+    assert.equal(snapshot(controller).composer.text, "keep navigation draft");
     assert.equal(document.querySelector(".acp-reference-picker"), null);
   } finally { release?.(); referenceGate = undefined; }
 });
@@ -359,22 +380,89 @@ for (const during of ["fetch", "picker"]) test(`navigating during reference ${du
 test("session switch cancels a suspended picker without touching either draft", async () => {
   const {openModalSurface, closeModalSurface} = await import("../../src/psycheval/assets/web/modules/modal-surfaces.js");
   const controller = acp.acpState.mounted.controller;
-  const oldSession = controller.getSnapshot().sessionId;
-  controller.setDraft("old session draft");
-  const pending = controller.runComposerAction(controller.getComposerActions().find(item => item.id === "workbench"));
+  const oldSession = snapshot(controller).remoteSessionId;
+  setDraft(controller, "old session draft");
+  const pending = runAction(acp.loadWorkbenchReference);
   await waitFor(() => document.querySelector(".acp-reference-picker"));
   const newer = document.createElement("div");
   newer.setAttribute("aria-modal", "true"); newer.hidden = true; document.body.append(newer);
   openModalSurface(newer);
   try {
     await controller.newSession();
-    controller.setDraft("new session draft");
+    setDraft(controller, "new session draft");
     assert.equal(document.querySelector(".acp-reference-picker"), null);
     assert.equal(await pending, false);
-    assert.equal(controller.getSnapshot().draft.text, "new session draft");
+    assert.equal(snapshot(controller).composer.text, "new session draft");
     await controller.openSession(oldSession);
-    assert.equal(controller.getSnapshot().draft.text, "old session draft");
+    assert.equal(snapshot(controller).composer.text, "old session draft");
   } finally { closeModalSurface(newer); newer.remove(); }
+});
+
+test("model search, focus and the acknowledged choice survive successful and rejected changes", async () => {
+  const { controller } = acp.acpState.mounted;
+  await controller.newSession();
+  acp.openAcpDrawer();
+  await nextFrame();
+  const model = () => document.querySelector('select[aria-label="Model"]');
+  const search = () => document.querySelector('input[type="search"]');
+  await waitFor(() => model()?.value === "balanced");
+  search().value = "model-12";
+  search().dispatchEvent(new Event("input"));
+  assert.deepEqual([...model().options].map(o => o.value), ["balanced", "fixture/model-12"]);
+  const select = model();
+  select.focus();
+  select.value = "fixture/model-12";
+  select.dispatchEvent(new Event("change"));
+  const alert = () => document.querySelector('.aui-banner[role="alert"]:not([hidden])');
+  await waitFor(alert);
+  assert.equal(select.value, "balanced");
+  const banner = alert();
+  search().value = "";
+  search().dispatchEvent(new Event("input"));
+  select.value = "fast";
+  select.dispatchEvent(new Event("change"));
+  await waitFor(() => model()?.value === "fast" && model()?.getAttribute("aria-disabled") === "false");
+  assert.equal(snapshot(controller).configOptions[0].currentValue, "fast");
+  assert.equal(model(), select);
+  assert.equal(document.activeElement, select);
+  assert.equal(alert(), banner);
+});
+
+test("an observed turn retains both timestamps and duration when revisited; starting fresh asks first", async () => {
+  const {controller} = acp.acpState.mounted;
+  const key = await controller.newSession();
+  const host = document.querySelector("[data-acp-chat]");
+  const textarea = host.querySelector("textarea");
+  await nextFrame();
+  textarea.value = "Keep this turn";
+  textarea.dispatchEvent(new Event("input"));
+  host.querySelector(".aui-composer .aui-btn--primary").click();
+  await waitFor(() => host.querySelectorAll(".aui-msg time").length === 2);
+  const observed = () => [...host.querySelectorAll(".aui-msg time")].map(time => time.dateTime);
+  const times = observed();
+  await controller.newSession();
+  await waitFor(() => host.querySelectorAll(".aui-msg").length === 0);
+  controller.selectSession(key);
+  await waitFor(() => host.querySelectorAll(".aui-msg").length === 2);
+  assert.deepEqual(observed(), times);
+  assert.match(host.querySelector(".acp-turn summary").textContent, /Completed in/);
+  setDraft(controller, "Keep this draft");
+  controller.store.setSessionPhase(key, "error");
+  const reset = [...host.querySelectorAll("button")].find(b => b.textContent === "Start fresh…");
+  await waitFor(() => !reset.hidden);
+  const confirm = window.confirm;
+  try {
+    let question;
+    window.confirm = message => { question = message; return false; };
+    reset.click();
+    assert.match(question, /discards.*transcript and draft/);
+    assert.equal(snapshot(controller).composer.text, "Keep this draft");
+    assert.deepEqual(observed(), times);
+    window.confirm = () => true;
+    reset.click();
+    await waitFor(() => currentKey(controller) !== key && currentKey(controller) !== null);
+    assert.equal(snapshot(controller).composer.text, "");
+  } finally { window.confirm = confirm; }
 });
 
 test("vendored Retry updates the host connection button and releases its subscription", async () => {
@@ -382,17 +470,93 @@ test("vendored Retry updates the host connection button and releases its subscri
   const controller = mounted.controller;
   const connect = document.querySelector("[data-acp-connect]");
   SyntheticAcpSocket.instances.at(-1).close();
-  await waitFor(() => controller.getSnapshot().phase === "error");
+  await waitFor(() => controller.store.getSnapshot().connectionPhase === "error");
   assert.equal(connect.textContent, "Reconnect");
   const chat = document.querySelector("[data-acp-chat]");
-  const retry = () => [...chat.shadowRoot.querySelectorAll("button")].find(button => button.textContent === "Retry");
+  const retry = () => [...chat.querySelectorAll("button")].find(button => button.textContent === "Retry");
   await waitFor(retry);
+  await waitFor(() => !retry().hidden);
+  SyntheticAcpSocket.rejectConnection = true;
+  const before = snapshot(controller).notices.length;
   retry().click();
-  await waitFor(() => controller.getSnapshot().phase === "idle");
+  await waitFor(() => snapshot(controller).notices.length > before && !acp.acpState.connecting);
+  assert.equal(snapshot(controller).notices.length, before + 1);
+  SyntheticAcpSocket.rejectConnection = false;
+  retry().click();
+  await waitFor(() => controller.store.getSnapshot().connectionPhase === "connected");
   assert.equal(connect.textContent, "Disconnect");
   assert.equal(connect.disabled, false);
   assert.equal(acp.acpState.mounted, mounted);
   connect.click();
   await waitFor(() => acp.acpState.mounted === null);
-  assert.equal(acp.acpState.unsubscribeController, null);
+  assert.equal(controller.store.isDestroyed, true);
+});
+
+test("early final-chunk streaming=false still stamps completion time on settlement and permission cards announce and restore focus", async () => {
+  await acp.connectAcpAgent();
+  acp.openAcpDrawer();
+  const { controller } = acp.acpState.mounted;
+  const host = document.querySelector("[data-acp-chat]");
+  const realKey = await controller.newSession();
+  await nextFrame();
+  let releaseFinal;
+  earlyFinalGate = new Promise(resolve => { releaseFinal = resolve; });
+  try {
+    const realTextarea = host.querySelector("textarea");
+    realTextarea.value = "Check early final";
+    realTextarea.dispatchEvent(new Event("input"));
+    host.querySelector(".aui-composer .aui-btn--primary").click();
+    // Wait for the assistant message chunk to appear while the RPC is still unsettled.
+    await waitFor(() => host.querySelector('.aui-msg[data-role="assistant"]'));
+    const activeTurnId = snapshot(controller).activeTurnId;
+    // Simulate an Agent flagging streaming: false on its final chunk before turn.settled resolves.
+    controller.store.replaceTurnAssistantText({
+      sessionKey: realKey,
+      turnId: activeTurnId,
+      text: "Synthetic response.",
+      streaming: false,
+    });
+    await nextFrame();
+    const footerEarly = host.querySelector('.aui-msg[data-role="assistant"] footer');
+    assert.ok(footerEarly);
+    assert.equal(footerEarly.querySelector("time"), null);
+    // Release the RPC so turn.settled resolves; the footer must now receive its completion <time>.
+    releaseFinal();
+    await waitFor(() => footerEarly.querySelector("time") !== null);
+    await nextFrame();
+    assert.match(host.querySelector(".acp-turn summary").textContent, /Completed in/);
+
+    // Exercise permission interaction card announcement, focus, neutral Deny, and focus return.
+    controller.store.registerInteraction({
+      sessionKey: realKey,
+      interaction: {
+        id: "perm-1",
+        sessionId: snapshot(controller).remoteSessionId,
+        type: "permission",
+        title: "Run shell command: rm -rf build",
+        options: [],
+      },
+    });
+    await nextFrame();
+    const card = host.querySelector('section.aui-interaction[data-interaction-id="perm-1"]');
+    assert.ok(card);
+    assert.equal(card.getAttribute("aria-labelledby"), card.querySelector("h3").id);
+    const status = host.querySelector('.aui-sr-only[aria-live="polite"]');
+    assert.equal(status.textContent, "Run shell command: rm -rf build");
+    assert.equal(document.activeElement, card);
+    const allowBtn = [...card.querySelectorAll("button")].find(b => b.textContent === "Allow");
+    const denyBtn = [...card.querySelectorAll("button")].find(b => b.textContent === "Deny");
+    assert.equal(allowBtn.classList.contains("aui-btn--danger"), true);
+    assert.equal(denyBtn.classList.contains("aui-btn--danger"), false);
+    assert.equal(denyBtn.classList.contains("aui-btn--primary"), false);
+    denyBtn.focus();
+    denyBtn.click();
+    await nextFrame();
+    assert.equal(host.querySelector('section.aui-interaction[data-interaction-id="perm-1"]'), null);
+    assert.equal(document.activeElement, realTextarea);
+  } finally {
+    releaseFinal?.();
+    earlyFinalGate = undefined;
+    await acp.disconnectAcpAgent();
+  }
 });

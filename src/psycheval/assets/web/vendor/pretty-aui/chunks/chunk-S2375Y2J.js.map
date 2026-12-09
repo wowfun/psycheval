@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../../../../session/src/scheduler.ts"],
+  "sourcesContent": ["export interface FrameScheduler {\n  schedule(callback: () => void): () => void;\n}\n\nexport const defaultFrameScheduler: FrameScheduler = {\n  schedule(callback) {\n    if (typeof requestAnimationFrame === \"function\") {\n      const id = requestAnimationFrame(() => callback());\n      return () => cancelAnimationFrame(id);\n    }\n    let cancelled = false;\n    queueMicrotask(() => {\n      if (!cancelled) callback();\n    });\n    return () => {\n      cancelled = true;\n    };\n  },\n};\n"],
+  "mappings": "AAIO,IAAMA,EAAwC,CACnD,SAASC,EAAQ,CACf,GAAI,OAAO,uBAA0B,WAAY,CAC/C,IAAMC,EAAK,sBAAsB,IAAMD,EAAQ,CAAE,EACjD,MAAO,IAAM,qBAAqBC,CAAE,CACtC,CACA,IAAIC,EAAY,GAChB,sBAAe,IAAK,CACbA,GAAWF,EAAQ,CAC1B,CAAC,EACM,IAAK,CACVE,EAAY,EACd,CACF",
+  "names": ["defaultFrameScheduler", "callback", "id", "cancelled"]
+}

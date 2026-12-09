@@ -90,6 +90,11 @@ def main() -> None:
                     {
                         "$schema": "https://opencode.ai/config.json",
                         "default_agent": "plan",
+                        **(
+                            {"model": os.environ["PEVAL_LIVE_MODEL"]}
+                            if os.environ.get("PEVAL_LIVE_MODEL")
+                            else {}
+                        ),
                         "permissions": [
                             {
                                 "action": "external_directory",
