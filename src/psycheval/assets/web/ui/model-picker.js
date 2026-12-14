@@ -288,10 +288,33 @@ export function mountModelPicker(
         }
         list.append(section);
       }
+      const optionEls = Array.from(
+        /** @type {NodeListOf<HTMLButtonElement>} */ (list.querySelectorAll('button[role="option"]')),
+      );
+      const activeOpt =
+        optionEls.find((b) => b.dataset["value"] === focusId) ??
+        optionEls.find((b) => b.getAttribute("aria-selected") === "true") ??
+        optionEls[0];
+      for (const opt of optionEls) {
+        opt.tabIndex = opt === activeOpt ? 0 : -1;
+      }
       const hasMatches = list.childElementCount > 0;
       list.hidden = !hasMatches;
       empty.hidden = hasMatches;
     };
+    list.addEventListener("focusin", (/** @type {FocusEvent} */ event) => {
+      const target = /** @type {HTMLElement | null} */ (event.target);
+      if (
+        target?.tagName === "BUTTON" &&
+        target.getAttribute("role") === "option"
+      ) {
+        for (const opt of Array.from(
+          /** @type {NodeListOf<HTMLButtonElement>} */ (list.querySelectorAll('button[role="option"]')),
+        )) {
+          opt.tabIndex = opt === target ? 0 : -1;
+        }
+      }
+    });
     /** @type {HTMLInputElement | undefined} */
     let search;
     if (

@@ -35,28 +35,51 @@ export function mountTurnNavigator(
   let hoveredKey = null;
   /** @type {string | null} */
   let visibleTurnId = null;
+  /** @type {HTMLElement[]} */
+  let cachedTurnEls = [];
+  let cachedTurnSig = "";
   /** @type {Map<string, { btn: HTMLButtonElement; preview: HTMLSpanElement; turnId: string; }>} */
   const tickByKey = new Map();
 
+  /**
+   * @returns {readonly HTMLElement[]}
+   */
+  const ensureTurnElements = () => {
+    if (
+      cachedTurnEls.length > 0 &&
+      /** @type {HTMLElement} */ (cachedTurnEls[0]).isConnected &&
+      /** @type {HTMLElement} */ (cachedTurnEls[cachedTurnEls.length - 1]).isConnected
+    ) {
+      return cachedTurnEls;
+    }
+    cachedTurnEls = Array.from(
+      /** @type {NodeListOf<HTMLElement>} */ (options.viewport.querySelectorAll("[data-turn-id]")),
+    );
+    return cachedTurnEls;
+  };
+
   const updateVisibleTurnFromScroll = () => {
     if (currentItems.length === 0) return;
+    const turnEls = ensureTurnElements();
+    if (turnEls.length === 0) return;
     const viewRect = options.viewport.getBoundingClientRect();
     const probeY = viewRect.top + Math.min(120, viewRect.height * 0.35);
-    const turnEls =
-      /** @type {NodeListOf<HTMLElement>} */ (options.viewport.querySelectorAll("[data-turn-id]"));
-    /** @type {string | null} */
-    let bestId = null;
-    for (const el of turnEls) {
-      const rect = el.getBoundingClientRect();
+
+    let lo = 0;
+    let hi = turnEls.length - 1;
+    let matchIdx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const rect = /** @type {HTMLElement} */ (turnEls[mid]).getBoundingClientRect();
       if (rect.top <= probeY) {
-        bestId = el.dataset["turnId"] ?? null;
-      } else if (bestId === null) {
-        bestId = el.dataset["turnId"] ?? null;
-        break;
+        matchIdx = mid;
+        lo = mid + 1;
       } else {
-        break;
+        hi = mid - 1;
       }
     }
+    const chosen = turnEls[matchIdx >= 0 ? matchIdx : 0];
+    const bestId = chosen?.dataset["turnId"] ?? null;
     if (bestId !== visibleTurnId) {
       visibleTurnId = bestId;
       for (const entry of tickByKey.values()) {
@@ -140,6 +163,11 @@ export function mountTurnNavigator(
     activeTurnId,
   ) => {
     currentItems = items;
+    const nextSig = items.map((i) => i.turnId).join("\0");
+    if (nextSig !== cachedTurnSig) {
+      cachedTurnSig = nextSig;
+      cachedTurnEls = [];
+    }
     if (items.length <= 1) {
       nav.hidden = true;
       nav.replaceChildren();

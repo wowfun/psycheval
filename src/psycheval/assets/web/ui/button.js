@@ -2,6 +2,55 @@
 import { writeClipboard } from "../vendor/pretty-aui/core/controls.js";
 
 /**
+ * @param {string} text
+ * @param {Document} doc
+ * @returns {boolean}
+ */
+function legacyDomCopy(text, doc) {
+  if (!doc.body) return false;
+  const previousFocus =
+    doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+  const textarea = doc.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.style.setProperty("position", "fixed");
+  textarea.style.setProperty("inset-block-start", "0");
+  textarea.style.setProperty("inset-inline-start", "-9999px");
+  textarea.style.setProperty("opacity", "0");
+  textarea.style.setProperty("pointer-events", "none");
+  doc.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return Boolean(doc.execCommand?.("copy"));
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    try {
+      previousFocus?.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus restoration failures on detached nodes.
+    }
+  }
+}
+
+/**
+ * @param {string} text
+ * @param {Document} [doc]
+ * @returns {Promise<boolean>}
+ */
+export async function copyTextWithFallback(
+  text,
+  doc = document,
+) {
+  if (await writeClipboard(text, doc)) return true;
+  return legacyDomCopy(text, doc);
+}
+
+/**
  * @typedef {"default" | "primary" | "danger" | "ghost"} ButtonVariant
  */
 
@@ -61,7 +110,7 @@ export function bindCopyFeedback(
    */
   const onClick = (event) => {
     if (stopPropagation) event.stopPropagation();
-    void writeClipboard(getText(), button.ownerDocument ?? document).then(
+    void copyTextWithFallback(getText(), button.ownerDocument ?? document).then(
       (copied) => {
         if (disposed || !copied) return;
         applyState(true);

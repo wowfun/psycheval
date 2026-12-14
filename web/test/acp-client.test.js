@@ -620,11 +620,15 @@ test("tool blocks append split ANSI output in place, reset on replacement, and s
   assert.equal(output.textContent, "replacement");
   const generic = createMutableToolRecord("lookup", { toolCallId: "lookup", inputText: '{"term":"example"}' });
   block.update(generic.snapshot());
-  assert.equal(output.textContent, '{"term":"example"}');
-  assert.equal(output.textContent, generic.snapshot().copyText);
+  const inSection = block.element.querySelector('.aui-io-card__section[data-section="in"]');
+  const outSection = block.element.querySelector('.aui-io-card__section[data-section="out"]');
+  assert.equal(inSection.hidden, false);
+  assert.equal(outSection.hidden, true);
+  assert.deepEqual(JSON.parse(inSection.querySelector(".aui-io-card__text").textContent), { term: "example" });
   generic.applyUpdate({ toolCallId: "lookup", outputText: "found" });
   block.update(generic.snapshot());
-  assert.equal(output.textContent, "found");
+  assert.equal(outSection.hidden, false);
+  assert.equal(outSection.querySelector(".aui-io-card__text").textContent, "found");
 });
 
 test("a timed interaction updates in place and releases its timer on removal", async () => {

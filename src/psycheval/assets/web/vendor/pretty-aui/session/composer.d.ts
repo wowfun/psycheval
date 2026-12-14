@@ -44,12 +44,19 @@ export interface ComposerTriggerMatch {
     readonly query: string;
     readonly replaceStart: number;
     readonly replaceEnd: number;
+    readonly quoted?: boolean;
 }
 export declare function scanComposerTrigger(text: string, caretOffset: number): ComposerTriggerMatch | null;
-export declare function applyComposerTriggerReplacement(text: string, trigger: Pick<ComposerTriggerMatch, "replaceStart" | "replaceEnd">, replacement: string): {
+export interface ComposerTriggerReplacementOptions {
+    readonly appendSpace?: boolean;
+}
+export declare function applyComposerTriggerReplacement(text: string, trigger: Pick<ComposerTriggerMatch, "replaceStart" | "replaceEnd">, replacement: string, options?: ComposerTriggerReplacementOptions): {
     readonly text: string;
     readonly caretOffset: number;
 };
+export declare function formatComposerReferenceToken(relativePath: string, options?: {
+    readonly drilldown?: boolean;
+}): string;
 export interface GroupedConfigModelChoice {
     readonly id: string;
     readonly name: string;
@@ -170,7 +177,9 @@ export interface ComposerManager {
     restoreRecoverable(sessionKey: SessionKey): boolean;
     discardRecoverable(sessionKey: SessionKey): void;
     runAction(sessionKey: SessionKey, action: ComposerActionFn): Promise<boolean>;
-    beginSend(sessionKey: SessionKey): {
+    beginSend(sessionKey: SessionKey, options?: {
+        readonly hideWhileLocked?: boolean;
+    }): {
         text: string;
         attachments: ComposerAttachment[];
         draftEpoch: number;

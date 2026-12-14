@@ -8,6 +8,7 @@ import { type MutableToolRecord, type SessionToolItem, type SessionToolUpdateInp
 export { DEFAULT_MAX_NOTICES_PER_SESSION };
 export declare const DEFAULT_MAX_SESSIONS = 16;
 export declare const DEFAULT_MAX_ITEMS_PER_SESSION = 1000;
+export declare const DEFAULT_MAX_CHARS_PER_SESSION = 8388608;
 export declare const DEFAULT_MAX_COLLECTION_ITEMS = 256;
 export declare const DEFAULT_MAX_PENDING_INTERACTIONS = 16;
 export type ConnectionPhase = "disconnected" | "connecting" | "connected" | "reconnecting" | "error" | "destroyed";
@@ -124,6 +125,8 @@ export interface TurnRecordSnapshot {
     readonly status: "dispatched" | "running" | "completed" | "cancelled" | "failed";
     readonly stopReason?: string;
     readonly diagnostic?: string;
+    readonly deliveryUncertain?: boolean;
+    readonly closingSegmentId?: string;
     readonly startedAt?: number;
     readonly firstTokenAt?: number;
     readonly completedAt?: number;
@@ -289,6 +292,7 @@ export interface ExternalInteractionSettlementInput {
 export interface ConversationStoreOptions {
     maxSessions?: number;
     maxItemsPerSession?: number;
+    maxCharsPerSession?: number;
     maxNoticesPerSession?: number;
     maxCollectionItems?: number;
     maxPendingInteractions?: number;
@@ -366,6 +370,28 @@ export interface SessionStore {
         messageId?: string;
         timestampMs?: number;
     }): string;
+    upsertMessageSegment(params: {
+        sessionKey: SessionKey;
+        turnId: string;
+        segmentId: string;
+        role: "assistant" | "thought";
+        mode: "append" | "replace";
+        text: string;
+        streaming?: boolean;
+        isClosing?: boolean;
+        timestampMs?: number;
+        insertBeforeItemId?: string;
+    }): string | null;
+    updateTurnMetadata(params: {
+        sessionKey: SessionKey;
+        turnId: string;
+        startedAt?: number;
+        completedAt?: number;
+        stopReason?: string;
+        diagnostic?: string;
+        deliveryUncertain?: boolean;
+        closingSegmentId?: string;
+    }): void;
     replaceTurnUserText(params: {
         sessionKey: SessionKey;
         turnId: string;
@@ -377,6 +403,13 @@ export interface SessionStore {
         text: string;
         streaming?: boolean;
     }): string;
+    appendTurnAssistantSlice?(params: {
+        sessionKey: SessionKey;
+        turnId: string;
+        slice: string;
+        streaming?: boolean;
+    }): string;
+    readTurnAssistantText?(sessionKey: SessionKey, turnId: string): string | undefined;
     replaceMessageText(params: {
         sessionKey: SessionKey;
         role: "user" | "assistant" | "thought";
@@ -403,6 +436,9 @@ export interface SessionStore {
         status: "completed" | "cancelled" | "failed";
         stopReason?: string;
         diagnostic?: string;
+        deliveryUncertain?: boolean;
+        closingSegmentId?: string;
+        startedAt?: number;
         completedAt?: number;
         usage?: SessionTokenUsage;
         nextSessionPhase?: SessionPhase;
@@ -479,6 +515,13 @@ interface InternalSessionState {
     cancellingFenceCount: number;
     items: InternalTranscriptItem[];
     totalRetainedItemCount: number;
+    retainedChars: number;
+    turnItemCounts: Map<string, number>;
+    sessionMutationSeq: number;
+    pinnedSnapshotCache: Map<string, {
+        readonly seq: number;
+        readonly snap: SessionSnapshot;
+    }>;
     itemById: Map<string, InternalTranscriptItem>;
     toolsByCallId: Map<string, MutableToolRecord>;
     topLevelToolItemByCallId: Map<string, InternalTranscriptItem>;
@@ -489,13 +532,19 @@ interface InternalSessionState {
         thought: string | null;
     };
     notices: SessionNoticeItem[];
+    cachedNoticesArray: readonly SessionNoticeItem[] | null;
     settledInteractions: SettledInteractionItem[];
+    cachedSettledInteractions: readonly SettledInteractionItem[] | null;
+    cachedPendingInteractions: readonly PendingInteraction[] | null;
     configOptions: readonly SessionConfigOption[];
     commands: readonly SessionCommandDescriptor[];
     turns: Map<string, TurnRecordSnapshot>;
     cachedTurnsArray: readonly TurnRecordSnapshot[] | null;
     canSteer: boolean;
     truncatedTurnOutputs: Map<string, TruncatedTurnOutputInfo>;
+    cachedTruncatedRecord: Record<string, TruncatedTurnOutputInfo> | undefined | null;
+    cachedItemsArray: readonly TranscriptItem[] | null;
+    cachedSnapshot: SessionSnapshot | null;
     usage: SessionTokenUsage | undefined;
     contextOccupancy: SessionContextOccupancy | undefined;
     lastSelectedOrder: number;

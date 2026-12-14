@@ -12,6 +12,7 @@
   }
 
   .aui-composer__column {
+    position: relative;
     inline-size: 100%;
     max-inline-size: var(--aui-chat-content-width);
     margin-inline: auto;
@@ -34,20 +35,46 @@
   }
 
   .aui-composer__textarea {
+    display: block;
+    box-sizing: border-box;
     inline-size: 100%;
-    min-block-size: 44px;
-    max-block-size: 200px;
-    padding: var(--aui-space-1) var(--aui-space-1-5);
+    min-block-size: 36px;
+    max-block-size: min(
+      var(--aui-composer-text-max-height, 336px),
+      max(96px, calc(100dvh - 200px))
+    );
+    padding: var(--aui-space-1) var(--aui-space-1-5) 0;
     border: 0;
     outline: 0;
     background: transparent;
     color: var(--aui-ink-primary);
-    font: 400 var(--aui-content-font-size) / 1.55 var(--aui-font-sans);
+    font: 400 var(--aui-content-font-size) /
+      calc(var(--aui-content-font-size) + 10px) var(--aui-font-sans);
+    overflow-y: hidden;
     resize: none;
+  }
+
+  .aui-composer[data-variant="hero"] .aui-composer__textarea,
+  .aui-session[data-empty="true"] .aui-composer__textarea {
+    min-block-size: 52px;
+  }
+
+  .aui-composer__textarea::-webkit-scrollbar-track {
+    margin-block-start: var(--aui-space-2);
+  }
+
+  @media (pointer: coarse) {
+    .aui-composer__textarea {
+      line-height: calc(max(16px, var(--aui-content-font-size)) + 10px);
+    }
   }
 
   .aui-composer__textarea::placeholder {
     color: var(--aui-ink-muted);
+  }
+
+  .aui-composer__textarea:read-only {
+    cursor: default;
   }
 
   .aui-composer__footer {
@@ -101,14 +128,35 @@
     gap: var(--aui-space-1-5);
     min-inline-size: 0;
   }
-  .aui-composer__add {
+  .aui-composer__add,
+  .aui-composer__send {
     flex: none;
     inline-size: var(--aui-space-control-sm);
     block-size: var(--aui-space-control-sm);
     min-inline-size: var(--aui-space-control-sm);
+    min-block-size: var(--aui-space-control-sm);
     padding: 0;
     border: 0;
     border-radius: var(--aui-radius-full);
+  }
+  .aui-composer__send[data-sending="true"]:disabled {
+    opacity: 1;
+    cursor: progress;
+  }
+  .aui-icon--spinner {
+    animation: aui-composer-sending 800ms linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .aui-icon--spinner {
+      animation: none;
+    }
+  }
+  @keyframes aui-composer-sending {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .aui-composer__add {
     background: var(--aui-surface-layer-2);
     color: var(--aui-ink-primary);
   }
@@ -322,29 +370,36 @@
   /* Slash & @ Reference Autocomplete Popup */
   .aui-composer__popup {
     position: absolute;
-    inset-inline: var(--aui-space-3);
-    inset-block-end: calc(100% + var(--aui-space-2));
+    inset-inline: 0;
+    inset-block-end: calc(100% + var(--aui-space-1-5));
     z-index: 45;
     max-block-size: 240px;
     overflow-y: auto;
     padding: var(--aui-space-1);
     border: 0;
     border-radius: var(--aui-radius-md);
-    background: var(--aui-surface-menu);
-    backdrop-filter: var(--aui-backdrop-menu);
-    -webkit-backdrop-filter: var(--aui-backdrop-menu);
+    background: var(--aui-surface-layer-2);
     box-shadow: var(--aui-elevation-prominent);
     display: flex;
     flex-direction: column;
     gap: var(--aui-space-0-5);
   }
 
+  .aui-composer__popup-section {
+    padding: var(--aui-space-1) var(--aui-space-2-5) var(--aui-space-0-5);
+    color: var(--aui-ink-muted);
+    font: var(--aui-font-ui-xs);
+    font-weight: 600;
+    user-select: none;
+  }
+
   .aui-composer__popup-item {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: var(--aui-space-2);
     inline-size: 100%;
+    min-inline-size: 0;
     padding: var(--aui-space-1-5) var(--aui-space-2-5);
     border: 0;
     border-radius: var(--aui-radius-sm);
@@ -353,6 +408,27 @@
     font: var(--aui-font-ui-sm);
     text-align: start;
     cursor: pointer;
+  }
+
+  .aui-composer__popup-main {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--aui-space-1-5);
+    min-inline-size: 0;
+    flex: none;
+    max-inline-size: 65%;
+  }
+
+  .aui-composer__popup-icon {
+    flex: none;
+    color: var(--aui-ink-tertiary);
+  }
+
+  .aui-composer__popup-label {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .aui-composer__popup-item[data-active="true"] {
@@ -366,11 +442,18 @@
   }
 
   .aui-composer__popup-desc {
+    min-inline-size: 0;
     color: var(--aui-ink-tertiary);
     font-size: var(--aui-font-ui-xs-size);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .aui-composer__popup-hint {
+    padding: var(--aui-space-1) var(--aui-space-2-5);
+    color: var(--aui-ink-muted);
+    font: var(--aui-font-ui-xs);
   }
 
   /* Todo Panel & Queue Dock above Composer Shell */
@@ -442,6 +525,10 @@
     .aui-composer__shell,
     .aui-composer__popup {
       border: 1px solid CanvasText;
+    }
+    .aui-composer__add,
+    .aui-composer__send {
+      border: 1px solid ButtonText;
     }
   }
 }

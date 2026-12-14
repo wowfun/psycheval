@@ -57,6 +57,10 @@
   .aui-root
     :where(
       .aui-stream,
+      .aui-composer__textarea,
+      .aui-tool-block__header,
+      .aui-tool-block__viewport,
+      .aui-io-card__section,
       .aui-popover,
       .aui-dialog__body,
       .aui-drawer__body,

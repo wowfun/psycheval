@@ -21,6 +21,7 @@
  * @typedef {import("./composer.js").ComposerActionDescriptor} ComposerActionDescriptor
  * @typedef {import("./composer.js").ComposerLabels} ComposerLabels
  * @typedef {import("./composer.js").ComposerPopupItem} ComposerPopupItem
+ * @typedef {import("./composer.js").ComposerPopupTriggerMeta} ComposerPopupTriggerMeta
  * @typedef {import("./interaction-card.js").MountedInteractionCard} MountedInteractionCard
  * @typedef {import("./interaction-card.js").InteractionCardLabels} InteractionCardLabels
  * @typedef {import("./icons.js").IconName} IconName
@@ -28,7 +29,7 @@
  * @typedef {import("./tool-card.js").MountedToolCard} MountedToolCard
  * @typedef {import("./tool-card.js").ToolCardLabels} ToolCardLabels
  */
-import { activityIcons, groupLabel, lastReasoningHeading } from "./chat-activity.js";
+import { activityIcons, groupLabel, latestCompletedParagraphFirstLine } from "./chat-activity.js";
 import { createStreamScroller } from "../vendor/pretty-aui/core/scroll.js";
 import { bindCopyFeedback } from "./button.js";
 import { isModelConfigOption, mountModelPicker } from "./model-picker.js";
@@ -53,7 +54,7 @@ import { mountTurnNavigator } from "./turn-navigator.js";
  */
 
 /**
- * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly theme?: "light" | "dark" | "system" | "host"; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly enablePromptQueue?: boolean; readonly slots?: ChatPanelSlots; readonly topbar?: HTMLElement | null; readonly actionsHost?: HTMLElement | null; readonly composerActions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly markdownDelegates?: MarkdownRenderDelegates; readonly labels?: ChatPanelLabels; readonly onSend: (sessionKey: SessionKey) => void | TurnSubmission; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly onLoadMoreTurnOutput?: ( sessionKey: SessionKey, turnId: string, afterByteOffset: number, ) => void | Promise<void>; readonly onNewSession?: () => void; readonly onResetSession?: (sessionKey: SessionKey) => void; readonly onReconnect?: () => void; readonly onSetConfigOption?: ( sessionKey: SessionKey, configId: string, value: string | boolean, ) => void | Promise<void>; }} MountChatPanelOptions
+ * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly theme?: "light" | "dark" | "system" | "host"; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly enablePromptQueue?: boolean; readonly slots?: ChatPanelSlots; readonly topbar?: HTMLElement | null; readonly actionsHost?: HTMLElement | null; readonly composerActions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly markdownDelegates?: MarkdownRenderDelegates; readonly labels?: ChatPanelLabels; readonly onSend: (sessionKey: SessionKey) => void | TurnSubmission; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly onLoadMoreTurnOutput?: ( sessionKey: SessionKey, turnId: string, afterByteOffset: number, ) => void | Promise<void>; readonly onNewSession?: () => void; readonly onResetSession?: (sessionKey: SessionKey) => void; readonly onReconnect?: () => void; readonly onSetConfigOption?: ( sessionKey: SessionKey, configId: string, value: string | boolean, ) => void | Promise<void>; }} MountChatPanelOptions
  */
 
 /**
@@ -107,7 +108,7 @@ function createElement(
  */
 
 /**
- * @typedef {{ readonly root: HTMLDivElement; processButton?: HTMLButtonElement; loadMoreButton?: HTMLButtonElement; tail?: HTMLElement; outcome?: HTMLElement; closingText?: string; tailLabel?: string; tailTimestamp?: number | undefined; }} MountedTurn
+ * @typedef {{ readonly root: HTMLDivElement; processButton?: HTMLButtonElement; processLabelEl?: HTMLSpanElement; loadMoreButton?: HTMLButtonElement; thinking?: HTMLDivElement; tail?: HTMLElement; outcome?: HTMLElement; closingText?: string; tailLabel?: string; tailTimestamp?: number | undefined; }} MountedTurn
  */
 /**
  * @typedef {SessionSnapshot["configOptions"][number]} SessionConfigItem
@@ -171,8 +172,30 @@ function isModeConfigOption(cfg) {
 let nextProcessId = 0;
 
 /**
+ * @typedef {"compact" | "standard" | "detailed" | "verbose"} WorkDetailsMode
+ */
+
+/**
  * @typedef {{ readonly control?: HTMLElement; readonly work: { readonly id: string; readonly hideDetails: boolean; readonly expandTools: boolean; readonly expandRunning: boolean; readonly foldReplies: boolean; }; update( stage: HTMLElement, session: SessionSnapshot | null, projection?: SessionTurnProjection, ): boolean; }} ChatPanelPresentation
  */
+
+/**
+ * @param {WorkDetailsMode} [mode]
+ * @returns {ChatPanelPresentation["work"]}
+ */
+export function resolveWorkDetailsPolicy(
+  mode = "detailed",
+) {
+  return {
+    id: mode,
+    hideDetails: mode === "compact",
+    foldReplies: mode === "compact",
+    expandTools: mode === "verbose",
+    expandRunning: mode === "detailed",
+  };
+}
+
+const DEFAULT_WORK_DETAILS = resolveWorkDetailsPolicy("detailed");
 
 /**
  * @param {MountChatPanelOptions} options
@@ -345,9 +368,23 @@ export function mountChatPanel(
    */
   const formatTurnDurationLabel = (ms) => {
     const secs = Math.max(1, Math.round(ms / 1000));
+    if (labels?.turnCompletedIn) {
+      return labels.turnCompletedIn(secs);
+    }
+    if (/^zh\b/i.test(doc.documentElement.lang)) {
+      const mins = Math.floor(secs / 60);
+      const rem = secs % 60;
+      const zhDuration =
+        mins === 0
+          ? `${secs} 秒`
+          : rem === 0
+            ? `${mins} 分`
+            : `${mins} 分 ${rem} 秒`;
+      return `已完成，用时 ${zhDuration}`;
+    }
     const duration =
       secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}min ${secs % 60}s`;
-    return labels?.turnCompletedIn?.(secs) ?? `Completed in ${duration}`;
+    return `Completed in ${duration}`;
   };
 
   /** @type {Map<HTMLButtonElement, () => void>} */
@@ -378,7 +415,7 @@ export function mountChatPanel(
   };
 
   const projectionCache = createProcessProjectionCache();
-  /** @type {Map<string, { root: HTMLElement; reasonPreview?: HTMLSpanElement; body: HTMLElement; view: MarkdownDomView; }>} */
+  /** @type {Map<string, { root: HTMLElement; reasonShimmer?: HTMLSpanElement; reasonPreview?: HTMLSpanElement; reasonPreviewMirror?: HTMLSpanElement; body: HTMLElement; view: MarkdownDomView; userToggled?: boolean; lastExpandTools?: boolean; pendingMd?: { text: string; settled: boolean; rev: number; } | null; }>} */
   const mdViews = new Map();
   /** @type {Map<string, MountedToolCard>} */
   const toolViews = new Map();
@@ -1120,22 +1157,27 @@ export function mountChatPanel(
         created.userToggled = true;
       });
       details.addEventListener("toggle", () => {
-        created.scroller?.destroy();
-        created.scroller = undefined;
         if (
           !details.open ||
           !details.isConnected ||
           details.dataset["flat"] === "true"
-        )
+        ) {
           return;
+        }
         const live = created.shimmer.element.dataset["active"] === "true";
-        if (!live) viewport.scrollTop = 0;
-        created.scroller = createStreamScroller({
-          viewport,
-          content: itemsHost,
-          initialPinned: live,
-          thresholdPx: 1,
-        });
+        if (!created.scroller) {
+          if (!live) viewport.scrollTop = 0;
+          created.scroller = createStreamScroller({
+            viewport,
+            content: itemsHost,
+            initialPinned: live,
+            thresholdPx: 1,
+          });
+        } else if (live) {
+          created.scroller.pinToBottom("instant");
+        } else {
+          viewport.scrollTop = 0;
+        }
         created.scroller.notifyContentGrew();
       });
       gDom = created;
@@ -1150,10 +1192,11 @@ export function mountChatPanel(
       gDom.icon.replaceChildren(createIcon({ name: iconName, doc }));
       gDom.iconName = iconName;
     }
-    const mode = presentation?.work.id ?? "standard";
+    const work = presentation?.work ?? DEFAULT_WORK_DETAILS;
+    const mode = work.id;
     if (gDom.details.dataset["mode"] !== mode)
       gDom.details.dataset["mode"] = mode;
-    const title = groupLabel(group, labels, presentation?.work.hideDetails);
+    const title = groupLabel(group, labels, work.hideDetails);
     if (gDom.pendingTitle !== title || !group.isStreaming) {
       clearTimeout(gDom.titleTimer);
       gDom.pendingTitle = undefined;
@@ -1181,7 +1224,7 @@ export function mountChatPanel(
       gDom.details.dataset["flat"] = String(flat);
       gDom.userToggled = false;
     }
-    if (!gDom.userToggled) gDom.details.open = flat || group.hasFailure;
+    if (!gDom.userToggled) gDom.details.open = flat;
 
     for (const item of group.items) {
       seenItemIds.add(item.id);
@@ -1209,23 +1252,106 @@ export function mountChatPanel(
           const icon = createElement(doc, "span", "aui-process-group__icon");
           icon.append(createIcon({ name: "think", doc }));
           leading.append(icon, createIcon({ name: "chevron-down", doc }));
+
+          const titleText = labels?.reasoning ?? "Think";
+          const reasonShimmer = createElement(
+            doc,
+            "span",
+            "aui-shimmer aui-reasoning__shimmer",
+          );
+          reasonShimmer.dataset["active"] = "false";
+
+          const realContent = createElement(
+            doc,
+            "span",
+            "aui-shimmer__content aui-reasoning__content",
+          );
           const title = createElement(
             doc,
             "span",
             "aui-reasoning__title",
-            labels?.reasoning ?? "Think",
+            titleText,
           );
-          const reasonPreview = createElement(
+          const sep = createElement(doc, "span", "aui-reasoning__sep");
+          sep.dataset["shimmerDecoration"] = "";
+          sep.setAttribute("aria-hidden", "true");
+          const reasonPreviewWrap = createElement(
             doc,
             "span",
             "aui-reasoning__preview",
           );
-          summary.append(leading, title, reasonPreview);
+          const reasonPreview = createElement(
+            doc,
+            "span",
+            "aui-reasoning__preview-text",
+          );
+          reasonPreviewWrap.appendChild(reasonPreview);
+          realContent.append(title, sep, reasonPreviewWrap);
+
+          const decoration = createElement(
+            doc,
+            "span",
+            "aui-shimmer__decoration",
+          );
+          decoration.setAttribute("aria-hidden", "true");
+          decoration.inert = true;
+          const sweep = createElement(doc, "span", "aui-shimmer__sweep");
+          const mirrorContent = createElement(
+            doc,
+            "span",
+            "aui-shimmer__content aui-shimmer__highlight aui-reasoning__content",
+          );
+          const mirrorTitle = createElement(
+            doc,
+            "span",
+            "aui-shimmer__text aui-reasoning__title",
+          );
+          mirrorTitle.dataset["shimmerText"] = titleText;
+          const mirrorSep = createElement(doc, "span", "aui-reasoning__sep");
+          mirrorSep.dataset["shimmerDecoration"] = "";
+          const mirrorPreviewWrap = createElement(
+            doc,
+            "span",
+            "aui-reasoning__preview",
+          );
+          const reasonPreviewMirror = createElement(
+            doc,
+            "span",
+            "aui-shimmer__text aui-reasoning__preview-text",
+          );
+          mirrorPreviewWrap.appendChild(reasonPreviewMirror);
+          mirrorContent.append(mirrorTitle, mirrorSep, mirrorPreviewWrap);
+          sweep.appendChild(mirrorContent);
+          decoration.appendChild(sweep);
+          reasonShimmer.append(realContent, decoration);
+
+          summary.append(leading, reasonShimmer);
           root.append(summary);
           root.dataset["role"] = "thought";
           const body = createElement(doc, "div", "aui-md--compact");
           root.appendChild(body);
-          entry = { root, reasonPreview, body, view: mountMdView(body) };
+          const createdEntry = {
+            root,
+            reasonShimmer,
+            reasonPreview,
+            reasonPreviewMirror,
+            body,
+            view: mountMdView(body),
+            userToggled: false,
+            lastExpandTools: Boolean(work.expandTools),
+            pendingMd: /** @type {{ text: string; settled: boolean; rev: number; } | null} */ (null),
+          };
+          summary.addEventListener("click", () => {
+            createdEntry.userToggled = true;
+          });
+          root.addEventListener("toggle", () => {
+            if (root.open && createdEntry.pendingMd) {
+              const p = createdEntry.pendingMd;
+              createdEntry.pendingMd = null;
+              createdEntry.view.updateText(p.text, p.settled, p.rev);
+            }
+          });
+          entry = createdEntry;
           mdViews.set(item.id, entry);
         }
         if (entry.root.parentElement !== gDom.itemsHost) {
@@ -1233,6 +1359,18 @@ export function mountChatPanel(
         }
         const running =
           group.isStreaming && item === group.items.at(-1) && item.streaming;
+        const detailsEl = /** @type {HTMLDetailsElement} */ (entry.root);
+        const expandByDefault = Boolean(work.expandTools);
+        if (entry.lastExpandTools !== expandByDefault) {
+          entry.lastExpandTools = expandByDefault;
+          entry.userToggled = false;
+        }
+        if (!entry.userToggled && detailsEl.open !== expandByDefault) {
+          detailsEl.open = expandByDefault;
+        }
+        if (entry.reasonShimmer) {
+          entry.reasonShimmer.dataset["active"] = running ? "true" : "false";
+        }
         const state = `${mode}:${running}`;
         if (
           isNew ||
@@ -1241,17 +1379,31 @@ export function mountChatPanel(
         ) {
           const text = reasoningDisplayText(item.text);
           entry.root.hidden = !text.trim();
-          const preview = running
-            ? lastReasoningHeading(text)
+          const rawPreview = running
+            ? latestCompletedParagraphFirstLine(text)
             : (text.split("\n", 1)[0] ?? "");
-          /** @type {HTMLSpanElement} */ (entry.reasonPreview).textContent = preview
-            .replaceAll("**", "")
-            .trim();
-          /** @type {HTMLSpanElement} */ (entry.reasonPreview).hidden =
-            !preview || (!running && Boolean(presentation?.work.hideDetails));
+          const cleanPreview = rawPreview.replaceAll("**", "").trim();
+          const showPreview =
+            Boolean(cleanPreview) && (running || !Boolean(work.hideDetails));
+          if (/** @type {HTMLSpanElement} */ (entry.reasonPreview).textContent !== cleanPreview) {
+            /** @type {HTMLSpanElement} */ (entry.reasonPreview).textContent = cleanPreview;
+          }
+          if (entry.reasonPreviewMirror) {
+            entry.reasonPreviewMirror.dataset["shimmerText"] = cleanPreview;
+          }
+          entry.root.dataset["preview"] = showPreview ? "true" : "false";
           entry.root.dataset["running"] = String(running);
           entry.root.dataset["presentation"] = state;
-          entry.view.updateText(text, !running, item.contentRevision);
+          if (detailsEl.open) {
+            entry.pendingMd = null;
+            entry.view.updateText(text, !running, item.contentRevision);
+          } else {
+            entry.pendingMd = {
+              text,
+              settled: !running,
+              rev: item.contentRevision,
+            };
+          }
         }
       } else if (item.kind === "plan") {
         const pEl = renderPlanBanner(item.id, item.entries, itemDirty);
@@ -1264,7 +1416,7 @@ export function mountChatPanel(
           tc = createToolCard({
             doc,
             item,
-            defaultOpen: Boolean(presentation?.work.expandTools),
+            defaultOpen: Boolean(work.expandTools),
             ...(labels !== undefined ? { labels } : {}),
           });
           toolViews.set(item.id, tc);
@@ -1298,6 +1450,7 @@ export function mountChatPanel(
     seenGroupKeys,
   ) => {
     if (entry.kind === "process-group") {
+      const work = presentation?.work ?? DEFAULT_WORK_DETAILS;
       seenGroupKeys.add(entry.key);
       return renderProcessGroup(
         entry,
@@ -1305,8 +1458,13 @@ export function mountChatPanel(
         structureDirty,
         seenIds,
         Boolean(
-          presentation?.work.expandTools ||
-          (presentation?.work.expandRunning && turn?.status === "running"),
+          work.expandTools ||
+          (work.expandRunning &&
+            Boolean(
+              turn?.isStreaming ||
+              turn?.status === "running" ||
+              turn?.status === "dispatched",
+            )),
         ),
       );
     }
@@ -1465,13 +1623,14 @@ export function mountChatPanel(
       earlierNoticesDetails.open = false;
       streamColumn.replaceChildren();
       emptyHero.hidden = false;
+      container.dataset["empty"] = "true";
       liveStatus.textContent = "";
       lastAnnouncedInteractionId = null;
       interactionsHost.replaceChildren();
       prevInteractionCount = 0;
       turnNavigator.update([]);
       presentation?.update(stageEl, null);
-      composer.sync(null, null);
+      composer.sync(null, null, { hero: true });
       return;
     }
 
@@ -1496,8 +1655,10 @@ export function mountChatPanel(
     }
 
     const projection = projectSessionTurns(session, projectionCache);
-    emptyHero.hidden =
-      session.items.length > 0 || session.pendingInteractions.length > 0;
+    const isHero =
+      session.items.length === 0 && session.pendingInteractions.length === 0;
+    emptyHero.hidden = !isHero;
+    container.dataset["empty"] = String(isHero);
 
     // Structural flushes also cover prompts and notices. Reconcile membership
     // below, but only refresh the contents of changed transcript items.
@@ -1571,34 +1732,28 @@ export function mountChatPanel(
         turnEls.set(turn.turnId, mounted);
       }
       const turnEl = mounted.root;
+      const work = presentation?.work ?? DEFAULT_WORK_DETAILS;
       /** @type {HTMLElement[]} */
       const orderedChildren = [];
       /** @type {HTMLElement[]} */
       const controlled = [];
-      /** @type {(typeof turn.assistantMessages)[number] | undefined} */
-      let closing;
-      for (let idx = turn.assistantMessages.length - 1; idx >= 0; idx -= 1) {
-        const reply = turn.assistantMessages[idx];
-        if (reply?.text.trim()) {
-          closing = reply;
-          break;
-        }
-      }
+      const closing = turn.closingAssistantItem;
       const settled =
         turn.status === "completed" ||
         turn.status === "cancelled" ||
         turn.status === "failed";
       turnEl.dataset["turnSettled"] = String(settled);
       const fold =
-        turn.status === "completed" &&
+        turn.isNormalCompletion &&
         !turn.hasPendingInteraction &&
+        closing !== undefined &&
         turn.userMessages.length <= 1 &&
-        !turn.processGroups.some((group) => group.hasFailure) &&
-        !presentation?.work.expandTools;
+        !work.expandTools;
       const duration =
-        turn.status === "completed" && turn.durationMs !== undefined
+        turn.isNormalCompletion && turn.durationMs !== undefined
           ? formatTurnDurationLabel(turn.durationMs)
           : "";
+      let firstPostUserIndex = -1;
       for (const entry of turn.entries) {
         const node = renderTurnEntry(
           entry,
@@ -1608,10 +1763,13 @@ export function mountChatPanel(
           seenIds,
           seenGroupKeys,
         );
+        if (entry.kind !== "user" && firstPostUserIndex === -1) {
+          firstPostUserIndex = orderedChildren.length;
+        }
         if (
           fold &&
           (entry.kind === "process-group" ||
-            (presentation?.work.foldReplies &&
+            (work.foldReplies &&
               entry.kind === "assistant" &&
               entry.item !== closing))
         ) {
@@ -1623,12 +1781,22 @@ export function mountChatPanel(
         orderedChildren.push(node);
       }
       if (controlled.length) {
-        const button = (mounted.processButton ??= createElement(
-          doc,
-          "button",
-          "aui-turn__process",
-        ));
-        button.type = "button";
+        if (!mounted.processButton) {
+          const btn = createElement(doc, "button", "aui-turn__process");
+          btn.type = "button";
+          const lbl = createElement(doc, "span", "aui-turn__process-label");
+          const chev = createIcon({
+            doc,
+            name: "chevron-down",
+            size: 14,
+            className: "aui-turn__process-chevron",
+          });
+          btn.append(lbl, chev);
+          mounted.processButton = btn;
+          mounted.processLabelEl = lbl;
+        }
+        const button = mounted.processButton;
+        const labelEl = /** @type {HTMLSpanElement} */ (mounted.processLabelEl);
         const expanded =
           button.getAttribute("aria-expanded") === "true" ||
           controlled.some((node) => {
@@ -1643,11 +1811,10 @@ export function mountChatPanel(
           "aria-controls",
           controlled.map((node) => node.id).join(" "),
         );
-        const label = duration || labels?.turnSteps || "Work details";
-        button.ariaLabel = [labels?.turnSteps ?? "Work details", duration]
-          .filter(Boolean)
-          .join(" · ");
-        if (button.textContent !== label) button.textContent = label;
+        const isZh = /^zh\b/i.test((doc.documentElement.lang || "").trim());
+        const label =
+          duration || labels?.turnSteps || (isZh ? "执行过程" : "Work details");
+        if (labelEl.textContent !== label) labelEl.textContent = label;
         /**
          * @param {boolean} open
          */
@@ -1669,11 +1836,11 @@ export function mountChatPanel(
           const open = button.getAttribute("aria-expanded") !== "true";
           showWork(open);
         };
-        orderedChildren.splice(
-          orderedChildren.indexOf(/** @type {HTMLElement} */ (controlled[0])),
-          0,
-          button,
-        );
+        const insertIdx =
+          firstPostUserIndex !== -1
+            ? firstPostUserIndex
+            : orderedChildren.indexOf(/** @type {HTMLElement} */ (controlled[0]));
+        orderedChildren.splice(insertIdx, 0, button);
       }
       for (const rec of settledByTurn.get(turn.turnId) ?? []) {
         seenSettledIds.add(rec.id);
@@ -1689,16 +1856,43 @@ export function mountChatPanel(
         orderedChildren.push(sEl);
       }
 
-      if (turn.status === "cancelled" || turn.status === "failed") {
+      const isWaitingFirstOutput =
+        !settled &&
+        turn.turnId === lastTurnId &&
+        session.phase === "running" &&
+        session.pendingInteractions.length === 0 &&
+        !turn.entries.some((entry) => entry.kind !== "user");
+      if (isWaitingFirstOutput) {
+        const thinking = (mounted.thinking ??= (() => {
+          const el = createElement(doc, "div", "aui-turn__thinking");
+          el.setAttribute("aria-hidden", "true");
+          for (let idx = 0; idx < 3; idx += 1) {
+            el.appendChild(
+              createElement(doc, "span", "aui-turn__thinking-dot"),
+            );
+          }
+          return el;
+        })());
+        orderedChildren.push(thinking);
+      }
+
+      if (
+        turn.status === "cancelled" ||
+        turn.status === "failed" ||
+        (settled && !turn.isNormalCompletion)
+      ) {
         const outcome = (mounted.outcome ??= createElement(
           doc,
           "p",
           "aui-turn__outcome",
         ));
-        const message = [
-          outcomes[turn.status],
-          turn.diagnostic || turn.stopReason,
-        ]
+        const baseOutcome =
+          turn.status === "cancelled" || turn.status === "failed"
+            ? outcomes[turn.status]
+            : turn.deliveryUncertain
+              ? "Delivery uncertain"
+              : (labels?.turnFailed ?? "Turn stopped");
+        const message = [baseOutcome, turn.diagnostic || turn.stopReason]
           .filter(Boolean)
           .join(" · ");
         if (outcome.textContent !== message) outcome.textContent = message;
@@ -1903,10 +2097,15 @@ export function mountChatPanel(
       }
     }
 
+    const activeAgentOpt = session.configOptions.find(isAgentConfigOption);
     composer.sync(session.composer, session.phase, {
+      hero: isHero,
       canSend: !connectionLost,
       canSteer: Boolean(session.canSteer),
       activeTurnId: session.activeTurnId,
+      workspaceKey: session.cwd ?? "",
+      agentId:
+        activeAgentOpt !== undefined ? String(activeAgentOpt.currentValue) : "",
       commands: session.commands,
       planEntries: latestPlanEntries,
       ...(session.usage !== undefined ? { usage: session.usage } : {}),
@@ -1915,8 +2114,18 @@ export function mountChatPanel(
         : {}),
     });
 
-    const isPanelActiveForFocus = () =>
-      !container.closest("[hidden]") && !doc.querySelector("dialog[open]");
+    const isPanelActiveForFocus = () => {
+      if (container.closest("[hidden]") || doc.querySelector("dialog[open]")) {
+        return false;
+      }
+      const active = doc.activeElement;
+      return (
+        !active ||
+        active === doc.body ||
+        active === doc.documentElement ||
+        container.contains(active)
+      );
+    };
     if (newestInteraction) {
       const latestPendingId =
         session.pendingInteractions[session.pendingInteractions.length - 1]

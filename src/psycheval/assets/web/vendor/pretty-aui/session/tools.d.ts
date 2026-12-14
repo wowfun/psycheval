@@ -139,6 +139,7 @@ export interface MutableToolRecord {
     readonly completedAt: number | undefined;
     readonly locations: readonly string[];
     readonly outputBuffer: TailBuffer;
+    readonly ownRetainedChars: number;
     readonly subCalls: readonly MutableToolRecord[];
     parentRecord: MutableToolRecord | null;
     applyUpdate(patch: SessionToolUpdateInput): void;

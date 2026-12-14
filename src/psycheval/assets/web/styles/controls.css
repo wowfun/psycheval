@@ -79,7 +79,7 @@
 
   @media (pointer: coarse) {
     .aui-btn {
-      min-block-size: var(--aui-space-control-lg);
+      min-block-size: var(--aui-space-touch-min);
     }
 
     .aui-btn--icon::after {

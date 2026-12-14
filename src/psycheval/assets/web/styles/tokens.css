@@ -132,7 +132,7 @@
     --aui-ink-muted: light-dark(#526277, #7c8ba1);
     --aui-ink-on-accent: light-dark(#ffffff, #0b0e14);
     --aui-ink-link: light-dark(#1d4ed8, #60a5fa);
-    --aui-ink-shimmer: #ffffff;
+    --aui-ink-shimmer: light-dark(#0000004d, #ffffff73);
     --aui-accent-solid: light-dark(#0b0e14, #f1f5f9);
     --aui-accent-solid-hover: light-dark(#1e293b, #ffffff);
     --aui-accent-brand: light-dark(#2563eb, #60a5fa);

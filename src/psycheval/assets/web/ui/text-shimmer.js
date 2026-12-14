@@ -19,8 +19,31 @@ export function createTextShimmer(
   span.className = options.className
     ? `aui-shimmer ${options.className}`
     : "aui-shimmer";
-  span.textContent = options.text;
   span.dataset["active"] = options.active !== false ? "true" : "false";
+
+  const content = doc.createElement("span");
+  content.className = "aui-shimmer__content";
+  const realText = doc.createElement("span");
+  realText.className = "aui-shimmer__text";
+  realText.textContent = options.text;
+  content.appendChild(realText);
+
+  const decoration = doc.createElement("span");
+  decoration.className = "aui-shimmer__decoration";
+  decoration.setAttribute("aria-hidden", "true");
+  decoration.inert = true;
+  const sweep = doc.createElement("span");
+  sweep.className = "aui-shimmer__sweep";
+  const highlight = doc.createElement("span");
+  highlight.className = "aui-shimmer__content aui-shimmer__highlight";
+  const mirrorText = doc.createElement("span");
+  mirrorText.className = "aui-shimmer__text";
+  mirrorText.dataset["shimmerText"] = options.text;
+  highlight.appendChild(mirrorText);
+  sweep.appendChild(highlight);
+  decoration.appendChild(sweep);
+
+  span.append(content, decoration);
 
   return {
     element: span,
@@ -28,7 +51,10 @@ export function createTextShimmer(
      * @param {string} text
      */
     setText(text) {
-      if (span.textContent !== text) span.textContent = text;
+      if (realText.textContent !== text) {
+        realText.textContent = text;
+        mirrorText.dataset["shimmerText"] = text;
+      }
     },
     /**
      * @param {boolean} active

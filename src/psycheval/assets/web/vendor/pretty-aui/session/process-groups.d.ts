@@ -45,15 +45,19 @@ export type TurnEntry = {
     readonly kind: "gap";
     readonly item: SessionGapItem;
 };
+export declare function isNormalTurnStopReason(stopReason: string | undefined): boolean;
 export interface ProjectedTurn {
     readonly turnId: string;
     readonly turnIndex: number;
     readonly entries: readonly TurnEntry[];
     readonly userMessages: readonly SessionMessageItem[];
     readonly assistantMessages: readonly SessionMessageItem[];
+    readonly closingAssistantItem?: SessionMessageItem;
     readonly processGroups: readonly ProcessGroup[];
     readonly isStreaming: boolean;
+    readonly isNormalCompletion: boolean;
     readonly hasPendingInteraction: boolean;
+    readonly deliveryUncertain?: boolean;
     readonly status?: TurnRecordSnapshot["status"];
     readonly stopReason?: string;
     readonly diagnostic?: string;

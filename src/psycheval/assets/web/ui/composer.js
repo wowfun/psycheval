@@ -24,7 +24,18 @@ import { createIcon, setButtonIcon } from "./icons.js";
  */
 
 /**
- * @typedef {{ readonly id: string; readonly label: string; readonly insertText: string; readonly description?: string; }} ComposerPopupItem
+ * @typedef {"insert" | "drilldown" | "action"} ComposerPopupItemKind
+ */
+/**
+ * @typedef {"command" | "skill" | "folder" | "file"} ComposerPopupItemIcon
+ */
+
+/**
+ * @typedef {{ readonly sessionKey: SessionKey; readonly activeTurnId?: string; readonly workspaceKey: string; readonly agentId: string; }} ComposerPopupTriggerMeta
+ */
+
+/**
+ * @typedef {{ readonly id: string; readonly label: string; readonly insertText: string; readonly description?: string; readonly kind?: ComposerPopupItemKind; readonly section?: string; readonly icon?: ComposerPopupItemIcon; readonly truncatedHint?: string; readonly onSelect?: () => void; }} ComposerPopupItem
  */
 
 /**
@@ -32,15 +43,15 @@ import { createIcon, setButtonIcon } from "./icons.js";
  */
 
 /**
- * @typedef {{ readonly placeholder?: string; readonly send?: string; readonly steer?: string; readonly queue?: string; readonly stop?: string; readonly add?: string; readonly attachFile?: string; readonly attachImage?: string; readonly restoreDraft?: string; readonly removeAttachment?: string; readonly recallQueued?: string; readonly removeQueued?: string; readonly planHeading?: string; readonly queuedAttachments?: (count: number) => string; readonly filesUnsupported?: string; readonly fileErrorBudget?: string; readonly fileErrorDecode?: string; readonly imagesUnsupported?: string; readonly imageErrorType?: string; readonly imageErrorDecode?: string; readonly imageErrorDimensions?: string; readonly imageErrorBudget?: string; readonly imageErrorCount?: string; }} ComposerLabels
+ * @typedef {{ readonly placeholder?: string; readonly send?: string; readonly sending?: string; readonly steer?: string; readonly queue?: string; readonly stop?: string; readonly add?: string; readonly attachFile?: string; readonly attachImage?: string; readonly restoreDraft?: string; readonly removeAttachment?: string; readonly recallQueued?: string; readonly removeQueued?: string; readonly planHeading?: string; readonly queuedAttachments?: (count: number) => string; readonly filesUnsupported?: string; readonly fileErrorBudget?: string; readonly fileErrorDecode?: string; readonly imagesUnsupported?: string; readonly imageErrorType?: string; readonly imageErrorDecode?: string; readonly imageErrorDimensions?: string; readonly imageErrorBudget?: string; readonly imageErrorCount?: string; }} ComposerLabels
  */
 
 /**
- * @typedef {{ readonly canSend?: boolean; readonly canSteer?: boolean; readonly activeTurnId?: string | null; readonly commands?: readonly SessionCommandDescriptor[]; readonly planEntries?: readonly PlanEntryItem[]; readonly usage?: SessionTokenUsage; readonly contextOccupancy?: SessionContextOccupancy; }} ComposerTelemetryContext
+ * @typedef {{ readonly hero?: boolean; readonly canSend?: boolean; readonly canSteer?: boolean; readonly activeTurnId?: string | null; readonly workspaceKey?: string; readonly agentId?: string; readonly commands?: readonly SessionCommandDescriptor[]; readonly planEntries?: readonly PlanEntryItem[]; readonly usage?: SessionTokenUsage; readonly contextOccupancy?: SessionContextOccupancy; }} ComposerTelemetryContext
  */
 
 /**
- * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly getSessionKey: () => SessionKey | null; readonly onSend: (sessionKey: SessionKey) => void; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly actions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly slots?: ComposerSlots; readonly heightVarTarget?: HTMLElement; readonly enablePromptQueue?: boolean; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly labels?: ComposerLabels; }} MountComposerOptions
+ * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly getSessionKey: () => SessionKey | null; readonly onSend: (sessionKey: SessionKey) => void; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly actions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly slots?: ComposerSlots; readonly variant?: "hero" | "composer"; readonly heightVarTarget?: HTMLElement; readonly enablePromptQueue?: boolean; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly labels?: ComposerLabels; }} MountComposerOptions
  */
 
 /**
@@ -113,6 +124,9 @@ export function mountComposer(options) {
   };
 
   container.classList.add("aui-composer");
+  /** @type {"hero" | "composer"} */
+  let currentVariant = options.variant ?? "composer";
+  container.dataset["variant"] = currentVariant;
   const column = createElement(doc, "div", "aui-composer__column");
 
   const recoveryBanner = createElement(doc, "div", "aui-banner");
@@ -155,7 +169,7 @@ export function mountComposer(options) {
   textarea.setAttribute("aria-autocomplete", "list");
   textarea.setAttribute("aria-controls", popup.id);
   textarea.setAttribute("aria-expanded", "false");
-  textarea.rows = 2;
+  textarea.rows = 1;
 
   const footer = createElement(doc, "div", "aui-composer__footer");
   const leftTools = createElement(doc, "div", "aui-composer__tools");
@@ -247,31 +261,19 @@ export function mountComposer(options) {
   if (options.slots?.trailing) {
     rightTools.appendChild(options.slots.trailing);
   }
-  const stopBtn = createButton(
-    "aui-btn aui-btn--danger aui-composer__stop",
-    labels?.stop ?? "Stop",
-    true,
-  );
   const sendBtn = createButton(
     "aui-btn aui-btn--primary aui-btn--pill aui-composer__send",
     labels?.send ?? "Send",
   );
-  setButtonIcon(stopBtn, "stop", labels?.stop ?? "Stop");
   setButtonIcon(sendBtn, "arrow-up", labels?.send ?? "Send");
-  rightTools.append(stopBtn, sendBtn);
+  rightTools.append(sendBtn);
   footer.append(leftTools, rightTools);
 
   if (options.slots?.accessory) {
     options.slots.accessory.classList.add("aui-composer__accessory");
-    shell.append(
-      popup,
-      options.slots.accessory,
-      attachmentStrip,
-      textarea,
-      footer,
-    );
+    shell.append(options.slots.accessory, attachmentStrip, textarea, footer);
   } else {
-    shell.append(popup, attachmentStrip, textarea, footer);
+    shell.append(attachmentStrip, textarea, footer);
   }
 
   const telemetryBar = createElement(doc, "div", "aui-telemetry-bar");
@@ -292,6 +294,7 @@ export function mountComposer(options) {
   telemetryBar.append(statsSpan, meterWrap);
 
   column.append(
+    popup,
     recoveryBanner,
     errorBanner,
     todoDock,
@@ -306,56 +309,257 @@ export function mountComposer(options) {
   container.replaceChildren(column);
 
   // Sync `--aui-composer-height` on host target via CSSOM
+  // Auto-grow draft box (36px docked floor / 52px hero floor -> 14-line 336px cap) & sync `--aui-composer-height`
+  let lastAppliedTextHeightPx = -1;
+  /** @type {string | null} */
+  let lastMeasuredText = null;
+  let cachedMaxTextHeightPx = -1;
+  /**
+   * @returns {number}
+   */
+  const resolveMaxTextHeightPx = () => {
+    if (cachedMaxTextHeightPx > 0) return cachedMaxTextHeightPx;
+    const style = win.getComputedStyle(textarea);
+    const raw =
+      style.getPropertyValue("max-block-size").trim() ||
+      style.getPropertyValue("max-height").trim();
+    if (raw.endsWith("px")) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        cachedMaxTextHeightPx = parsed;
+        return parsed;
+      }
+    }
+    cachedMaxTextHeightPx = 336;
+    return 336;
+  };
+  /**
+   * @returns {void}
+   */
+  const syncTextareaHeight = () => {
+    const prevScrollTop = textarea.scrollTop;
+    setInlineStyle(textarea, "block-size", "0px");
+    const rawScrollHeight = textarea.scrollHeight;
+    lastMeasuredText = textarea.value;
+    if (rawScrollHeight <= 0) {
+      lastAppliedTextHeightPx = -1;
+      setInlineStyle(textarea, "block-size", null);
+      setInlineStyle(textarea, "overflow-y", null);
+      return;
+    }
+    const maxPx = resolveMaxTextHeightPx();
+    const clampedPx = Math.ceil(Math.min(rawScrollHeight, maxPx));
+    const capped = rawScrollHeight > maxPx + 0.5;
+    setInlineStyle(textarea, "block-size", `${clampedPx}px`);
+    setInlineStyle(textarea, "overflow-y", capped ? "auto" : "hidden");
+    lastAppliedTextHeightPx = clampedPx;
+    if (capped) {
+      const caretAtEnd =
+        (textarea.selectionStart ?? 0) >= textarea.value.length;
+      textarea.scrollTop = caretAtEnd ? textarea.scrollHeight : prevScrollTop;
+    }
+  };
+
   const heightTarget = options.heightVarTarget ?? container;
   let lastHeightPx = -1;
+  let lastContainerWidthPx = -1;
   const syncHeightVar = () => {
-    const h = container.offsetHeight;
+    const h = column.offsetHeight || container.offsetHeight;
     if (h > 0 && h !== lastHeightPx) {
       lastHeightPx = h;
       setCssVar(heightTarget, "--aui-composer-height", `${h}px`);
     }
   };
   const hasResizeObserver = typeof win.ResizeObserver === "function";
+  syncTextareaHeight();
   if (hasResizeObserver) {
-    const ro = new win.ResizeObserver(syncHeightVar);
+    lastContainerWidthPx = container.clientWidth;
+    const ro = new win.ResizeObserver(() => {
+      cachedMaxTextHeightPx = -1;
+      const nextWidth = container.clientWidth;
+      if (nextWidth > 0 && nextWidth !== lastContainerWidthPx) {
+        lastContainerWidthPx = nextWidth;
+        syncTextareaHeight();
+      }
+      syncHeightVar();
+    });
     ro.observe(container);
     bag.add(() => ro.disconnect());
     syncHeightVar();
   }
 
+  /**
+ * @typedef {"send" | "sending" | "steer" | "queue" | "stop"} PrimaryActionMode
+ */
+  /** @type {PrimaryActionMode} */
+  let primaryMode = "send";
+  let hasDraftSession = false;
   let canSend = true;
   let currentCanSteer = false;
   /** @type {string | undefined} */
   let currentActiveTurnId;
-  let acceptsPayload = false;
-  const syncSendButton = () => {
-    const isSteeringNow =
-      currentPhase === "running" &&
-      currentCanSteer &&
-      options.onSteer !== undefined;
-    sendBtn.disabled =
-      !acceptsPayload ||
-      (isSteeringNow
-        ? !textarea.value.trim()
-        : !textarea.value.trim() && previousAttachments.length === 0);
-  };
+  let currentDraftLocked = false;
+  let currentQueuedCount = 0;
   /** @type {SessionPhase | null} */
   let currentPhase = null;
+
+  const clearSendingIndicator = () => {
+    delete sendBtn.dataset["sending"];
+    sendBtn.removeAttribute("aria-busy");
+  };
+
+  const syncPrimaryButton = () => {
+    if (!hasDraftSession) {
+      clearSendingIndicator();
+      primaryMode = "send";
+      delete sendBtn.dataset["mode"];
+      setButtonIcon(sendBtn, "arrow-up", labels?.send ?? "Send");
+      sendBtn.disabled = true;
+      return;
+    }
+
+    const phase = currentPhase;
+    const isInterruptPhase = phase === "running" || phase === "requires_action";
+    const isCancelling = phase === "cancelling";
+    const busy = isInterruptPhase || isCancelling;
+
+    const hasTrimmedText = textarea.value.trim().length > 0;
+    const hasPayload = hasTrimmedText || previousAttachments.length > 0;
+
+    const canSteerCapable =
+      canSend &&
+      !currentDraftLocked &&
+      phase === "running" &&
+      currentCanSteer &&
+      options.onSteer !== undefined;
+    const canQueueCapable =
+      canSend &&
+      !currentDraftLocked &&
+      !canSteerCapable &&
+      isInterruptPhase &&
+      options.enablePromptQueue !== false;
+
+    if (isCancelling) {
+      clearSendingIndicator();
+      primaryMode = "stop";
+      sendBtn.dataset["mode"] = "stop";
+      setButtonIcon(sendBtn, "stop", labels?.stop ?? "Stop");
+      sendBtn.disabled = true;
+      return;
+    }
+
+    if (currentDraftLocked) {
+      primaryMode = "sending";
+      sendBtn.dataset["mode"] = "sending";
+      sendBtn.dataset["sending"] = "true";
+      sendBtn.setAttribute("aria-busy", "true");
+      setButtonIcon(
+        sendBtn,
+        "spinner",
+        labels?.sending ?? labels?.send ?? "Sending",
+      );
+      sendBtn.disabled = true;
+      return;
+    }
+
+    clearSendingIndicator();
+
+    const shouldShowStop =
+      isInterruptPhase &&
+      options.onInterrupt !== undefined &&
+      (canSteerCapable
+        ? !hasTrimmedText && previousAttachments.length === 0
+        : canQueueCapable
+          ? !hasPayload
+          : true);
+
+    if (shouldShowStop) {
+      primaryMode = "stop";
+      sendBtn.dataset["mode"] = "stop";
+      setButtonIcon(sendBtn, "stop", labels?.stop ?? "Stop");
+      sendBtn.disabled = false;
+      return;
+    }
+
+    if (canSteerCapable) {
+      primaryMode = "steer";
+      sendBtn.dataset["mode"] = "steer";
+      setButtonIcon(sendBtn, "arrow-up", labels?.steer ?? "Steer");
+      sendBtn.disabled = !hasTrimmedText;
+      return;
+    }
+
+    if (canQueueCapable) {
+      primaryMode = "queue";
+      sendBtn.dataset["mode"] = "queue";
+      setButtonIcon(sendBtn, "clock", labels?.queue ?? "Queue");
+      sendBtn.disabled =
+        !hasPayload || currentQueuedCount >= MAX_QUEUED_PROMPTS;
+      return;
+    }
+
+    primaryMode = "send";
+    delete sendBtn.dataset["mode"];
+    setButtonIcon(sendBtn, "arrow-up", labels?.send ?? "Send");
+    sendBtn.disabled = busy || !canSend || currentDraftLocked || !hasPayload;
+  };
+  /**
+ * @typedef {{ readonly reqId: number; readonly sessionKey: SessionKey; readonly draftEpoch: number; readonly textSnapshot: string; readonly replaceStart: number; readonly replaceEnd: number; readonly caretOffset: number; readonly activeTurnId: string | undefined; readonly workspaceKey: string; readonly agentId: string; }} TriggerQueryContext
+ */
+
   /** @type {readonly SessionCommandDescriptor[]} */
   let sessionCommands = [];
+  let currentWorkspaceKey = "";
+  let currentAgentId = "";
+  /** @type {SessionKey | null} */
+  let lastSyncedSessionKey = null;
+  let lastSyncedDraftEpoch = -1;
+  let imeComposing = false;
   /** @type {readonly ComposerPopupItem[]} */
   let popupItems = [];
   let activePopupIdx = 0;
-  /** @type {{ replaceStart: number; replaceEnd: number } | null} */
-  let activeTriggerSpan =
-    null;
+  /** @type {TriggerQueryContext | null} */
+  let activeQueryContext = null;
   let popupReqSeq = 0;
+
+  /**
+   * @param {string} raw
+   * @returns {string}
+   */
+  const extractSlashTokenName = (raw) =>
+    raw.replace(/^\/+/, "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+
+  /**
+   * @param {TriggerQueryContext | null} ctx
+   * @returns {boolean}
+   */
+  const isQueryContextLive = (ctx) => {
+    if (!ctx || bag.isDestroyed) return false;
+    const sk = options.getSessionKey();
+    if (!sk || sk !== ctx.sessionKey) return false;
+    /** @type {ComposerDraftSnapshot} */
+    let snap;
+    try {
+      snap = store.composer.getSnapshot(sk);
+    } catch {
+      return false;
+    }
+    if (snap.locked || snap.draftEpoch !== ctx.draftEpoch) return false;
+    if (
+      currentWorkspaceKey !== ctx.workspaceKey ||
+      currentAgentId !== ctx.agentId
+    ) {
+      return false;
+    }
+    const caret = textarea.selectionStart ?? textarea.value.length;
+    return textarea.value === ctx.textSnapshot && caret === ctx.caretOffset;
+  };
 
   const closePopup = () => {
     popupReqSeq += 1;
     popupItems = [];
     activePopupIdx = 0;
-    activeTriggerSpan = null;
+    activeQueryContext = null;
     popup.hidden = true;
     textarea.setAttribute("aria-expanded", "false");
     textarea.removeAttribute("aria-activedescendant");
@@ -363,22 +567,183 @@ export function mountComposer(options) {
   };
 
   /**
-   * @param {ComposerPopupItem} item
+   * @param {ComposerPopupItemIcon | undefined} icon
+   * @returns {"terminal" | "prompt" | "folder" | "file" | null}
    */
-  const applyPopupSelection = (item) => {
-    const sk = options.getSessionKey();
-    if (!sk || !activeTriggerSpan) return;
+  const popupIconName = (
+    icon,
+  ) => {
+    if (icon === "command") return "terminal";
+    if (icon === "skill") return "prompt";
+    if (icon === "folder") return "folder";
+    if (icon === "file") return "file";
+    return null;
+  };
+
+  /**
+   * @param {ComposerPopupItem} item
+   * @param {"enter" | "tab" | "pointer"} gesture
+   */
+  const applyPopupSelection = (
+    item,
+    gesture,
+  ) => {
+    const ctx = activeQueryContext;
+    if (!ctx || !isQueryContextLive(ctx)) {
+      closePopup();
+      return;
+    }
+    const sk = ctx.sessionKey;
+    const itemKind = item.kind ?? "insert";
+
+    if (itemKind === "action") {
+      if (gesture === "tab") {
+        const completed = applyComposerTriggerReplacement(
+          textarea.value,
+          ctx,
+          item.insertText,
+          { appendSpace: true },
+        );
+        textarea.value = completed.text;
+        textarea.setSelectionRange(
+          completed.caretOffset,
+          completed.caretOffset,
+        );
+        closePopup();
+        store.composer.setText(sk, completed.text);
+        syncTextareaHeight();
+        syncPrimaryButton();
+        textarea.focus();
+        return;
+      }
+      const before = textarea.value.slice(0, ctx.replaceStart);
+      const after = textarea.value.slice(ctx.replaceEnd);
+      const stripped =
+        before.endsWith(" ") && after.startsWith(" ")
+          ? `${before}${after.slice(1)}`
+          : `${before}${after}`;
+      const nextCaret = before.length;
+      const originalText = textarea.value;
+      textarea.value = stripped;
+      textarea.setSelectionRange(nextCaret, nextCaret);
+      closePopup();
+      store.composer.setText(sk, stripped);
+      syncTextareaHeight();
+      syncPrimaryButton();
+      try {
+        item.onSelect?.();
+      } catch (err) {
+        textarea.value = originalText;
+        textarea.setSelectionRange(ctx.caretOffset, ctx.caretOffset);
+        store.composer.setText(sk, originalText);
+        syncTextareaHeight();
+        syncPrimaryButton();
+        errorBanner.hidden = false;
+        errorBanner.textContent =
+          err instanceof Error ? err.message : String(err);
+      }
+      if (!bag.isDestroyed && options.getSessionKey() === sk) {
+        textarea.focus();
+      }
+      return;
+    }
+
+    const isDrilldown = itemKind === "drilldown";
     const replaced = applyComposerTriggerReplacement(
       textarea.value,
-      activeTriggerSpan,
+      ctx,
       item.insertText,
+      { appendSpace: !isDrilldown },
     );
     textarea.value = replaced.text;
     textarea.setSelectionRange(replaced.caretOffset, replaced.caretOffset);
     closePopup();
     store.composer.setText(sk, replaced.text);
-    sync(store.composer.getSnapshot(sk), currentPhase);
+    syncTextareaHeight();
+    syncPrimaryButton();
     textarea.focus();
+    if (isDrilldown) {
+      updateTriggerPopup();
+    }
+  };
+
+  /**
+   * @param {readonly SessionCommandDescriptor[]} builtInCmds
+   * @param {readonly ComposerPopupItem[]} hostItems
+   * @param {string} qLower
+   * @returns {readonly ComposerPopupItem[]}
+   */
+  const mergeSlashPopupItems = (
+    builtInCmds,
+    hostItems,
+    qLower,
+  ) => {
+    /** @type {ComposerPopupItem[]} */
+    const actions = [];
+    /** @type {ComposerPopupItem[]} */
+    const nonActions = [];
+    /** @type {Set<string>} */
+    const reservedActionNames = new Set();
+    for (const h of hostItems) {
+      if (h.kind === "action") {
+        const name = extractSlashTokenName(h.label || h.insertText);
+        if (name && !reservedActionNames.has(name)) {
+          reservedActionNames.add(name);
+          actions.push(h);
+        }
+      } else {
+        nonActions.push(h);
+      }
+    }
+
+    /** @type {Set<string>} */
+    const seenCmdNames = new Set(reservedActionNames);
+    /** @type {ComposerPopupItem[]} */
+    const sessionMatches = [];
+    for (const c of builtInCmds) {
+      const lower = c.name.toLowerCase();
+      if (!lower || seenCmdNames.has(lower)) continue;
+      if (
+        qLower &&
+        !lower.includes(qLower) &&
+        !(c.description?.toLowerCase().includes(qLower) ?? false)
+      ) {
+        continue;
+      }
+      seenCmdNames.add(lower);
+      sessionMatches.push({
+        id: `cmd:${c.name}`,
+        label: `/${c.name}`,
+        insertText: `/${c.name}`,
+        kind: "insert",
+        icon: "command",
+        ...(c.description !== undefined ? { description: c.description } : {}),
+      });
+    }
+
+    /** @type {Set<string>} */
+    const seenSkillNames = new Set();
+    /** @type {ComposerPopupItem[]} */
+    const mergedTail = [];
+    for (const item of nonActions) {
+      /** @type {ComposerPopupItem} */
+      const safeItem =
+        item.kind === "action" ? { ...item, kind: "insert" } : item;
+      const name = extractSlashTokenName(safeItem.label || safeItem.insertText);
+      const isSkill =
+        safeItem.icon === "skill" || safeItem.id.startsWith("skill:");
+      if (isSkill) {
+        if (!name || seenSkillNames.has(name)) continue;
+        seenSkillNames.add(name);
+        mergedTail.push(safeItem);
+      } else {
+        if (!name || seenCmdNames.has(name)) continue;
+        seenCmdNames.add(name);
+        mergedTail.push(safeItem);
+      }
+    }
+
+    return [...actions, ...sessionMatches, ...mergedTail].slice(0, 24);
   };
 
   /**
@@ -398,15 +763,54 @@ export function mountComposer(options) {
       `${popup.id}-${activePopupIdx}`,
     );
     popup.replaceChildren();
-    items.forEach((item, idx) => {
+    /** @type {string | undefined} */
+    let lastSection;
+    /** @type {string | undefined} */
+    let truncatedNotice;
+    /** @type {HTMLButtonElement | null} */
+    let activeBtn = null;
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = /** @type {ComposerPopupItem} */ (items[idx]);
+      if (item.truncatedHint && !truncatedNotice) {
+        truncatedNotice = item.truncatedHint;
+      }
+      if (item.section && item.section !== lastSection) {
+        lastSection = item.section;
+        const secEl = createElement(
+          doc,
+          "div",
+          "aui-composer__popup-section",
+          item.section,
+        );
+        secEl.setAttribute("aria-hidden", "true");
+        popup.appendChild(secEl);
+      }
       const btn = createElement(doc, "button", "aui-composer__popup-item");
       btn.type = "button";
       btn.id = `${popup.id}-${idx}`;
       btn.tabIndex = -1;
       btn.setAttribute("role", "option");
-      btn.dataset["active"] = String(idx === activePopupIdx);
-      btn.setAttribute("aria-selected", String(idx === activePopupIdx));
-      btn.appendChild(createElement(doc, "span", undefined, item.label));
+      const isActive = idx === activePopupIdx;
+      btn.dataset["active"] = String(isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+      if (isActive) activeBtn = btn;
+
+      const mainWrap = createElement(doc, "span", "aui-composer__popup-main");
+      const icName = popupIconName(item.icon);
+      if (icName) {
+        mainWrap.appendChild(
+          createIcon({
+            doc,
+            name: icName,
+            size: 14,
+            className: "aui-composer__popup-icon",
+          }),
+        );
+      }
+      mainWrap.appendChild(
+        createElement(doc, "span", "aui-composer__popup-label", item.label),
+      );
+      btn.appendChild(mainWrap);
       if (item.description) {
         btn.appendChild(
           createElement(
@@ -419,53 +823,111 @@ export function mountComposer(options) {
       }
       btn.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
-        applyPopupSelection(item);
+        applyPopupSelection(item, "pointer");
       });
       popup.appendChild(btn);
-    });
+    }
+    if (truncatedNotice) {
+      const hintEl = createElement(
+        doc,
+        "div",
+        "aui-composer__popup-hint",
+        truncatedNotice,
+      );
+      popup.appendChild(hintEl);
+    }
+    activeBtn?.scrollIntoView?.({ block: "nearest" });
   };
 
   const updateTriggerPopup = () => {
+    if (imeComposing || currentDraftLocked || textarea.disabled) {
+      closePopup();
+      return;
+    }
+    const sk = options.getSessionKey();
+    if (!sk) {
+      closePopup();
+      return;
+    }
+    /** @type {ComposerDraftSnapshot} */
+    let snap;
+    try {
+      snap = store.composer.getSnapshot(sk);
+    } catch {
+      closePopup();
+      return;
+    }
+    if (snap.locked) {
+      closePopup();
+      return;
+    }
     const caret = textarea.selectionStart ?? textarea.value.length;
+    if (textarea.selectionEnd !== null && textarea.selectionEnd !== caret) {
+      closePopup();
+      return;
+    }
     const match = scanComposerTrigger(textarea.value, caret);
     closePopup();
     if (!match) return;
-    activeTriggerSpan = {
+
+    const reqId = ++popupReqSeq;
+    /** @type {TriggerQueryContext} */
+    const ctx = {
+      reqId,
+      sessionKey: sk,
+      draftEpoch: snap.draftEpoch,
+      textSnapshot: textarea.value,
       replaceStart: match.replaceStart,
       replaceEnd: match.replaceEnd,
+      caretOffset: caret,
+      activeTurnId: currentActiveTurnId,
+      workspaceKey: currentWorkspaceKey,
+      agentId: currentAgentId,
     };
-    const reqId = ++popupReqSeq;
+    activeQueryContext = ctx;
     const qLower = match.query.toLowerCase();
+    /** @type {ComposerPopupTriggerMeta} */
+    const meta = {
+      sessionKey: sk,
+      ...(currentActiveTurnId !== undefined
+        ? { activeTurnId: currentActiveTurnId }
+        : {}),
+      workspaceKey: currentWorkspaceKey,
+      agentId: currentAgentId,
+    };
 
     if (match.kind === "slash") {
-      /** @type {ComposerPopupItem[]} */
-      const builtIn = sessionCommands
-        .filter((c) => c.name.toLowerCase().includes(qLower))
-        .map((c) => ({
-          id: `cmd:${c.name}`,
-          label: `/${c.name}`,
-          insertText: `/${c.name} `,
-          ...(c.description !== undefined
-            ? { description: c.description }
-            : {}),
-        }));
+      const currentCmds = sessionCommands;
       if (!options.slashCommands) {
-        renderPopupItems(builtIn.slice(0, 24));
+        renderPopupItems(mergeSlashPopupItems(currentCmds, [], qLower));
         return;
       }
-      void Promise.resolve(options.slashCommands(match.query)).then((extra) => {
-        if (bag.isDestroyed || reqId !== popupReqSeq) return;
-        const merged = [...builtIn, ...extra].slice(0, 24);
-        renderPopupItems(merged);
-      });
+      void Promise.resolve(options.slashCommands(match.query, meta))
+        .then((extra) => {
+          if (reqId !== popupReqSeq || !isQueryContextLive(ctx)) return;
+          renderPopupItems(mergeSlashPopupItems(currentCmds, extra, qLower));
+        })
+        .catch(() => {
+          if (reqId === popupReqSeq) closePopup();
+        });
       return;
     }
 
     if (match.kind === "reference" && options.references) {
-      void Promise.resolve(options.references(match.query)).then((refs) => {
-        if (bag.isDestroyed || reqId !== popupReqSeq) return;
-        renderPopupItems(refs.slice(0, 24));
-      });
+      void Promise.resolve(options.references(match.query, meta))
+        .then((refs) => {
+          if (reqId !== popupReqSeq || !isQueryContextLive(ctx)) return;
+          /** @type {ComposerPopupItem[]} */
+          const safeRefs = [];
+          for (const r of refs) {
+            if (safeRefs.length >= 24) break;
+            safeRefs.push(r.kind === "action" ? { ...r, kind: "insert" } : r);
+          }
+          renderPopupItems(safeRefs);
+        })
+        .catch(() => {
+          if (reqId === popupReqSeq) closePopup();
+        });
       return;
     }
 
@@ -692,18 +1154,122 @@ export function mountComposer(options) {
     })();
   };
 
+  bag.listen(textarea, "compositionstart", () => {
+    imeComposing = true;
+  });
+
+  bag.listen(textarea, "compositionend", () => {
+    imeComposing = false;
+    updateTriggerPopup();
+  });
+
   bag.listen(textarea, "input", () => {
     const sk = options.getSessionKey();
     if (!sk) return;
     store.composer.setText(sk, textarea.value);
-    updateTriggerPopup();
-    syncSendButton();
+    syncTextareaHeight();
+    if (!imeComposing) {
+      updateTriggerPopup();
+    }
+    syncPrimaryButton();
+    if (!hasResizeObserver) syncHeightVar();
+  });
+
+  bag.listen(textarea, "click", () => {
+    if (imeComposing) return;
+    const caret = textarea.selectionStart ?? textarea.value.length;
+    if (!activeQueryContext || activeQueryContext.caretOffset !== caret) {
+      updateTriggerPopup();
+    }
+  });
+
+  bag.listen(textarea, "keyup", (/** @type {KeyboardEvent} */ ev) => {
+    if (imeComposing || isComposingKeyEvent(ev)) return;
+    if (
+      ev.key === "ArrowLeft" ||
+      ev.key === "ArrowRight" ||
+      ev.key === "Home" ||
+      ev.key === "End"
+    ) {
+      const caret = textarea.selectionStart ?? textarea.value.length;
+      if (!activeQueryContext || activeQueryContext.caretOffset !== caret) {
+        updateTriggerPopup();
+      }
+    }
+  });
+
+  bag.listen(textarea, "blur", () => {
+    queueMicrotask(() => {
+      if (bag.isDestroyed) return;
+      if (
+        doc.activeElement !== textarea &&
+        !popup.contains(doc.activeElement)
+      ) {
+        closePopup();
+      }
+    });
+  });
+
+  bag.listen(doc, "pointerdown", (/** @type {PointerEvent} */ ev) => {
+    if (popup.hidden) return;
+    const target = ev.target instanceof Node ? ev.target : null;
+    if (!target || (!popup.contains(target) && target !== textarea)) {
+      closePopup();
+    }
+  });
+
+  // Edge wheel chaining: keep native draft scroll while capped & away from edge; forward to conversation stream at edges
+  bag.listen(
+    textarea,
+    "wheel",
+    (/** @type {WheelEvent} */ ev) => {
+      if (ev.deltaY === 0 || ev.ctrlKey || ev.metaKey) return;
+      const streamViewport = /** @type {HTMLElement | null | undefined} */ (container
+        .closest(".aui-session")
+        ?.querySelector(".aui-stream"));
+      if (!streamViewport) return;
+      if (textarea.scrollHeight > textarea.clientHeight + 1) {
+        const atTop = textarea.scrollTop <= 0;
+        const atEnd =
+          textarea.scrollTop + textarea.clientHeight >=
+          textarea.scrollHeight - 1;
+        if ((ev.deltaY < 0 && !atTop) || (ev.deltaY > 0 && !atEnd)) {
+          return;
+        }
+      }
+      if (streamViewport.scrollHeight <= streamViewport.clientHeight + 1) {
+        return;
+      }
+      ev.preventDefault();
+      streamViewport.scrollTop += ev.deltaY;
+    },
+    { passive: false },
+  );
+
+  // Card background press focuses editor without disturbing active controls or overlays
+  bag.listen(shell, "mousedown", (/** @type {MouseEvent} */ ev) => {
+    if (textarea.disabled || ev.button !== 0 || ev.defaultPrevented) return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target || !shell.contains(target)) return;
+    if (
+      target === textarea ||
+      popup.contains(target) ||
+      target.closest(
+        'button, a, input, select, textarea, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [tabindex]',
+      )
+    ) {
+      return;
+    }
+    ev.preventDefault();
+    if (doc.activeElement !== textarea) {
+      textarea.focus({ preventScroll: true });
+    }
   });
 
   bag.listen(textarea, "keydown", (/** @type {KeyboardEvent} */ ev) => {
     if (isComposingKeyEvent(ev)) return;
 
-    if (ev.key === "Escape" && (!popup.hidden || activeTriggerSpan !== null)) {
+    if (ev.key === "Escape" && (!popup.hidden || activeQueryContext !== null)) {
       ev.preventDefault();
       closePopup();
       return;
@@ -723,15 +1289,22 @@ export function mountComposer(options) {
         renderPopupItems(popupItems);
         return;
       }
-      if (ev.key === "Enter" || ev.key === "Tab") {
+      if (ev.key === "Enter" && !ev.shiftKey) {
         ev.preventDefault();
         const chosen = popupItems[activePopupIdx];
-        if (chosen) applyPopupSelection(chosen);
+        if (chosen) applyPopupSelection(chosen, "enter");
+        return;
+      }
+      if (ev.key === "Tab" && !ev.shiftKey) {
+        ev.preventDefault();
+        const chosen = popupItems[activePopupIdx];
+        if (chosen) applyPopupSelection(chosen, "tab");
         return;
       }
     }
 
     if (
+      !currentDraftLocked &&
       ev.key === "ArrowUp" &&
       !ev.shiftKey &&
       textarea.selectionStart === 0 &&
@@ -750,6 +1323,7 @@ export function mountComposer(options) {
     }
 
     if (
+      !currentDraftLocked &&
       ev.key === "ArrowDown" &&
       !ev.shiftKey &&
       textarea.selectionStart === textarea.value.length &&
@@ -769,7 +1343,7 @@ export function mountComposer(options) {
 
     if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
-      if (!sendBtn.disabled) {
+      if (primaryMode !== "stop" && !sendBtn.disabled) {
         sendBtn.click();
       }
     }
@@ -777,6 +1351,7 @@ export function mountComposer(options) {
 
   bag.listen(container, "paste", (/** @type {ClipboardEvent} */ ev) => {
     if (
+      currentDraftLocked ||
       !ev.clipboardData ||
       ev.clipboardData.getData("text/plain") ||
       ev.clipboardData.files.length === 0
@@ -788,31 +1363,40 @@ export function mountComposer(options) {
   });
 
   bag.listen(container, "dragover", (/** @type {DragEvent} */ ev) => {
-    if (ev.dataTransfer?.types.includes("Files")) {
+    if (!currentDraftLocked && ev.dataTransfer?.types.includes("Files")) {
       ev.preventDefault();
     }
   });
 
   bag.listen(container, "drop", (/** @type {DragEvent} */ ev) => {
-    if (!ev.dataTransfer || ev.dataTransfer.files.length === 0) return;
+    if (
+      currentDraftLocked ||
+      !ev.dataTransfer ||
+      ev.dataTransfer.files.length === 0
+    )
+      return;
     ev.preventDefault();
     ingestAttachmentBatch(Array.from(ev.dataTransfer.files), "auto");
+  });
+
+  bag.listen(sendBtn, "mousedown", (/** @type {MouseEvent} */ ev) => {
+    if (ev.button === 0 && doc.activeElement === textarea) {
+      ev.preventDefault();
+    }
   });
 
   bag.listen(sendBtn, "click", () => {
     const sk = options.getSessionKey();
     if (!sk) return;
-    if (
-      currentPhase === "running" &&
-      currentCanSteer &&
-      options.onSteer !== undefined
-    ) {
-      options.onSteer(sk, currentActiveTurnId);
+    if (primaryMode === "stop") {
+      options.onInterrupt?.(sk, currentActiveTurnId);
       return;
     }
-    const busy =
-      currentPhase === "running" || currentPhase === "requires_action";
-    if (busy && options.enablePromptQueue !== false) {
+    if (primaryMode === "steer") {
+      options.onSteer?.(sk, currentActiveTurnId);
+      return;
+    }
+    if (primaryMode === "queue") {
       try {
         store.composer.enqueueDraft(sk);
         closePopup();
@@ -825,11 +1409,6 @@ export function mountComposer(options) {
       return;
     }
     options.onSend(sk);
-  });
-
-  bag.listen(stopBtn, "click", () => {
-    const sk = options.getSessionKey();
-    if (sk) options.onInterrupt?.(sk, currentActiveTurnId);
   });
 
   bag.listen(restoreBtn, "click", () => {
@@ -849,10 +1428,42 @@ export function mountComposer(options) {
     context,
   ) => {
     currentPhase = phase;
+    let triggerScopeChanged = false;
     if (context?.canSend !== undefined) canSend = context.canSend;
     if (context?.canSteer !== undefined) currentCanSteer = context.canSteer;
     if (context && "activeTurnId" in context) {
-      currentActiveTurnId = context.activeTurnId ?? undefined;
+      const nextTurnId = context.activeTurnId ?? undefined;
+      if (nextTurnId !== currentActiveTurnId) {
+        currentActiveTurnId = nextTurnId;
+      }
+    }
+    if (
+      context?.workspaceKey !== undefined &&
+      context.workspaceKey !== currentWorkspaceKey
+    ) {
+      currentWorkspaceKey = context.workspaceKey;
+      triggerScopeChanged = true;
+    }
+    if (context?.agentId !== undefined && context.agentId !== currentAgentId) {
+      currentAgentId = context.agentId;
+      triggerScopeChanged = true;
+    }
+    if (
+      draft?.sessionKey !== lastSyncedSessionKey ||
+      (draft?.draftEpoch ?? -1) !== lastSyncedDraftEpoch
+    ) {
+      lastSyncedSessionKey = draft?.sessionKey ?? null;
+      lastSyncedDraftEpoch = draft?.draftEpoch ?? -1;
+      triggerScopeChanged = true;
+    }
+    if (
+      triggerScopeChanged ||
+      Boolean(draft?.locked) ||
+      (activeQueryContext !== null &&
+        draft !== null &&
+        draft.text !== activeQueryContext.textSnapshot)
+    ) {
+      closePopup();
     }
     if (
       draft?.sessionKey !== errorSession ||
@@ -864,29 +1475,38 @@ export function mountComposer(options) {
       sessionCommands = context.commands;
     }
 
-    const busy =
-      phase === "running" ||
-      phase === "requires_action" ||
-      phase === "cancelling";
-    const canSteerWhileRunning =
-      phase === "running" && currentCanSteer && options.onSteer !== undefined;
-    const canQueueWhileBusy =
-      !canSteerWhileRunning &&
-      options.enablePromptQueue !== false &&
-      (phase === "running" || phase === "requires_action");
+    let variantChanged = false;
+    if (context?.hero !== undefined) {
+      const nextVariant = context.hero ? "hero" : "composer";
+      if (nextVariant !== currentVariant) {
+        currentVariant = nextVariant;
+        container.dataset["variant"] = nextVariant;
+        variantChanged = true;
+      }
+    }
 
     if (!draft) {
-      acceptsPayload = false;
+      hasDraftSession = false;
+      currentDraftLocked = true;
+      currentQueuedCount = 0;
       lastPlan = undefined;
       queuedRows.clear();
       queueDock.replaceChildren();
       previousAttachments = [];
       attachmentStrip.replaceChildren();
       textarea.value = "";
+      textarea.readOnly = false;
+      textarea.removeAttribute("aria-readonly");
       textarea.disabled = true;
-      sendBtn.disabled = true;
-      sendBtn.hidden = false;
-      stopBtn.hidden = true;
+      addBtn.disabled = true;
+      if (
+        textarea.value !== lastMeasuredText ||
+        variantChanged ||
+        lastAppliedTextHeightPx <= 0
+      ) {
+        syncTextareaHeight();
+      }
+      syncPrimaryButton();
       attachmentStrip.hidden = true;
       recoveryBanner.hidden = true;
       errorBanner.hidden = true;
@@ -897,35 +1517,30 @@ export function mountComposer(options) {
       return;
     }
 
-    textarea.disabled = draft.locked || phase === "cancelling";
+    hasDraftSession = true;
+    currentDraftLocked = draft.locked;
+    currentQueuedCount = draft.queuedPrompts.length;
+    textarea.disabled = phase === "cancelling";
+    textarea.readOnly = draft.locked;
+    if (draft.locked) {
+      textarea.setAttribute("aria-readonly", "true");
+    } else {
+      textarea.removeAttribute("aria-readonly");
+    }
+    addBtn.disabled =
+      draft.locked ||
+      phase === "cancelling" ||
+      (!canAttachImages && !canAttachFiles);
     if (textarea.value !== draft.text) {
       textarea.value = draft.text;
     }
-
-    const queueNotFull = draft.queuedPrompts.length < MAX_QUEUED_PROMPTS;
-    acceptsPayload =
-      canSend &&
-      !draft.locked &&
-      (!busy || canSteerWhileRunning || (canQueueWhileBusy && queueNotFull));
-    if (canSteerWhileRunning) {
-      sendBtn.dataset["mode"] = "steer";
-    } else {
-      delete sendBtn.dataset["mode"];
+    if (
+      textarea.value !== lastMeasuredText ||
+      variantChanged ||
+      lastAppliedTextHeightPx <= 0
+    ) {
+      syncTextareaHeight();
     }
-    let sendButtonLabel = labels?.send ?? "Send";
-    if (canSteerWhileRunning) {
-      sendButtonLabel = labels?.steer ?? "Steer";
-    } else if (busy && canQueueWhileBusy) {
-      sendButtonLabel = labels?.queue ?? "Queue";
-    }
-    setButtonIcon(
-      sendBtn,
-      canQueueWhileBusy ? "clock" : "arrow-up",
-      sendButtonLabel,
-    );
-    sendBtn.hidden =
-      busy && !canSteerWhileRunning && options.enablePromptQueue === false;
-    stopBtn.hidden = !(phase === "running" || phase === "requires_action");
 
     if (draft.recoverableSubmission) {
       recoveryBanner.hidden = false;
@@ -1068,7 +1683,7 @@ export function mountComposer(options) {
       }
     }
 
-    syncSendButton();
+    syncPrimaryButton();
 
     // Telemetry Bar (StatsPills & ContextMeter — hidden when absent, never fake zeros)
     if (
@@ -1096,18 +1711,26 @@ export function mountComposer(options) {
         );
         meterLabel.textContent = `${pct}% (${formatCompactTokens(occ.usedTokens)} / ${formatCompactTokens(occ.contextWindow)})`;
         const winTotal = occ.contextWindow;
-        const sysPct = occ.breakdown?.systemTokens
-          ? Math.min(100, (occ.breakdown.systemTokens / winTotal) * 100)
-          : 0;
-        const toolsPct = occ.breakdown?.toolsTokens
-          ? Math.min(100, (occ.breakdown.toolsTokens / winTotal) * 100)
-          : 0;
-        const msgPct = occ.breakdown?.messagesTokens
-          ? Math.min(100, (occ.breakdown.messagesTokens / winTotal) * 100)
-          : Math.max(0, pct - sysPct - toolsPct);
-        setInlineStyle(segSys, "width", `${sysPct}%`);
-        setInlineStyle(segTools, "width", `${toolsPct}%`);
-        setInlineStyle(segMsgs, "width", `${msgPct}%`);
+        if (occ.breakdown) {
+          meterWrap.dataset["breakdown"] = "true";
+          const sysPct = occ.breakdown.systemTokens
+            ? Math.min(100, (occ.breakdown.systemTokens / winTotal) * 100)
+            : 0;
+          const toolsPct = occ.breakdown.toolsTokens
+            ? Math.min(100, (occ.breakdown.toolsTokens / winTotal) * 100)
+            : 0;
+          const msgPct = occ.breakdown.messagesTokens
+            ? Math.min(100, (occ.breakdown.messagesTokens / winTotal) * 100)
+            : 0;
+          setInlineStyle(segSys, "width", `${sysPct}%`);
+          setInlineStyle(segTools, "width", `${toolsPct}%`);
+          setInlineStyle(segMsgs, "width", `${msgPct}%`);
+        } else {
+          meterWrap.dataset["breakdown"] = "false";
+          setInlineStyle(segSys, "width", "0%");
+          setInlineStyle(segTools, "width", "0%");
+          setInlineStyle(segMsgs, "width", `${pct}%`);
+        }
       } else {
         meterWrap.hidden = true;
       }
@@ -1131,8 +1754,6 @@ export function mountComposer(options) {
     },
   };
 }
-
-export const createComposer = mountComposer;
 
 /**
  * @param {File} file

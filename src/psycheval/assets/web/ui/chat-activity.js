@@ -59,19 +59,39 @@ export const activityIcons = {
   search: "search",
   web_fetch: "globe",
   web_search: "globe",
+  agent: "agent",
 };
 
 /**
  * @param {string} text
  * @returns {string}
  */
+export function latestCompletedParagraphFirstLine(text) {
+  let summary = "";
+  let paragraphStart = 0;
+  const separator = /\r?\n(?:[\t ]*\r?\n)+/g;
+  while (true) {
+    const nextParagraph = separator.exec(text);
+    const paragraphEnd =
+      nextParagraph === null
+        ? text.length
+        : nextParagraph.index + nextParagraph[0].indexOf("\n");
+    const newline = text.indexOf("\n", paragraphStart);
+    if (newline !== -1 && newline <= paragraphEnd) {
+      const candidate = text.slice(paragraphStart, newline).trim();
+      if (candidate !== "") summary = candidate;
+    }
+    if (nextParagraph === null) return summary;
+    paragraphStart = nextParagraph.index + nextParagraph[0].length;
+  }
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
 export function lastReasoningHeading(text) {
-  let heading = "";
-  for (const part of text.matchAll(
-    /(?:^|\n[ \t]*\n)[ \t]*([^\r\n]+)\r?(?=\n)/g,
-  ))
-    heading = /** @type {string} */ (part[1]);
-  return heading;
+  return latestCompletedParagraphFirstLine(text);
 }
 
 /**

@@ -7,49 +7,21 @@
 import { bindCopyFeedback } from "./button.js";
 import { setCssVar } from "../vendor/pretty-aui/core/dom.js";
 import { createAnsiTerminalBuffer } from "../vendor/pretty-aui/session/ansi.js";
+import { isToolStatusActive } from "../vendor/pretty-aui/session/tools.js";
 
 /**
  * @typedef {Extract<ToolPresentation, { kind: "diff" }>} ToolDiffPresentation
  */
 
 /**
- * @typedef {{ readonly copy?: string; readonly copied?: string; readonly truncated?: string; readonly terminalCommand?: string; readonly terminalOutput?: string; readonly statusLabel?: (status: string) => string; readonly showMoreLines?: (remaining: number) => string; readonly showLessLines?: string; }} ToolBlockLabels
+ * @typedef {{ readonly copy?: string; readonly copied?: string; readonly truncated?: string; readonly terminalTitle?: string; readonly terminalCommand?: string; readonly terminalOutput?: string; readonly noOutput?: string; readonly inputLabel?: string; readonly outputLabel?: string; readonly statusLabel?: (status: string) => string; readonly showMoreLines?: (remaining: number) => string; readonly showLessLines?: string; }} ToolBlockLabels
  */
 
 const INITIAL_ROW_LIMIT = 20;
 const MAX_ROWS = 500;
 /** @type {readonly number[]} */
 const ROW_LIMITS = [INITIAL_ROW_LIMIT, 40, 80];
-const MAX_TERMINAL_DOM_LINES = 2_000;
-
-/**
- * @param {string} raw
- * @param {number} limit
- * @returns {{ readonly lines: readonly string[]; readonly totalLines: number }}
- */
-function slicePrefixLines(
-  raw,
-  limit,
-) {
-  if (!raw) return { lines: [], totalLines: 0 };
-  /** @type {string[]} */
-  const lines = [];
-  let totalLines = 1;
-  let lineStart = 0;
-  for (let i = 0; i < raw.length; i += 1) {
-    if (raw.charCodeAt(i) === 10) {
-      if (lines.length < limit) {
-        lines.push(raw.slice(lineStart, i));
-      }
-      totalLines += 1;
-      lineStart = i + 1;
-    }
-  }
-  if (lines.length < limit) {
-    lines.push(raw.slice(lineStart));
-  }
-  return { lines, totalLines };
-}
+const MAX_TERMINAL_DOM_LINES = 4_000;
 
 /**
  * @param {string} raw
@@ -136,6 +108,37 @@ export function isAllowedToolUri(uri, doc) {
   } catch {
     return false;
   }
+}
+
+/**
+ * @param {string} [cwd]
+ * @returns {string}
+ */
+function formatPromptCwd(cwd) {
+  if (!cwd) return "$";
+  const trimmed = cwd.replace(/[/\\]+$/, "");
+  if (!trimmed) return cwd;
+  const segment = trimmed.split(/[/\\]/).pop();
+  return segment ? `${segment} $` : `${cwd} $`;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+function formatDisplayInput(raw) {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
 }
 
 /**
@@ -229,7 +232,14 @@ function mountTerminalOutput(viewport) {
     /** @type {number | undefined} */ epoch,
     /** @type {number | undefined} */ offset,
     /** @type {boolean} */ reset,
+    /** @type {boolean} */ followTail,
   ) => {
+    const wasAtBottom =
+      followTail &&
+      (viewport.scrollHeight <= viewport.clientHeight + 1 ||
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <=
+          24);
+
     if (!linesHost.parentElement) {
       viewport.replaceChildren(linesHost);
     }
@@ -319,6 +329,9 @@ function mountTerminalOutput(viewport) {
       }
     }
     linesHost.append(fragment);
+    if (wasAtBottom && viewport.scrollHeight > viewport.clientHeight) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
   };
 }
 
@@ -335,27 +348,84 @@ export function createRichToolBlock(options) {
   const root = el(doc, "div", "aui-tool-block");
   const header = el(doc, "div", "aui-tool-block__header");
   const titleEl = el(doc, "span", "aui-tool-block__title");
+  const terminalPrompt = el(doc, "div", "aui-terminal__prompt");
+  terminalPrompt.hidden = true;
   const right = el(doc, "div", "aui-tool__meta");
+  const terminalStatus = el(doc, "span", "aui-badge aui-terminal__status");
+  terminalStatus.dataset["status"] = "failed";
+  terminalStatus.hidden = true;
   let copyText = "";
   const copyLabel = labels?.copy ?? "Copy";
   const copyBtn = el(doc, "button", "aui-btn aui-btn--ghost", copyLabel);
   copyBtn.type = "button";
-  const destroy = bindCopyFeedback(copyBtn, () => copyText, true, labels);
-  right.append(copyBtn);
-  header.append(titleEl, right);
+  const destroyCopy = bindCopyFeedback(copyBtn, () => copyText, true, labels);
+  right.append(terminalStatus, copyBtn);
+  header.append(titleEl, terminalPrompt, right);
 
   const viewport = el(doc, "div", "aui-tool-block__viewport");
+  const terminalEmpty = el(
+    doc,
+    "div",
+    "aui-terminal__empty",
+    labels?.noOutput ?? "(no output)",
+  );
+  terminalEmpty.hidden = true;
+
+  // Dual-pane IN / OUT card for `io` and `generic` tool calls (DSH IoCard layout)
+  const ioCard = el(doc, "div", "aui-io-card");
+  ioCard.hidden = true;
+  const ioInSection = el(doc, "div", "aui-io-card__section");
+  ioInSection.dataset["section"] = "in";
+  const ioInLabel = el(
+    doc,
+    "span",
+    "aui-io-card__label",
+    labels?.inputLabel ?? "IN",
+  );
+  const ioInText = el(doc, "div", "aui-io-card__text");
+  ioInSection.append(ioInLabel, ioInText);
+
+  const ioDivider = el(doc, "span", "aui-io-card__divider");
+  ioDivider.setAttribute("aria-hidden", "true");
+
+  const ioOutSection = el(doc, "div", "aui-io-card__section");
+  ioOutSection.dataset["section"] = "out";
+  const ioOutLabel = el(
+    doc,
+    "span",
+    "aui-io-card__label",
+    labels?.outputLabel ?? "OUT",
+  );
+  const ioOutText = el(doc, "div", "aui-io-card__text");
+  ioOutSection.append(ioOutLabel, ioOutText);
+
+  const ioCopyBtn = el(
+    doc,
+    "button",
+    "aui-btn aui-btn--ghost aui-io-card__copy",
+    copyLabel,
+  );
+  ioCopyBtn.type = "button";
+  const destroyIoCopy = bindCopyFeedback(
+    ioCopyBtn,
+    () => copyText,
+    true,
+    labels,
+  );
+  ioCard.append(ioInSection, ioDivider, ioOutSection);
+
   /** @type {ReturnType<typeof mountTerminalOutput> | undefined} */
   let updateTerminal;
   const more = el(doc, "button", "aui-tool-block__more");
   more.type = "button";
   more.hidden = true;
-  root.append(header, viewport, more);
+  root.append(header, viewport, terminalEmpty, ioCard, more);
 
   let rowLimit = INITIAL_ROW_LIMIT;
   let expanded = false;
   /** @type {SessionToolItem} */
   let currentItem;
+  let lastTerminalCommandKey = "";
 
   /**
    * @param {number} n
@@ -414,25 +484,94 @@ export function createRichToolBlock(options) {
     currentItem = item;
     copyText = item.copyText;
     copyBtn.hidden = !copyText;
+    ioCopyBtn.hidden = !copyText;
     const presentation = item.presentation;
     const truncationMarker = item.outputTruncated
       ? `${labels?.truncated ?? "[…truncated head…]"}\n`
       : "";
     const terminal = presentation.kind === "terminal";
-    viewport.hidden = terminal && !item.outputText && !truncationMarker;
+    const isIoDualPane =
+      presentation.kind === "io" || presentation.kind === "generic";
+
     if (previous?.presentation.kind !== presentation.kind) {
       updateTerminal = terminal ? mountTerminalOutput(viewport) : undefined;
+      lastTerminalCommandKey = "";
       root.classList.toggle("aui-tool-block--terminal", terminal);
-      titleEl.role = viewport.role = terminal ? "group" : null;
-      titleEl.ariaLabel = terminal
+      root.classList.toggle("aui-tool-block--io", isIoDualPane);
+      header.role = terminal ? "group" : null;
+      header.ariaLabel = terminal
         ? (labels?.terminalCommand ?? "Command")
         : null;
+      viewport.role = terminal ? "group" : null;
       viewport.ariaLabel = terminal
         ? (labels?.terminalOutput ?? "Command output")
         : null;
+      if (!terminal) {
+        terminalStatus.hidden = true;
+        terminalEmpty.hidden = true;
+        delete root.dataset["hasBody"];
+      }
+      if (presentation.kind !== "code") {
+        delete viewport.dataset["codeViewport"];
+      }
+    }
+
+    header.hidden = isIoDualPane;
+    titleEl.hidden = terminal;
+    terminalPrompt.hidden = !terminal;
+    ioCard.hidden = !isIoDualPane;
+
+    if (isIoDualPane) {
+      viewport.hidden = true;
+      terminalEmpty.hidden = true;
+      more.hidden = true;
+      more.removeAttribute("aria-expanded");
+
+      const rawIn =
+        presentation.kind === "io"
+          ? (presentation.inputJson ?? item.inputText ?? "")
+          : (item.inputText ?? "");
+      const formattedIn = rawIn ? formatDisplayInput(rawIn) : "";
+      const outBody =
+        presentation.kind === "io"
+          ? (presentation.outputJson ?? item.outputText)
+          : item.outputText;
+      const fullOut = outBody ? `${truncationMarker}${outBody}` : "";
+
+      const hasIn = formattedIn.length > 0;
+      const hasOut = fullOut.length > 0;
+
+      ioInSection.hidden = !hasIn;
+      if (hasIn && ioInText.textContent !== formattedIn) {
+        ioInText.textContent = formattedIn;
+      }
+
+      ioDivider.hidden = !(hasIn && hasOut);
+
+      ioOutSection.hidden = !hasOut;
+      if (hasOut) {
+        if (ioOutText.textContent !== fullOut) {
+          ioOutText.textContent = fullOut;
+        }
+        if (item.status === "failed") {
+          ioOutText.dataset["error"] = "true";
+        } else {
+          delete ioOutText.dataset["error"];
+        }
+      }
+
+      const copyHost = hasIn ? ioInSection : hasOut ? ioOutSection : undefined;
+      if (copyHost && ioCopyBtn.parentElement !== copyHost) {
+        copyHost.appendChild(ioCopyBtn);
+      }
+
+      root.hidden = !hasIn && !hasOut;
+      return;
     }
 
     if (presentation.kind === "diff") {
+      viewport.hidden = false;
+      terminalEmpty.hidden = true;
       titleEl.textContent = presentation.path;
       const rows = diffRows(presentation);
       const omit = rows.length - 7;
@@ -444,7 +583,7 @@ export function createRichToolBlock(options) {
       const box = el(doc, "div", "aui-diff__rows");
       for (const [k, txt] of sl) {
         if (omitted > 0 && box.childElementCount === head)
-          box.append(el(doc, "div", undefined, formatRemaining(omitted)));
+          box.append(el(doc, "div", "aui-diff__gap", formatRemaining(omitted)));
         const r = el(doc, "div", "aui-diff__line");
         r.dataset["kind"] = k;
         r.append(
@@ -452,7 +591,7 @@ export function createRichToolBlock(options) {
           el(
             doc,
             "span",
-            undefined,
+            "aui-diff__content",
             `${k === "add" ? "+" : k === "del" ? "-" : " "} ${txt}`,
           ),
         );
@@ -461,8 +600,56 @@ export function createRichToolBlock(options) {
       viewport.replaceChildren(box);
       updateFoldButton(omit);
     } else if (presentation.kind === "terminal") {
-      const command = `${presentation.command ? `$ ${presentation.command}` : item.title}${presentation.cwd ? ` (${presentation.cwd})` : ""}${presentation.exitCode != null ? ` (exit ${presentation.exitCode})` : ""}`;
-      if (titleEl.textContent !== command) titleEl.textContent = command;
+      const rawCommand = presentation.command ?? item.inputText ?? item.title;
+      const cmdKey = `${presentation.cwd ?? ""}\0${rawCommand}`;
+      if (cmdKey !== lastTerminalCommandKey) {
+        lastTerminalCommandKey = cmdKey;
+        const normalized = rawCommand.endsWith("\n")
+          ? rawCommand.slice(0, -1)
+          : rawCommand;
+        const cmdLines = normalized.split("\n");
+        terminalPrompt.replaceChildren(
+          ...cmdLines.map((line, index) => {
+            const row = el(doc, "div", "aui-terminal__prompt-line");
+            const prefix =
+              index === 0 ? formatPromptCwd(presentation.cwd) : "$";
+            row.append(
+              el(doc, "span", "aui-terminal__cwd", prefix),
+              el(doc, "span", "aui-terminal__cmd", line),
+            );
+            return row;
+          }),
+        );
+      }
+
+      const exitText = presentation.background
+        ? ""
+        : presentation.signal
+          ? presentation.signal
+          : presentation.exitCode !== undefined &&
+              presentation.exitCode !== null &&
+              presentation.exitCode !== 0
+            ? `exit ${presentation.exitCode}`
+            : "";
+      terminalStatus.hidden = !exitText;
+      if (exitText && terminalStatus.textContent !== exitText) {
+        terminalStatus.textContent = exitText;
+      }
+
+      const hasOutput = Boolean(item.outputText || truncationMarker);
+      const showEmptyPlaceholder =
+        !hasOutput &&
+        !presentation.background &&
+        !isToolStatusActive(item.status);
+
+      viewport.hidden = !hasOutput;
+      terminalEmpty.hidden = !showEmptyPlaceholder;
+      if (hasOutput || showEmptyPlaceholder) {
+        root.dataset["hasBody"] = "true";
+      } else {
+        delete root.dataset["hasBody"];
+      }
+
       if (
         previous?.presentation.kind !== "terminal" ||
         previous.outputText !== item.outputText ||
@@ -476,22 +663,30 @@ export function createRichToolBlock(options) {
           item.outputEpoch,
           item.outputOffset,
           previous?.presentation.kind !== "terminal",
+          isToolStatusActive(item.status),
         );
       }
       more.hidden = true;
       more.removeAttribute("aria-expanded");
     } else if (presentation.kind === "read") {
+      viewport.hidden = false;
+      terminalEmpty.hidden = true;
       titleEl.textContent = `${presentation.path}${presentation.startLine !== undefined ? (presentation.endLine !== undefined ? `:${presentation.startLine}-${presentation.endLine}` : `:${presentation.startLine}`) : ""}`;
       const st = presentation.startLine ?? 1;
       const count = expanded ? MAX_ROWS / 2 : 4;
       const sliced = sliceHeadAndTailLines(item.outputText, count, count);
       const omit = sliced.totalLines - 8;
+      const gutterDigits = Math.max(
+        3,
+        String(st + Math.max(0, sliced.totalLines - 1)).length,
+      );
+      setCssVar(viewport, "--aui-read-gutter", `${gutterDigits}ch`);
       viewport.replaceChildren(
         ...sliced.entries.map(({ index, text }) => {
           const r = el(doc, "div", "aui-read__line");
           r.append(
             el(doc, "span", "aui-read__lineno", String(st + index)),
-            el(doc, "span", undefined, text),
+            el(doc, "span", "aui-read__content", text),
           );
           return r;
         }),
@@ -499,7 +694,7 @@ export function createRichToolBlock(options) {
       const gap = sliced.totalLines - 2 * count;
       if (gap > 0)
         viewport.insertBefore(
-          el(doc, "div", undefined, formatRemaining(gap)),
+          el(doc, "div", "aui-read__gap", formatRemaining(gap)),
           /** @type {Element} */ (viewport.children[count]),
         );
       updateFoldButton(omit);
@@ -507,6 +702,8 @@ export function createRichToolBlock(options) {
       presentation.kind === "search" &&
       presentation.fileGroups?.length
     ) {
+      viewport.hidden = false;
+      terminalEmpty.hidden = true;
       titleEl.textContent = presentation.glob
         ? `${presentation.query} (${presentation.glob})`
         : presentation.query;
@@ -534,6 +731,8 @@ export function createRichToolBlock(options) {
       viewport.replaceChildren(ul);
       updateRowLimitButton(total);
     } else if (presentation.kind === "web" && presentation.citations?.length) {
+      viewport.hidden = false;
+      terminalEmpty.hidden = true;
       titleEl.textContent = `${presentation.mode}: ${presentation.queryOrUrl}`;
       const ul = el(doc, "ul", "aui-tool-list");
       for (const r of presentation.citations.slice(0, rowLimit)) {
@@ -550,7 +749,17 @@ export function createRichToolBlock(options) {
       }
       viewport.replaceChildren(ul);
       updateRowLimitButton(presentation.citations.length);
+    } else if (presentation.kind === "code") {
+      viewport.hidden = false;
+      terminalEmpty.hidden = true;
+      viewport.dataset["codeViewport"] = "true";
+      titleEl.textContent = presentation.language || "code";
+      viewport.textContent = presentation.code;
+      more.hidden = true;
+      more.removeAttribute("aria-expanded");
     } else {
+      viewport.hidden = false;
+      terminalEmpty.hidden = true;
       titleEl.textContent =
         presentation.kind === "search"
           ? presentation.glob
@@ -558,34 +767,27 @@ export function createRichToolBlock(options) {
             : presentation.query
           : presentation.kind === "web"
             ? `${presentation.mode}: ${presentation.queryOrUrl}`
-            : presentation.kind === "code" && presentation.language
-              ? presentation.language
-              : (item.locations[0] ?? item.title);
+            : (item.locations[0] ?? item.title);
       const raw =
-        presentation.kind === "code"
-          ? presentation.code
-          : presentation.kind === "io"
-            ? [presentation.inputJson, presentation.outputJson]
-                .filter(Boolean)
-                .join("\n---\n") || item.outputText
-            : presentation.kind === "question"
-              ? presentation.questions
-                  .map(
-                    (q) =>
-                      `${q.question}: ${q.redacted ? "[REDACTED]" : (q.answerSummary ?? "")}`,
-                  )
-                  .join("\n")
-              : `${truncationMarker}${item.outputText || (presentation.kind === "generic" ? (item.inputText ?? "") : "")}`;
-      const { lines, totalLines } = slicePrefixLines(raw, rowLimit);
-      viewport.textContent = lines.join("\n");
-      updateRowLimitButton(totalLines);
+        presentation.kind === "question"
+          ? presentation.questions
+              .map(
+                (q) =>
+                  `${q.question}: ${q.redacted ? "[REDACTED]" : (q.answerSummary ?? "")}`,
+              )
+              .join("\n")
+          : `${truncationMarker}${item.outputText}`;
+      viewport.textContent = raw;
+      more.hidden = true;
+      more.removeAttribute("aria-expanded");
     }
 
     root.hidden = !(
       copyText ||
       item.outputText ||
-      (terminal && presentation.command) ||
+      (terminal && (presentation.command || item.title)) ||
       presentation.kind === "diff" ||
+      (presentation.kind === "code" && presentation.code) ||
       (presentation.kind === "search" && presentation.fileGroups?.length) ||
       (presentation.kind === "web" && presentation.citations?.length) ||
       (presentation.kind === "question" && presentation.questions.length > 0)
@@ -593,5 +795,12 @@ export function createRichToolBlock(options) {
   };
 
   render(options.item);
-  return { element: root, update: render, destroy };
+  return {
+    element: root,
+    update: render,
+    destroy() {
+      destroyCopy();
+      destroyIoCopy();
+    },
+  };
 }

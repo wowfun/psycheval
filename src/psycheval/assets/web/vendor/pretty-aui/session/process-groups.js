@@ -1,2 +1,2 @@
-import{a,b,c,d,e}from"../chunks/chunk-GDSIH6KM.js";import"../chunks/chunk-KNBLZOAD.js";import"../chunks/chunk-GDEHJ5SR.js";import"../chunks/chunk-XAWE4EAK.js";export{b as classifyToolCategory,a as createProcessProjectionCache,d as extractToolActivitySubject,e as projectSessionTurns,c as reasoningDisplayText};
+import{a,b,c,d,e,f}from"../chunks/chunk-FSRYXPYX.js";import"../chunks/chunk-4C5XH745.js";import"../chunks/chunk-6NVBPFXO.js";import"../chunks/chunk-XAWE4EAK.js";export{c as classifyToolCategory,b as createProcessProjectionCache,e as extractToolActivitySubject,a as isNormalTurnStopReason,f as projectSessionTurns,d as reasoningDisplayText};
 //# sourceMappingURL=process-groups.js.map
