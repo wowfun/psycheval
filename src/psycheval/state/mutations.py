@@ -178,7 +178,8 @@ class StateMutationMixin:
             self.refresh_source(source, config)
             return
         write_note_file(note_path, self.paths.root, markdown)
-        self.refresh_source(source, config)
+        if not source.get("import_platform"):
+            self.refresh_source(source, config)
 
     def validate_source_notes_row(
         self,
@@ -186,7 +187,9 @@ class StateMutationMixin:
         markdown: str,
         config: ToolConfig,
     ) -> Path:
-        if not source.get("refreshable") or source.get("snapshot"):
+        if not source.get("import_platform") and (
+            not source.get("refreshable") or source.get("snapshot")
+        ):
             raise ValueError("notes.md can only be saved for refreshable sources")
         if is_harbor_source(source):
             sources = WorkspaceSources(self, config)

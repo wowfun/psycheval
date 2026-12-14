@@ -21,6 +21,7 @@ from psycheval.config import ToolConfig
 from psycheval.harbor.atif import validate_atif_trajectory
 from psycheval.report import project_meta_from_atif
 from psycheval.state.constants import (
+    EVALUATION_FILE,
     SOURCE_STATE_DIR,
     SOURCE_STATE_FILENAME,
     SOURCE_STATUS_MISSING,
@@ -28,6 +29,7 @@ from psycheval.state.constants import (
     TRIAL_CELL_SIDECARS,
 )
 from psycheval.state.summaries import now_ms, trial_summary
+from psycheval.state.trial_imports import copy_imported_trial, with_evaluation
 from psycheval.state.workspace_sources import WorkspaceSources, is_harbor_source
 
 
@@ -56,6 +58,8 @@ class StateArtifactMixin:
         eval_slug: str,
     ) -> str:
         validate_atif_trajectory(trajectory)
+        if "import_batch_key" in meta:
+            return copy_imported_trial(self.paths.root, eval_slug, trajectory, meta)
         meta = project_meta_from_atif(trajectory, meta)
         artifact_dir = trial_cell_dir(
             self.paths.root,
@@ -64,6 +68,8 @@ class StateArtifactMixin:
             trajectory=trajectory,
             meta=meta,
         )
+        if (artifact_dir / EVALUATION_FILE).exists():
+            raise ValueError("Cannot overwrite imported Trial evidence")
         artifacts = trial_artifacts(artifact_dir)
         write_json_files_atomically(
             [
@@ -106,7 +112,8 @@ class StateArtifactMixin:
             )
         if self.artifact_missing(row):
             raise ValueError(self.missing_artifact_message(row))
-        artifacts = trial_artifacts(self.resolve_artifact_dir(str(artifact_dir)))
+        cell_dir = self.resolve_artifact_dir(str(artifact_dir))
+        artifacts = trial_artifacts(cell_dir)
         trajectory = read_json_object(artifacts.trajectory_path)
         try:
             validate_atif_trajectory(trajectory, str(artifacts.trajectory_path))
@@ -115,7 +122,8 @@ class StateArtifactMixin:
         return {
             "trajectory": trajectory,
             "meta": project_meta_from_atif(
-                trajectory, read_json_object(artifacts.meta_path)
+                trajectory,
+                with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
             ),
         }
 
@@ -231,6 +239,15 @@ class StateArtifactMixin:
         adapter = optional_str(meta.get("adapter") or agent.get("name")) or "artifact"
         return {
             "kind": "trial-artifact",
+            **(
+                {
+                    "import_platform": meta["imported_evaluation"]["platform"],
+                    "import_batch_id": meta["imported_evaluation"]["batch_id"],
+                    "display_alias": meta.get("task_name") or meta["trial_name"],
+                }
+                if "import_batch_key" in meta
+                else {}
+            ),
             "adapter": adapter,
             "label": relative_to_root(self.paths.root, cell_dir),
             "input_path": str(cell_dir.resolve()),
@@ -262,7 +279,8 @@ class StateArtifactMixin:
                 except ValueError as exc:
                     raise ValueError(f"Invalid ATIF artifact: {exc}") from exc
                 meta = project_meta_from_atif(
-                    trajectory, read_json_object(artifacts.meta_path)
+                    trajectory,
+                    with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
                 )
                 source = self.source_row_for_artifact_cell(cell_dir, trajectory, meta)
                 source["source_alias"] = optional_str(state.get("source_alias"))

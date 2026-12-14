@@ -6,6 +6,7 @@ import { applyDataTableControls, bindDataTableControls, renderDataTable, selecti
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { applyDefaultDbToForm, formPayload, selectedAdapterValue, setAdapterChoice, syncAdapterDefaultDbControls, updateAdapterDefaults } from "./form-controls.js";
 import { serveApi, serveEtag } from "./http.js";
+import { encodeWorkspaceLocation } from "../app/workspace-location.js";
 import { refreshWorkspace } from "../app/workspace-runtime.js";
 import { renderJudgeProfiles } from "./judge-profiles.js";
 
@@ -254,7 +255,7 @@ async function choosePathSourceFiles(button) {
   try {
     const payload = await serveApi("/api/path-selections", {
       method: "POST",
-      body: { multiple: true }
+      body: { multiple: form.dataset.sourceKind !== "trial" }
     });
     const paths = Array.isArray(payload?.paths) ? payload.paths.map(path => String(path || "").trim()).filter(Boolean) : [];
     if (!paths.length) return;
@@ -653,16 +654,25 @@ async function pollConfigurationOperation(operationId, sourceForm = null, feedba
   const submittedValues = currentDraft();
   await watchOperation(operationId, {
     feedback, committed,
+    showProgress: sourceForm?.dataset.sourceKind !== "trial",
+    onProgress(operation) {
+      if (operation.kind !== "trial-import" || !operation.item_progress) return;
+      const { phase, completed, total } = operation.item_progress;
+      feedback.pending(phase === "reading" ? `${t("trial_import_reading", "Reading records")} · ${completed}`
+        : `${t("trial_import_saving", "Saving Trials")} · ${completed}/${total}`);
+    },
     onBusy(busy) {
       if (busy) activeConfigurationOperations.add(operationId);
       else activeConfigurationOperations.delete(operationId);
       syncConfigurationBusyState();
     },
     async onComplete(operation) {
-      if (operation.kind === "source-discovery") await refreshWorkspace("catalog");
+      if (operation.kind === "source-discovery" || operation.kind === "trial-import") await refreshWorkspace("catalog");
       if (committed && !await refreshHarborConfig()) throw new Error(t("feedback_refresh_failed", "Saved, but workspace refresh failed"));
       if (sourceForm) {
         renderSourceImportResults(sourceForm, operation);
+        const counts = operation.successes?.[0]?.counts;
+        if (counts && (counts.failed || counts.conflict)) return;
         const results = sourceImportResults(operation);
         const failures = results.filter(result => result.status === "error");
         const draftUnchanged = currentDraft() === submittedValues;
@@ -690,14 +700,15 @@ async function submitServeSourceForm(form) {
   const body = formPayload(form);
   const kind = form.dataset.sourceKind;
   if (!kind) return;
-  const sourceValue = String(body[kind] || "").trim();
+  const sourceValue = String(body[kind === "trial" ? "path" : kind] || "").trim();
   if (!sourceValue) return;
   const feedback = beginFeedback(form, { page: "config" });
   try {
     setConfigurationBusy(true);
     feedback.pending();
     renderSourceImportResults(form, {});
-    const payload = await serveApi("/api/source-import-operations", { method: "POST", body });
+    const path = kind === "trial" ? "/api/trial-import-operations" : "/api/source-import-operations";
+    const payload = await serveApi(path, { method: "POST", body });
     setConfigurationBusy(false);
     if (payload?.id) pollConfigurationOperation(payload.id, form, feedback);
     renderSourceImportResults(form, payload);
@@ -713,7 +724,7 @@ function sourceImportResults(payload) {
     : Array.isArray(payload?.result?.import_results)
     ? payload.result.import_results
     : [];
-  if (!results.length && payload?.kind === "source-import") {
+  if (!results.length && ["source-import", "trial-import"].includes(payload?.kind)) {
     results = [
       ...(Array.isArray(payload?.successes) ? payload.successes : []),
       ...(Array.isArray(payload?.failures) ? payload.failures : []),
@@ -724,11 +735,21 @@ function sourceImportResults(payload) {
 function renderSourceImportResults(form, payload) {
   const target = form.querySelector("[data-source-import-results]");
   if (!target) return;
+  if (payload.kind === "trial-import" && payload.successes?.length) {
+    const { counts, diagnostics, diagnostics_omitted, job_name } = payload.successes[0];
+    const href = encodeWorkspaceLocation("home", { state: { query: { jobs: [job_name] } } });
+    const summary = Object.entries(counts).map(([key, count]) => `${esc(t("trial_import_" + key, key))} ${count}`).join(" · ");
+    target.hidden = false;
+    target.innerHTML = `<strong>${esc(job_name)}</strong>${counts.added || counts.skipped ? `<a data-workspace-route="home" href="${esc(href)}">${esc(t("trial_import_open", "Open batch"))}</a>` : ""}
+      <p class="copy">${summary}</p>${diagnostics_omitted ? `<p>${esc(t("trial_import_omitted", "Additional diagnostics omitted"))} · ${diagnostics_omitted}</p>` : ""}${diagnostics.length ? `<ol class="source-import-results">${diagnostics.map(item =>
+        `<li><code>#${item.position} ${esc(item.id ?? "")}</code><span class="${item.kind === "warning" ? "copy" : "danger"}">${esc(item.message)}</span></li>`).join("")}</ol>` : ""}`;
+    return;
+  }
   const results = sourceImportResults(payload);
   target.hidden = !results.length;
   target.innerHTML = results.length ? `<strong>${esc(t("serve_import_results", "Import results"))}</strong><ol class="source-import-results">${results.map(result => {
     const item = result.item || {};
-    const input = result.input || result.path || item.path || item.db || item.session_id || "";
+    const input = result.input || result.path || (typeof item === "string" ? item : item.path) || item.db || item.session_id || "";
     const failed = result.status === "error";
     return `<li><code>${esc(input)}</code><span class="${failed ? "danger" : "copy"}">${esc(failed ? result.error || t("serve_import_failed", "Import failed") : t("serve_imported", "Imported"))}</span></li>`;
   }).join("")}</ol>` : "";

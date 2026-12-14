@@ -178,3 +178,26 @@ Adapter 实现受支持的记录、路径或数据库转换方法；精确协议
 Adapter 的记录、路径或数据库转换方法接收
 `psycheval.harbor.agents.sessions.models.ConversionOptions`，并返回同一模块的
 `ConversionResult`。这些参数只包含显式转换设置；工作区配置由应用层解析。
+
+## 导入第三方 Trial
+
+将可信导入插件安装在运行 Psycheval 的 Python 环境中。安装、更新或移除插件后请重启服务。
+例如，在本仓根目录执行以下命令，
+本次启动即可使用[示例插件](../../../../../examples/trial-importer/pyproject.toml)。
+
+```console
+uv run --with ./examples/trial-importer peval serve -r /path/to/workspace
+```
+
+管理员在配置页找到**第三方评测结果**，选择插件和服务端的一个 JSON 文件。
+如果文件没有批次 ID，或需要保留新版本，请填写批次 ID。
+试用时选择 `example`，填入服务端 [trials.json](../../../../../examples/trial-importer/trials.json)
+的绝对路径和批次 ID `demo-1`。[示例插件](../../../../../examples/trial-importer/example_trial_importer.py)
+能在同一文件中识别聊天消息和问答对两种格式。
+
+从结果打开本批次，在验证和轨迹页查看详情，在首页展开评分项进行逐项复核和导出。
+分数保留原始量纲，比较前请按 Job 筛选。修复错误后重导可补齐缺失的 Trial，已复核的证据会保留。
+
+在自己的包中使用相同的入口点分组和唯一的平台名称，使用
+`psycheval.trial_importers` 中的公开模型实现[批次协议](../../../../reference/state-and-data.md#imported-trial-snapshots)。
+解析依赖由插件包管理。插件以服务端进程的权限运行，请仅安装可信插件。

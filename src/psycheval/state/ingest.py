@@ -37,6 +37,7 @@ from psycheval.state.constants import (
     SOURCE_STATUS_OK,
 )
 from psycheval.state.summaries import now_ms, trial_summary
+from psycheval.state.trial_imports import with_evaluation
 from psycheval.state.workspace_sources import WorkspaceSources, is_harbor_source
 
 
@@ -157,7 +158,7 @@ class StateIngestMixin:
                 eval_slug,
                 source=source,
             )
-            if sidecar_source is not None:
+            if sidecar_source is not None and "import_batch_key" not in meta:
                 self.copy_trial_sidecars(sidecar_source, artifact_dir)
             self.upsert_source_row(
                 source_key,
@@ -400,7 +401,8 @@ class StateIngestMixin:
                 trajectory = read_json_object(artifacts.trajectory_path)
                 validate_atif_trajectory(trajectory, str(artifacts.trajectory_path))
                 meta = project_meta_from_atif(
-                    trajectory, read_json_object(artifacts.meta_path)
+                    trajectory,
+                    with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
                 )
             except Exception:
                 continue

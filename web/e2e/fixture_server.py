@@ -27,6 +27,13 @@ def main() -> None:
         ExitStack() as resources,
     ):
         root = Path(temporary)
+        if os.environ.get("PEVAL_E2E_TRIAL_IMPORT") == "1":
+            from tests.peval.trial_import_fixture import (
+                install_fixture_plugin as install_trial_importer,
+            )
+
+            install_trial_importer(root)
+            sys.path.insert(0, str(root))
         if os.environ.get("PEVAL_E2E_JOBS") == "1":
             from tests.peval.test_jobs import install_fixture_plugin
 
@@ -593,6 +600,12 @@ def write_verification_trial(root: Path) -> None:
 
     bundle = _write_workbuddy_bundle(root / "dataset")
     task = bundle / "tasks/office-one"
+    (task / "tests/judge.yaml").write_text(
+        "llm_judge:\n  rubrics:\n"
+        "    - id: layout\n      question: Is the layout readable?\n"
+        "    - id: clarity\n      question: Does the workbook explain its totals?\n",
+        encoding="utf-8",
+    )
     (task / "instruction.md").write_text(
         "# Task instructions\n\nCreate the requested artifact.\n\n"
         "| Input | Output |\n| --- | --- |\n| **Evidence** | `Workbook` |\n",
@@ -731,7 +744,11 @@ def write_verification_trial(root: Path) -> None:
     )
     (verifier / "llm_judge.json").write_text(
         json.dumps(
-            {"llm_judge": 0.9, "judge_status": "completed", "verdicts": [verdict]}
+            {
+                "llm_judge": 0.9,
+                "judge_status": "completed",
+                "rubrics": [{"id": "clarity", "verdict": "pass", "reason": "Clear."}],
+            }
         ),
         encoding="utf-8",
     )
@@ -825,6 +842,12 @@ def write_metric_trials(root: Path) -> None:
         path = cell / "agent/trajectory.json"
         trajectory = json.loads(path.read_text(encoding="utf-8"))
         trajectory["agent"]["model_name"] = f"模型-{index}——用于比较的完整中文模型名称"
+        if os.environ.get("PEVAL_E2E_GROUPS") == "1":
+            meta_path = cell / "agent/trajectory_meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta.update(task_name=f"Task {index % 2}", score=index / 4)
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            trajectory["steps"][1]["extra"] = {"duration_ms": 100 + index}
         trajectory["final_metrics"]["extra"][raw] = [-3, 0, 2, 6, 9][index]
         path.write_text(json.dumps(trajectory), encoding="utf-8")
 

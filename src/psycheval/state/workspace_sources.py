@@ -40,7 +40,9 @@ from psycheval.state.harbor_evidence import (
 from psycheval.state.harbor_verifier_evidence import (
     _assert_contained,
     read_harbor_verifier_evidence,
+    read_scoring_results,
 )
+from psycheval.state.trial_imports import read_evaluation, with_evaluation
 from psycheval.state.workspace_harbor import (
     HARBOR_ANALYSIS_MAX_BYTES,
     _assert_safe_descendant,
@@ -341,6 +343,18 @@ class WorkspaceSources:
             )
             completed += 1
             progress("checking", completed, total)
+
+    def scoring_results(self, source_ref: str) -> list[dict]:
+        """Recheck retained targets under the writer lease, independent of the catalog."""
+        if source_ref.startswith("harbor/"):
+            return read_scoring_results(*self.verification_file_location(source_ref))
+        cell = self.annotation_dir(source_ref)
+        if cell.parent.parent.name != "imported":
+            return []
+        evaluation = read_evaluation(cell)
+        if not evaluation.matches_cell(cell):
+            raise ValueError("Imported Trial identity changed")
+        return evaluation.scoring_results()
 
     def verification_file_location(self, source_ref: str) -> tuple[Path, Path]:
         self._reject_legacy_harbor_projections()
@@ -1340,7 +1354,8 @@ class WorkspaceSources:
             trajectory = read_json_object(artifacts.trajectory_path)
             validate_atif_trajectory(trajectory, str(artifacts.trajectory_path))
             meta = project_meta_from_atif(
-                trajectory, read_json_object(artifacts.meta_path)
+                trajectory,
+                with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
             )
             source = self.store.source_row_for_artifact_cell(cell_dir, trajectory, meta)
             source["source_alias"] = optional_str(state.get("source_alias"))

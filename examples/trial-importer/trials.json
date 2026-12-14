@@ -1,0 +1,17 @@
+[
+  {
+    "id": "chat-1", "version": "1", "task": "Arithmetic", "status": "completed",
+    "messages": [{"role":"user","content":"2 + 2?"},{"role":"assistant","content":"4"}],
+    "total": 100, "reason": "Both checks passed.",
+    "checks": [
+      {"id":"correct","name":"Accuracy","description":"Return the correct sum.","status":"passed","score":80,"reason":"The sum is four."},
+      {"id":"brief","name":"Brevity","description":"Use a single number.","status":"passed","score":20,"reason":"One number."}
+    ]
+  },
+  {
+    "id": "dialogue-1", "version": "2", "task": "Arithmetic", "status": "completed",
+    "turns": [{"prompt":"2 + 2?","answer":"5"}],
+    "total": 0,
+    "checks": [{"id":"correct","name":"Accuracy","description":"Return the correct sum.","status":"failed","score":0,"reason":"Expected 4, got 5."}]
+  }
+]

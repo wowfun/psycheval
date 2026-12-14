@@ -278,6 +278,15 @@
   background:transparent;
   padding:12px;
 }
+.trial-import { grid-column:1/-1; }
+.trial-import-fields { display:grid; grid-template-columns:minmax(120px,1fr) minmax(0,2fr) minmax(0,1fr); gap:10px; }
+.trial-import-fields label, .trial-import-fields input { min-width:0; }
+.trial-import [data-source-import-results] { overflow-wrap:anywhere; }
+.trial-import .source-import-results { max-height:260px; overflow:auto; }
+.trial-import a { margin-inline-start:12px; }
+@media(max-width:750px) {
+  .trial-import-fields { grid-template-columns:minmax(0,1fr); }
+}
 .source-form strong {
   font:700 13px/1.2 var(--mono);
   text-transform:uppercase;

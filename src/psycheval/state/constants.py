@@ -8,3 +8,4 @@ REFRESH_LOG_LIMIT = 200
 SOURCE_STATUS_MISSING = "missing"
 SOURCE_STATUS_OK = "ok"
 TRIAL_CELL_SIDECARS = ("analysis.json", "analysis.md", "notes.md")
+EVALUATION_FILE = "evaluation.json"

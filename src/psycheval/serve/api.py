@@ -130,6 +130,7 @@ from psycheval.serve.api_models import (
     TaskFileRevealRequest,
     TaskPatchRequest,
     TaskStateOperationRequest,
+    TrialImportRequest,
     ViewDeletionRequest,
     ViewPatchRequest,
     ViewPutRequest,
@@ -183,6 +184,7 @@ from psycheval.serve.payloads import (
     inline_view_queries,
     source_keys_payload,
     summary_export_payload,
+    workspace_relative_path,
 )
 from psycheval.serve.prompt_assets import PromptAssetConflict
 from psycheval.serve.reports import (
@@ -202,6 +204,7 @@ from psycheval.serve.visibility import (
 )
 from psycheval.state import CatalogBusyError, CatalogSummaryCapacityError
 from psycheval.state.catalog import ReconcileScope
+from psycheval.state.trial_imports import import_trials
 from psycheval.timezones import resolve_timezone
 from psycheval.workspace_reports import (
     ReportDeletionCommittedError,
@@ -510,6 +513,9 @@ def create_app(runtime: ServeRuntime, access_control: ServeAccess) -> FastAPI:
     register_jobs_routes(app)
     register_collection_routes(app)
     register_comment_routes(app)
+    from psycheval.serve.result_annotations import register_result_annotation_routes
+
+    register_result_annotation_routes(app)
     register_verification_routes(app)
     register_judge_routes(app)
     register_task_table_routes(app)
@@ -881,6 +887,7 @@ def _register_catalog_routes(app: FastAPI) -> None:
                     runtime.store,
                     runtime.config,
                     kind=body.kind,
+                    review_columns=body.review_columns,
                     query=export_query,
                     view_queries=runtime.workspace_view_queries(
                         view_names,
@@ -968,6 +975,29 @@ def _register_source_routes(app: FastAPI) -> None:
         except ValueError as exc:
             raise ProblemException(400, str(exc)) from exc
         return _json(project_detail_payload(detail, ADMIN_ROLE))
+
+    @app.post(
+        "/api/trial-import-operations",
+        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+    )
+    @access(ADMIN_ACCESS)
+    def import_trial_batch(request: Request, body: TrialImportRequest) -> JSONResponse:
+        runtime = writable_runtime(request)
+        store = runtime.store
+        path = workspace_relative_path(store, body.path)
+        operation = runtime.catalog.start_batched_operation(
+            "trial-import",
+            lambda progress: import_trials(
+                store.paths.root,
+                runtime.config,
+                Path(path),
+                body.platform,
+                body.batch_id,
+                progress,
+                publish_scope=runtime.catalog.source_batch,
+            ),
+        )
+        return _operation_response(operation)
 
     @app.post(
         "/api/source-import-operations",
@@ -1315,6 +1345,8 @@ def _register_view_routes(app: FastAPI) -> None:
             return _json(runtime.workspace_view_summaries())
         except CatalogSummaryCapacityError as exc:
             raise ProblemException(413, str(exc)) from exc
+        except ValueError as exc:
+            raise ProblemException(400, str(exc)) from exc
 
     @app.post("/api/view-summaries", dependencies=[Depends(mutation_guard)])
     @access(GUEST_ACCESS)

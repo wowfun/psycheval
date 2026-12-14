@@ -4,6 +4,7 @@ from html import escape
 
 from psycheval.adapters import available_adapter_ids
 from psycheval.html.assets import load_asset_text, replace_template_tokens
+from psycheval.trial_importers import importer_entries
 
 
 def render_serve_header(
@@ -113,6 +114,7 @@ def render_serve_configuration_page(
                 [
                     render_source_add_form("db", messages, adapter_defaults),
                     render_source_add_form("path", messages, adapter_defaults),
+                    render_trial_import_form(messages),
                 ]
             ),
             "TRAJECTORY_INGESTION": escape(messages["serve_trajectory_ingestion"]),
@@ -345,6 +347,37 @@ def render_language_control(messages: dict[str, str], locale: str) -> str:
           {option_html}
         </select>
       </label>"""
+
+
+def render_trial_import_form(messages: dict[str, str]) -> str:
+    entries = importer_entries()
+    title = escape(messages["trial_import_title"])
+    if not entries:
+        return f'<div class="source-form trial-import"><strong>{title}</strong><span class="copy">{escape(messages["trial_import_empty"])}</span></div>'
+    options = []
+    for platform, matches in sorted(entries.items()):
+        if len(matches) > 1:
+            options.append(
+                f"<option disabled>{escape(platform)} · {escape(messages['trial_import_duplicate'])}</option>"
+            )
+        else:
+            options.append(
+                f'<option value="{escape(platform)}">{escape(platform)}</option>'
+            )
+    return f"""
+          <form class="source-form trial-import" data-source-add-form data-source-kind="trial">
+            <strong>{title}</strong>
+            <div class="trial-import-fields">
+              <label>{escape(messages["trial_import_platform"])}<select name="platform" required>{"".join(options)}</select></label>
+              <label>{escape(messages["trial_import_file"])}<input name="path" autocomplete="off" required></label>
+              <label>{escape(messages["trial_import_batch"])}<input name="batch_id" autocomplete="off" placeholder="{escape(messages["trial_import_default"])}"></label>
+            </div>
+            <div class="source-form-actions">
+              <button class="action-button" type="button" data-path-picker>{escape(messages["serve_choose_path_files"])}</button>
+              <button class="action-button primary" type="submit">{escape(messages["serve_add_source"])}</button>
+            </div>
+            <div data-source-import-results aria-live="polite" hidden></div>
+          </form>"""
 
 
 def render_source_add_form(

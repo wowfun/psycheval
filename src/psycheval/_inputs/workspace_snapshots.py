@@ -13,6 +13,7 @@ from psycheval._state.annotations import (
 )
 from psycheval.models import LoadedSession
 from psycheval.state.constants import SOURCE_STATE_DIR, SOURCE_STATE_FILENAME
+from psycheval.state.trial_imports import with_evaluation
 
 TRIAL_TRAJECTORY_RELATIVE_PATH = Path("agent") / "trajectory.json"
 TRIAL_META_RELATIVE_PATH = Path("agent") / "trajectory_meta.json"
@@ -41,7 +42,7 @@ def loaded_trial_cell_artifact_session(
 
     trajectory_path, meta_path = artifacts
     trajectory = read_json_object(trajectory_path)
-    meta = read_json_object(meta_path)
+    meta = with_evaluation(cell_path, read_json_object(meta_path))
     meta = dict(meta)
     meta = meta_with_artifact_ref(meta, cell_path, config)
     meta.setdefault(

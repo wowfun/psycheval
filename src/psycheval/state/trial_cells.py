@@ -12,6 +12,7 @@ from psycheval._state.artifacts import (
 )
 from psycheval.config import ToolConfig
 from psycheval.models import LoadedSession
+from psycheval.state.trial_imports import with_evaluation
 
 
 def discover_complete_trial_cell_dirs(path: Path) -> list[Path]:
@@ -56,7 +57,7 @@ def loaded_trial_cell_import_session(
     cell_dir = cell_dir.expanduser().resolve()
     artifacts = trial_artifacts(cell_dir)
     trajectory = read_json_object(artifacts.trajectory_path)
-    meta = read_json_object(artifacts.meta_path)
+    meta = with_evaluation(cell_dir, read_json_object(artifacts.meta_path))
     agent = trajectory.get("agent") if isinstance(trajectory.get("agent"), dict) else {}
     adapter = optional_str(meta.get("adapter") or agent.get("name")) or "artifact"
     return LoadedSession(

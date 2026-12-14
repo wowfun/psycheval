@@ -197,3 +197,31 @@ accepting `psycheval.harbor.agents.sessions.models.ConversionOptions` and return
 settings rather than workspace configuration; exact protocols are owned by source
 and tests. Put settings under
 `[adapters.<id>]` in `peval.toml`.
+
+## Import third-party Trials
+
+Install the trusted importer alongside Psycheval in the same Python environment.
+Restart the server after installing, updating or removing an importer.
+For example, from this checkout, start the server with the
+[example package](../../../examples/trial-importer/pyproject.toml) available for this invocation.
+
+```console
+uv run --with ./examples/trial-importer peval serve -r /path/to/workspace
+```
+
+As administrator, open Configuration and select **Third-party Trials**.
+Choose the importer and one JSON file on the server. Enter a batch ID if the
+export supplies none, or to keep a new revision. To try the example, select
+`example`, use the absolute server path to [trials.json](../../../examples/trial-importer/trials.json)
+and enter `demo-1`. The [importer](../../../examples/trial-importer/example_trial_importer.py)
+handles chat messages and prompt/answer pairs in the same file.
+
+Open the batch from the result, inspect Verification and Trajectory, and expand scoring items in Home
+to review and export individual verdicts. Filter by Job before comparing scores
+on different scales. Reimporting a corrected file fills missing Trials without
+overwriting reviewed evidence.
+
+Publish your own package with the same entry-point group and a unique platform
+name. Implement the [batch protocol](../../reference/state-and-data.md#imported-trial-snapshots)
+using the public models in `psycheval.trial_importers`. Keep parsing dependencies
+in your package. Only install plugins you trust to execute with server privileges.

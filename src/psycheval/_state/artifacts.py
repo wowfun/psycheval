@@ -52,6 +52,15 @@ def trial_cell_components(
     trajectory: dict[str, Any],
     meta: dict[str, Any],
 ) -> dict[str, str]:
+    if "import_batch_key" in meta:
+        return {
+            "eval_slug": artifact_segment(eval_slug, DEFAULT_ANALYSIS_EVAL_SLUG),
+            "agent_id": "imported",
+            "session_id": required_artifact_segment(
+                meta["import_batch_key"], "import_batch_key"
+            ),
+            "cell_key": required_artifact_segment(meta.get("trial_key"), "trial_key"),
+        }
     agent = trajectory.get("agent")
     trajectory_agent = agent.get("name") if isinstance(agent, dict) else None
     return {
