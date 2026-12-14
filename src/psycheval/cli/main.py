@@ -79,6 +79,10 @@ def run_cli_args(args: CliArgs) -> int:
             finally:
                 reports.close()
         if args.command == "import":
+            if args.scenario in {"trials", "list"}:
+                from psycheval.cli.trial_imports import run_trial_import
+
+                return run_trial_import(args)
             from psycheval.analysis import run_import_analysis_command
 
             workspace_root = validated_workspace_root(args)

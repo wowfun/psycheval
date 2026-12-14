@@ -7,6 +7,7 @@ from typing import Any
 
 from psycheval._state.annotations import optional_str
 from psycheval._state.artifacts import (
+    effective_agent,
     read_json_object,
     relative_to_root,
     source_key_for_trial,
@@ -123,7 +124,9 @@ class StateArtifactMixin:
             "trajectory": trajectory,
             "meta": project_meta_from_atif(
                 trajectory,
-                with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
+                with_evaluation(
+                    cell_dir, read_json_object(artifacts.meta_path), trajectory
+                ),
             ),
         }
 
@@ -233,9 +236,7 @@ class StateArtifactMixin:
         trajectory: dict[str, Any],
         meta: dict[str, Any],
     ) -> dict[str, Any]:
-        agent = (
-            trajectory.get("agent") if isinstance(trajectory.get("agent"), dict) else {}
-        )
+        agent = effective_agent(meta, trajectory)
         adapter = optional_str(meta.get("adapter") or agent.get("name")) or "artifact"
         return {
             "kind": "trial-artifact",
@@ -243,6 +244,8 @@ class StateArtifactMixin:
                 {
                     "import_platform": meta["imported_evaluation"]["platform"],
                     "import_batch_id": meta["imported_evaluation"]["batch_id"],
+                    "import_dialect": meta["imported_evaluation"]["dialect"],
+                    "import_identity_sources": agent["sources"],
                     "display_alias": meta.get("task_name") or meta["trial_name"],
                 }
                 if "import_batch_key" in meta
@@ -257,7 +260,9 @@ class StateArtifactMixin:
             "source_category": None,
             "source_tags": [],
             "agent_name": optional_str(agent.get("name")),
-            "agent_version": None,
+            "agent_version": agent.get("version")
+            if "import_batch_key" in meta
+            else None,
             "model": optional_str(agent.get("model_name")),
         }
 
@@ -280,7 +285,9 @@ class StateArtifactMixin:
                     raise ValueError(f"Invalid ATIF artifact: {exc}") from exc
                 meta = project_meta_from_atif(
                     trajectory,
-                    with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
+                    with_evaluation(
+                        cell_dir, read_json_object(artifacts.meta_path), trajectory
+                    ),
                 )
                 source = self.source_row_for_artifact_cell(cell_dir, trajectory, meta)
                 source["source_alias"] = optional_str(state.get("source_alias"))

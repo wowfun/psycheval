@@ -1004,6 +1004,9 @@ def _register_source_routes(app: FastAPI) -> None:
                 body.batch_id,
                 progress,
                 publish_scope=runtime.catalog.source_batch,
+                agent_name=body.agent_name,
+                agent_version=body.agent_version,
+                model=body.model,
             ),
         )
         return _operation_response(operation)

@@ -42,7 +42,7 @@ def loaded_trial_cell_artifact_session(
 
     trajectory_path, meta_path = artifacts
     trajectory = read_json_object(trajectory_path)
-    meta = with_evaluation(cell_path, read_json_object(meta_path))
+    meta = with_evaluation(cell_path, read_json_object(meta_path), trajectory)
     meta = dict(meta)
     meta = meta_with_artifact_ref(meta, cell_path, config)
     meta.setdefault(

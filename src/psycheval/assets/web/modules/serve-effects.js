@@ -6,6 +6,7 @@ import { applyLeaderboardSearchMode, applyServeMutationPayload, refreshSourceCat
 import { reloadExpiredAdminSession, serveApi, serveEtag } from "./http.js";
 import { adminMode, canAnnotate, listValue, t } from "./shared.js";
 import { openCommentsModal } from "./comments-ui.js";
+import { agentNameFor } from "./data-tables.js";
 
 function formPayload(form) {
   const formData = new FormData(form);
@@ -268,7 +269,7 @@ function openReviewCommentsModal(row, opener) {
   const sourceKey = String(row?.source_key || "");
   if (!sourceKey) return null;
   const label = row?.display_alias || row?.task_name || row?.trial_key || sourceKey;
-  const subtitle = [row?.dataset_id, row?.job_name, row?.agent_name || row?.adapter].filter(Boolean).join(" · ");
+  const subtitle = [row?.dataset_id, row?.job_name, agentNameFor(row)].filter(Boolean).join(" · ");
   return openCommentsModal({
     title: `${label} · ${t("comments", "Comments")}`,
     subtitle,

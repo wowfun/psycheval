@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from psycheval._state.annotations import optional_int, optional_str
+from psycheval._state.artifacts import effective_agent
 from psycheval.harbor.family import coverage
 from psycheval.metric_contract import (
     BUILTIN_IDS,
@@ -23,9 +24,7 @@ def catalog_summary(
     trajectory: dict[str, Any], meta: dict[str, Any], analysis_count: int
 ) -> dict[str, Any]:
     metrics = _summary_metrics(trajectory, meta)
-    agent = trajectory.get("agent")
-    if not isinstance(agent, dict):
-        agent = {}
+    agent = effective_agent(meta, trajectory)
     warnings = meta.get("warnings")
     row = {
         "trial_key": optional_str(

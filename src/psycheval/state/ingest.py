@@ -402,7 +402,9 @@ class StateIngestMixin:
                 validate_atif_trajectory(trajectory, str(artifacts.trajectory_path))
                 meta = project_meta_from_atif(
                     trajectory,
-                    with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
+                    with_evaluation(
+                        cell_dir, read_json_object(artifacts.meta_path), trajectory
+                    ),
                 )
             except Exception:
                 continue

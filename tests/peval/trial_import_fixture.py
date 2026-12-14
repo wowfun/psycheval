@@ -8,6 +8,7 @@ from psycheval.trial_importers import (
     ImportIssue,
     ScoringResult,
     TrialBatch,
+    imported_agent,
 )
 
 
@@ -36,6 +37,7 @@ def import_trials(path, options):
                 message = item["turns"][0]["prompt"]
             yield ImportedTrial(
                 id=item["id"],
+                dialect="messages" if "messages" in item else "turns",
                 status=item["status"],
                 score=item.get("total"),
                 task_name=item.get("task"),
@@ -44,7 +46,9 @@ def import_trials(path, options):
                 trajectory={
                     "schema_version": "ATIF-v1.8",
                     "session_id": "shared",
-                    "agent": {"name": "agent", "version": item["version"]},
+                    "agent": imported_agent(
+                        item.get("agent"), item.get("version"), item.get("model")
+                    ),
                     "steps": [{"step_id": 1, "source": "user", "message": message}],
                 },
             )

@@ -128,6 +128,25 @@ owns streaming its file, recognizing agent formats and returning a v1
 records. Plugins should remove sensitive data before returning any evidence
 or diagnostics. Workspace readers never invoke the importer.
 
+Plugins can set `ImportedTrial.dialect` per record, including when formats
+vary within one file. This optional description appears in the initially
+hidden Import format column, Trial information and exports. A change to the
+description alone skips the record and preserves the retained description.
+
+Use `psycheval.trial_importers.imported_agent` to construct the ATIF agent
+when the source omits its name or version. The helper omits absent fields.
+For the root agent, staging records missing required fields in
+`evaluation.json` and supplies the ATIF placeholder `unknown` before strict
+validation. A literal `unknown` in the source is a recorded value. Producer
+extensions are preserved. Optional model names can be absent. The workspace fills each
+missing field from an optional declaration on the import request. Only values
+that filled gaps are retained in `evaluation.json`. The import report counts
+declarations ignored because a source value was present. Detail and exports report
+the origin of each name, version and model. Filtering and grouping use the
+effective values. A missing agent belongs to the missing group, with no
+fallback to the platform adapter. Changing or removing an effective
+declaration requires a new batch, so reviewed snapshots keep their grouping.
+
 Within one evaluation namespace, platform, batch ID and native Trial ID
 identify one local snapshot. A supplied batch ID overrides the plugin default.
 Each Trial holds a strict ATIF trajectory and an authoritative `evaluation.json`

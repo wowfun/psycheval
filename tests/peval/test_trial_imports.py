@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 
+from psycheval.cli import main
 from psycheval.config import ToolConfig
 from psycheval.serve import ServeAccess, ServeRuntime
 from psycheval.serve.api import create_app
@@ -18,6 +19,7 @@ from psycheval.trial_importers import (
     ImportIssue,
     ScoringResult,
     TrialBatch,
+    imported_agent,
     importer_entries,
 )
 from tests.peval.serve_state_support import wait_catalog_operation
@@ -58,11 +60,158 @@ def run_batch(tmp_path, monkeypatch):
     path = tmp_path / "data.json"
     path.touch()
 
-    def run(items, batch="one"):
+    def run(items, batch="one", **kwargs):
         stub.load.return_value.return_value = TrialBatch(items)
-        return import_trials(tmp_path, ToolConfig(), path, "sample", batch)
+        return import_trials(tmp_path, ToolConfig(), path, "sample", batch, **kwargs)
 
     return run
+
+
+def test_declarations_only_fill_missing_fields_and_format_is_descriptive(
+    tmp_path, run_batch
+):
+    record = trial("a").model_copy(update={"dialect": "turns"})
+    record.trajectory["agent"] = imported_agent(name="unknown")
+    record.trajectory["agent"]["extra"] = {"psycheval_missing": "producer extension"}
+    original = json.loads(json.dumps(record.trajectory))
+    defaults = {"agent_name": "Ignored", "agent_version": "v1", "model": "model-a"}
+    report = run_batch([record], **defaults)
+    assert report["counts"]["added"] == 1
+    assert report["counts"]["warning"] == 1
+    assert "Ignored declared name" in report["diagnostics"][0]["message"]
+    cell = next(tmp_path.rglob("evaluation.json")).parent
+    stored = json.loads((cell / "evaluation.json").read_bytes())
+    assert stored["declared_agent"] == {"version": "v1", "model_name": "model-a"}
+    assert stored["missing_agent_fields"] == ["version"]
+    assert record.trajectory == original
+    original["agent"]["version"] = "unknown"
+    assert json.loads((cell / "agent/trajectory.json").read_bytes()) == original
+    changed_format = record.model_copy(update={"dialect": "messages"})
+    assert (
+        run_batch([changed_format], **{**defaults, "agent_name": "Other"})["counts"][
+            "skipped"
+        ]
+        == 1
+    )
+    assert (
+        run_batch([record], **{**defaults, "model": "model-b"})["counts"]["conflict"]
+        == 1
+    )
+    assert run_batch([record])["counts"]["conflict"] == 1
+    assert json.loads((cell / "evaluation.json").read_bytes()) == stored
+    assert run_batch([record], "two", model="model-b")["counts"]["added"] == 1
+    record.trajectory["agent"]["version"] = "real"
+    assert run_batch([record], "three")["counts"]["added"] == 1
+
+
+def test_missing_agent_is_distinct_from_literal_unknown_and_adapter(
+    tmp_path, run_batch
+):
+    absent, literal = trial("absent"), trial("literal")
+    absent.trajectory["agent"] = imported_agent()
+    literal.trajectory["agent"] = imported_agent("unknown", "unknown", "recorded-model")
+    run_batch([absent, literal], model="declared-model")
+    (tmp_path / "peval.toml").touch()
+    runtime = ServeRuntime(
+        open_workspace_state(str(tmp_path)), ToolConfig(workspace_root=str(tmp_path))
+    )
+    try:
+        runtime.catalog.reconcile()
+        query = runtime.catalog.query
+        assert query(CatalogQuery(agents=("unknown",))).total == 1
+        assert query(CatalogQuery(agents=("import:sample",))).total == 0
+        assert query(CatalogQuery(models=("declared-model",))).total == 1
+        result = runtime.catalog.summarize_query(
+            CatalogQuery(), name="agents", group_by=["agent", "model"]
+        )
+        assert {tuple(group["values"]) for group in result["summary"]["groups"]} == {
+            (None, "declared-model"),
+            ("unknown", "recorded-model"),
+        }
+    finally:
+        runtime.close()
+
+
+def test_cli_lists_duplicate_entry_points_without_loading(monkeypatch, capsys):
+    entries = [Mock(value=f"{package}:load") for package in ("a", "b")]
+    for entry in entries:
+        entry.name = "Platform"
+    monkeypatch.setattr(
+        "psycheval.trial_importers.entry_points", lambda **kwargs: entries
+    )
+    assert main(["import", "list", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "platform": "platform",
+            "entry_points": ["a:load", "b:load"],
+            "duplicate": True,
+        }
+    ]
+    for entry in entries:
+        entry.load.assert_not_called()
+
+
+def test_cli_import_without_server_and_retry(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "peval.toml").touch()
+    install_fixture_plugin(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "export.json"
+    items = json.loads(path.read_bytes())
+    path.write_text(json.dumps([items[0], {"id": "bad", "error": "bad trial"}]))
+    args = [
+        "import",
+        "trials",
+        "-r",
+        str(root),
+        "--platform",
+        "fixture",
+        "-p",
+        "export.json",
+        "--batch",
+        "cli",
+        "--agent-name",
+        "Chat",
+        "--agent-version",
+        "ignored",
+        "--model",
+        "test-model",
+        "--json",
+    ]
+    assert main(args) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["counts"]["added"] == result["counts"]["failed"] == 1
+    assert result["diagnostics"][0]["message"] == "bad trial"
+    path.write_text(json.dumps(items))
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["counts"]["added"] == result["counts"]["skipped"] == 1
+    assert result["batch_id"] == "cli"
+    assert main([*args[:-2], "changed", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["counts"]["conflict"] == 2
+    assert main(args[:-1]) == 0
+    assert "skipped=2" in capsys.readouterr().out
+    assert main(["import", "trials"]) == 2
+    capsys.readouterr()
+    assert main([*args[:-2], "invalid\nmodel", "--json"]) == 2
+    assert "--model" in capsys.readouterr().err
+    path.unlink()
+    assert main(args) == 1
+    assert "regular" in capsys.readouterr().err
+    runtime = ServeRuntime(
+        open_workspace_state(str(root)), ToolConfig(workspace_root=str(root))
+    )
+    try:
+        assert (
+            runtime.catalog.query(
+                CatalogQuery(agents=("Chat",), models=("test-model",))
+            ).total
+            == 2
+        )
+    finally:
+        runtime.close()
 
 
 def test_batch_1000_partial_success_reorder_conflict_and_retry(tmp_path, run_batch):
@@ -365,6 +514,32 @@ def import_clients(tmp_path, monkeypatch):
         runtime.close()
 
 
+def test_cli_shares_workspace_writer_and_catalog_with_server(
+    tmp_path, import_clients, capsys
+):
+    runtime, _, _ = import_clients
+    args = [
+        "import",
+        "trials",
+        "-r",
+        str(tmp_path),
+        "--platform",
+        "fixture",
+        "--path",
+        str(tmp_path / "export.json"),
+        "--json",
+    ]
+    with runtime.catalog.source_batch():
+        assert main(args) == 1
+        assert "busy" in capsys.readouterr().err
+        assert not list(tmp_path.rglob("evaluation.json"))
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["batch_id"] == "fixture-default"
+    page = runtime.catalog.query(CatalogQuery())
+    assert page.total == 2
+    assert page.column_presence["import_dialect"] == 2
+
+
 def test_import_requires_admin_and_rejects_multiline_paths(import_clients):
     _, admin, ann = import_clients
     url = "/api/trial-import-operations"
@@ -379,7 +554,12 @@ def test_import_requires_admin_and_rejects_multiline_paths(import_clients):
 def imported_trial(import_clients, tmp_path):
     runtime, admin, ann = import_clients
     url = "/api/trial-import-operations"
-    input_data = {"platform": "fixture", "path": '"export.json"'}
+    input_data = {
+        "platform": "fixture",
+        "path": '"export.json"',
+        "agent_name": "Declared",
+        "model": "Model",
+    }
     assert admin.post("/api/session", json={"password": "secret"}).is_success
 
     def submit():
@@ -459,6 +639,13 @@ def test_imported_trial_column_fill_and_export(import_clients, imported_trial):
         audience="guest",
     )
     report = json.loads(exported.content)
+    assert report["trajectory_meta"][0]["imported_evaluation"]["dialect"] == "messages"
+    assert report["trajectory_meta"][0]["imported_agent"] == {
+        "name": "Declared",
+        "version": "1",
+        "model_name": "Model",
+        "sources": {"name": "declared", "version": "source", "model_name": "declared"},
+    }
     values = report["annotations"]["trial_reviews"][0]["scoring_results"]
     assert values[0]["comments"][0]["body"] == "double check"
     assert values[0]["values"][column["id"]] == "miss"
@@ -477,6 +664,12 @@ def test_imported_trial_column_fill_and_export(import_clients, imported_trial):
         content = b"".join(book.read(name) for name in book.namelist())
         for text in (
             b"Import platform",
+            b"Import format",
+            b"messages",
+            b"turns",
+            b"Agent source",
+            b"Declared",
+            b"declared",
             b"fixture-default",
             b"chat-1",
             b"correct",
@@ -516,6 +709,10 @@ def test_offline_rebuild_preserves_reviews_without_plugin_or_export(
         reopened.catalog.reconcile()
         assert reopened.catalog.query(CatalogQuery()).total == 2
         restored = reopened.catalog.row_for_key(key, include_results=True)
+        assert restored["import_dialect"] == "messages"
+        assert restored["agent_name"] == "Declared"
+        assert restored["agent_version"] == "1"
+        assert restored["model"] == "Model"
         assert restored["scoring_results"][0]["comments"][0]["body"] == "double check"
         assert restored["notes_markdown"] == "reviewed"
         assert (

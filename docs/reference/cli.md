@@ -10,7 +10,7 @@ harnesses, which own Agent execution and Task scoring; see [Jobs](jobs.md).
 `psycheval.cli.main(argv) -> int` is the programmatic interface and
 `psycheval.cli.app` is its Typer application. The tool installation
 exposes the `peval` command with `init`, `view trajectory`, `publish
-evaluation-report`, `export trajectory`, `import analysis`,
+evaluation-report`, `export trajectory`, `import analysis`, `import list`, `import trials`,
 and `serve`; `tr` is the trajectory alias.
 The `judge` command group inspects retained prompts, previews rubric drafts and
 runs independent assessments; see [Judge inspection and runs](judge-runs.md).
@@ -20,6 +20,17 @@ Root completion options emit or explicitly install shell completion; ordinary
 execution never changes shell configuration. Repeatable sources and selectors,
 optional-value bare `-o`, and command exit codes are part of the tested CLI
 contract.
+
+`import list [--json]` lists installed Trial importer platforms and entry
+points, including duplicate registrations, without loading them or opening a
+workspace. `import trials -r DIR --platform ID --path FILE [--batch ID]` reads
+one file relative to the current directory or at an absolute path. It uses an
+existing workspace and the same [snapshot rules](state-and-data.md#imported-trial-snapshots)
+as the browser. Optional `--agent-name`, `--agent-version` and `--model` declare
+missing identity fields. `--json` prints the import report with counts, bounded
+diagnostics and the number omitted. Added, skipped and warning outcomes alone
+exit 0. Any record failure or conflict exits 1 and preserves successful writes.
+File, plugin and workspace failures also exit 1. CLI usage errors exit 2.
 
 `init` accepts at most one `--skill <skill-dir>`. Without it, initialization
 does not create `.agents/`. The Skill path is resolved from the command's

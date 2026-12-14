@@ -206,7 +206,7 @@ For example, from this checkout, start the server with the
 [example package](../../../examples/trial-importer/pyproject.toml) available for this invocation.
 
 ```console
-uv run --with ./examples/trial-importer peval serve -r /path/to/workspace
+uv run --with-editable ./examples/trial-importer peval serve -r /path/to/workspace
 ```
 
 As administrator, open Configuration and select **Third-party Trials**.
@@ -215,6 +215,19 @@ export supplies none, or to keep a new revision. To try the example, select
 `example`, use the absolute server path to [trials.json](../../../examples/trial-importer/trials.json)
 and enter `demo-1`. The [importer](../../../examples/trial-importer/example_trial_importer.py)
 handles chat messages and prompt/answer pairs in the same file.
+
+For a local import without a server, run these commands from this checkout.
+Use an existing workspace and replace the example agent and model with known values.
+
+```console
+uv run --with-editable ./examples/trial-importer peval import list
+uv run --with-editable ./examples/trial-importer peval import trials -r /path/to/workspace --platform example --path examples/trial-importer/trials.json --batch demo-2 --agent-name example-agent --model example-model --json
+```
+
+In Configuration, expand **Fill missing agent information** to supply a name,
+version or model. Trial information identifies manually declared values.
+Use the same declarations on retry. In CI, [check the exit code](../../reference/cli.md#programmatic-and-command-interfaces)
+and review the diagnostics before retrying.
 
 Open the batch from the result, inspect Verification and Trajectory, and expand scoring items in Home
 to review and export individual verdicts. Filter by Job before comparing scores

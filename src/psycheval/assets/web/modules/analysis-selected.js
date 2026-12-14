@@ -31,6 +31,21 @@ function renderSelectedUsage(trajectory, auto = {}) {
     ...autoMetricScalarRows("cost", { cost_per_1k_tokens: auto.cost?.cost_per_1k_tokens }),
   ]));
 }
+function importedAgentRows(agent) {
+  if (!agent) return [];
+  const value = key => {
+    if (agent[key] == null) return t("trial_identity_missing", "Not provided");
+    const source = agent.sources[key] === "declared"
+      ? t("trial_identity_declared", "Manually declared")
+      : t("trial_identity_source", "Recorded");
+    return `${agent[key]} · ${source}`;
+  };
+  return [
+    [t("trial_import_name", "Agent name"), value("name")],
+    [t("trial_import_version", "Agent version"), value("version")],
+    [t("model", "Model"), value("model_name")],
+  ];
+}
 function renderTrialInfo(trajectory, rootMeta, depth = 0, sessionMeta = rootMeta, annotations) {
   const provenance = rootMeta.harbor_provenance || {};
   const sessionInTree = trajectory?.session_id === trajectory?.trajectory_id && (depth
@@ -42,6 +57,10 @@ function renderTrialInfo(trajectory, rootMeta, depth = 0, sessionMeta = rootMeta
   ]);
   const source = informationRows([
     [t("input_source", "Input source"), rootMeta.data_ref?.relative_path],
+    [t("trial_import_platform", "Platform"), rootMeta.imported_evaluation?.platform],
+    [t("trial_import_batch", "Batch ID"), rootMeta.imported_evaluation?.batch_id],
+    [t("trial_import_dialect", "Import format"), rootMeta.imported_evaluation?.dialect],
+    ...importedAgentRows(sessionMeta.imported_agent),
     [t("variant", "Variant"), rootMeta.variant_label],
     [t("job_id", "Job ID"), provenance.job_id],
     [t("result_id", "Result ID"), provenance.result_id],

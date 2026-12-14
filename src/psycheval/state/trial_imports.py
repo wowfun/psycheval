@@ -13,7 +13,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Literal
 
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from psycheval._state.artifacts import trial_artifacts, trial_cell_dir
 from psycheval.config import ToolConfig
@@ -37,6 +37,7 @@ EVALUATION_BYTES = 16 * 1024 * 1024
 TRAJECTORY_BYTES = 64 * 1024**2
 STAGING_BYTES = 4 * 1024**3
 MAX_RECORDS = 100_000
+AgentDeclaration = dict[Literal["name", "version", "model_name"], Identifier]
 
 
 class StagingLimitError(ValueError):
@@ -65,6 +66,8 @@ class Evaluation(TrialEvaluation):
     version: Literal[1] = 1
     platform: Platform
     batch_id: Identifier
+    missing_agent_fields: list[Literal["name", "version"]] = Field(default_factory=list)
+    declared_agent: AgentDeclaration | None = None
 
     def sidecar(self):
         return {
@@ -110,10 +113,31 @@ class Evaluation(TrialEvaluation):
         if any(meta.get(k) != v for k, v in self.sidecar().items()):
             raise ValueError("Imported Trial identity does not match its evaluation")
 
-    def projection(self):
+    def agent_identity(self, trajectory: dict) -> dict:
+        agent = trajectory["agent"]
+        fields = {
+            key: None
+            if key in self.missing_agent_fields and agent.get(key) == "unknown"
+            else agent.get(key)
+            for key in ("name", "version", "model_name")
+        }
+        declared = {
+            key: value
+            for key, value in (self.declared_agent or {}).items()
+            if fields[key] is None
+        }
+        sources = {
+            key: "missing" if value is None else "source"
+            for key, value in fields.items()
+        }
+        sources.update(dict.fromkeys(declared, "declared"))
+        return {**fields, **declared, "sources": sources}
+
+    def projection(self, trajectory: dict):
         return {
             **self.sidecar(),
             "imported_evaluation": self.model_dump(),
+            "imported_agent": self.agent_identity(trajectory),
             "job_name": _job_name(self.platform, self.batch_id),
             "trial_name": self.id,
             "task_name": self.task_name,
@@ -129,7 +153,7 @@ class Evaluation(TrialEvaluation):
         }
 
     def canonical(self):
-        fields = self.model_dump()
+        fields = self.model_dump(exclude={"dialect"})
         fields["results"].sort(key=_encode)
         return fields
 
@@ -140,18 +164,22 @@ def read_evaluation(cell: Path) -> Evaluation:
     )
 
 
-def with_evaluation(cell: Path, meta: dict) -> dict:
+def with_evaluation(cell: Path, meta: dict, trajectory: dict) -> dict:
     if "import_batch_key" not in meta:
-        if "imported_evaluation" in meta:
+        if "imported_evaluation" in meta or "imported_agent" in meta:
             raise ValueError("Imported Trial evidence requires a batch identity")
         return meta
     evaluation = read_evaluation(cell)
     evaluation.check_identity(meta)
-    return evaluation.projection()
+    return evaluation.projection(trajectory)
 
 
 def _stage(
-    directory: Path, evaluation: Evaluation, trajectory: dict, *, remaining=None
+    directory: Path,
+    evaluation: Evaluation,
+    trajectory: dict,
+    *,
+    remaining=None,
 ):
     validate_atif_trajectory(trajectory)
     evidence = _encode(evaluation.model_dump())
@@ -229,8 +257,15 @@ def import_trials(
     progress: Callable[[str, int, int | None], None] | None = None,
     *,
     publish_scope=None,
+    agent_name: str | None = None,
+    agent_version: str | None = None,
+    model: str | None = None,
 ) -> dict:
     """Stage outside discovery, then publish bounded batches under the caller's lease."""
+    requested = {"name": agent_name, "version": agent_version, "model_name": model}
+    declaration = TypeAdapter(AgentDeclaration).validate_python(
+        {key: value for key, value in requested.items() if value is not None}
+    )
     batch = open_batch(
         platform, path, ImportOptions(config.redact, config.max_content_chars)
     )
@@ -239,6 +274,7 @@ def import_trials(
     batch_id = TypeAdapter(Identifier).validate_python(batch_id or batch.batch_id)
     counts = dict(added=0, skipped=0, conflict=0, failed=0, warning=0)
     diagnostics = []
+    ignored = Counter()
 
     def issue(position, identifier, kind, message):
         counts[kind] += 1
@@ -288,7 +324,24 @@ def import_trials(
                 continue
             staged = Path(temp) / str(position)
             try:
+                trajectory = record.trajectory
+                agent = trajectory.get("agent")
+                if not isinstance(agent, dict):
+                    raise ValueError("Expected an ATIF agent object")
+                missing = [key for key in ("name", "version") if key not in agent]
+                if missing:
+                    trajectory = {
+                        **trajectory,
+                        "agent": {**agent, **dict.fromkeys(missing, "unknown")},
+                    }
+                applied = {
+                    key: value
+                    for key, value in declaration.items()
+                    if agent.get(key) is None
+                }
                 evaluation = Evaluation(
+                    missing_agent_fields=missing,
+                    declared_agent=applied or None,
                     platform=platform,
                     batch_id=batch_id,
                     **{
@@ -298,8 +351,12 @@ def import_trials(
                 )
                 destination = _destination(root, config.analysis_eval_slug, evaluation)
                 digest, size = _stage(
-                    staged, evaluation, record.trajectory, remaining=remaining
+                    staged,
+                    evaluation,
+                    trajectory,
+                    remaining=remaining,
                 )
+                ignored.update(declaration.keys() - applied.keys())
                 remaining -= size
                 ambiguous = len(evaluation.results) - len(evaluation.reviewable_ids())
                 if ambiguous:
@@ -350,6 +407,13 @@ def import_trials(
             if progress:
                 progress("publishing", completed, len(pending))
 
+    for key, count in sorted(ignored.items()):
+        issue(
+            None,
+            None,
+            "warning",
+            f"Ignored declared {key} for {count} Trials with a recorded value",
+        )
     return {
         "platform": platform,
         "batch_id": batch_id,

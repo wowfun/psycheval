@@ -18,7 +18,7 @@ import { createHomeDetailController } from "../app/home-detail-controller.js";
 import { workspaceLocationChanged } from "../app/workspace-runtime.js";
 import { inferenceRowMetrics } from "./inference-metrics.js";
 import { replaceReports, reportStore } from "./report-store.js";
-import { $, I18N, RENDER_OPTIONS, adminMode, authenticationEnabled, esc, fmtCost, fmtDate, fmtMs, fmtNum, fmtPct, fmtScore, fmtTps, fmtTtft, hasMetricValue, listValue, lower, scriptJson, statusLabel, t } from "./shared.js";
+import { $, I18N, RENDER_OPTIONS, adminMode, authenticationEnabled, effectiveAgent, esc, fmtCost, fmtDate, fmtMs, fmtNum, fmtPct, fmtScore, fmtTps, fmtTtft, hasMetricValue, listValue, lower, scriptJson, statusLabel, t } from "./shared.js";
 
 function initialAdapterDefaults() {
   return RENDER_OPTIONS?.adapter_defaults && typeof RENDER_OPTIONS.adapter_defaults === "object"
@@ -102,7 +102,7 @@ function synthesizedReportRow(trajectory, meta, index = -1) {
   const metrics = trajectory?.final_metrics || {};
   const totalToolCalls = finalMetric(metrics, "total_tool_calls");
   const totalToolErrors = finalMetric(metrics, "total_tool_errors");
-  const agent = trajectory?.agent || {};
+  const agent = effectiveAgent(meta, trajectory);
   const source = sourceForTrialIndex(index);
   return {
     trial_key: meta?.trial_key,
@@ -123,6 +123,9 @@ function synthesizedReportRow(trajectory, meta, index = -1) {
     source_key: source?.source_key || null,
     source_active: source?.active !== false,
     adapter: meta?.adapter,
+    import_platform: meta?.imported_evaluation?.platform,
+    import_dialect: meta?.imported_evaluation?.dialect,
+    agent_name: meta?.imported_agent?.name,
     model: agent.model_name,
     status: meta?.status,
     finished_at_ms: meta?.finished_at_ms,

@@ -10,6 +10,7 @@ export function groupingLabel(fields) {
 }
 
 export function componentLabel(field, value) {
+  if (value == null && field === "agent") return t("trial_identity_missing", "Not provided");
   if (value == null) return "—";
   return field === "model" ? modelDisplayName(value) : value;
 }

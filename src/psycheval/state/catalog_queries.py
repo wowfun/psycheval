@@ -568,6 +568,7 @@ _CATALOG_COLUMN_PRESENCE_SQL = {
     "agent": "trim(agent) <> ''",
     "model": "trim(model) <> ''",
     "job_name": "trim(job) <> ''",
+    "import_dialect": _json_value_present("$.import_dialect"),
     "model_provider": "trim(provider) <> ''",
     "status": "trim(last_status) <> ''",
     "finished_at_ms": "last_turn_end IS NOT NULL",

@@ -71,13 +71,21 @@ function metricColumn(key) {
     },
   };
 }
+function sourceFill(field) {
+  return {
+    fillKey: row => row.source_key,
+    commitFill: changes => deps.commitSourceFill(changes, field),
+  };
+}
+
 function leaderboardColumns() {
   const columns = [
     { key: "job_name", label: t("job", "Job"), valueType: "identity", filterable: true, sortable: true, value: row => row?.job_name || "-" },
-    { key: "task_name", label: t("task_alias", "Task / Alias"), valueType: "text", filterable: true, filterValues: row => [row?.task_name].filter(Boolean), sortable: true, value: row => deps.sessionAliasValue(row), html: row => deps.renderTaskAlias(row), edit: adminMode() ? { value: row => String(row?.source_alias || ""), commit: (row, value) => deps.commitSourceCellEdit(row, "alias", value) } : undefined },
+    { key: "task_name", label: t("task_alias", "Task / Alias"), valueType: "text", filterable: true, filterValues: row => [row?.task_name].filter(Boolean), sortable: true, value: row => deps.sessionAliasValue(row), html: row => deps.renderTaskAlias(row), edit: adminMode() ? { ...sourceFill("alias"), value: row => String(row?.source_alias || ""), commit: (row, value) => deps.commitSourceCellEdit(row, "alias", value) } : undefined },
     { key: "agent", label: t("agent", "Agent"), valueType: "identity", filterable: true, value: row => agentNameFor(row) },
     { key: "model", label: t("model", "Model"), valueType: "identity", filterable: true, value: row => row.model || "-", format: modelDisplayName, filterLabel: modelDisplayName },
     { key: "model_provider", label: t("provider", "Provider"), valueType: "identity", defaultVisible: false, filterable: true, sortable: true, value: row => row?.model_provider || "-" },
+    { key: "import_dialect", label: t("trial_import_dialect", "Import format"), valueType: "identity", defaultVisible: false, value: row => row?.import_dialect || "-" },
     metricColumn("score"),
     { key: "status", label: t("result", "Result"), valueType: "status", filterable: true, value: row => row.status || "-", filterLabel: value => statusLabel(value), html: row => `<span class="stamp ${esc(lower(row.status || "passed"))}">${esc(statusLabel(row.status))}</span>` },
     {

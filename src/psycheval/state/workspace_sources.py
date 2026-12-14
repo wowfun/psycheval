@@ -1355,7 +1355,9 @@ class WorkspaceSources:
             validate_atif_trajectory(trajectory, str(artifacts.trajectory_path))
             meta = project_meta_from_atif(
                 trajectory,
-                with_evaluation(cell_dir, read_json_object(artifacts.meta_path)),
+                with_evaluation(
+                    cell_dir, read_json_object(artifacts.meta_path), trajectory
+                ),
             )
             source = self.store.source_row_for_artifact_cell(cell_dir, trajectory, meta)
             source["source_alias"] = optional_str(state.get("source_alias"))

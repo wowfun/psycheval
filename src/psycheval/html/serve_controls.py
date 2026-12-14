@@ -372,6 +372,15 @@ def render_trial_import_form(messages: dict[str, str]) -> str:
               <label>{escape(messages["trial_import_file"])}<input name="path" autocomplete="off" required></label>
               <label>{escape(messages["trial_import_batch"])}<input name="batch_id" autocomplete="off" placeholder="{escape(messages["trial_import_default"])}"></label>
             </div>
+            <details class="trial-import-identity">
+              <summary>{escape(messages["trial_import_identity"])}</summary>
+              <p class="copy">{escape(messages["trial_import_identity_hint"])}</p>
+              <div class="trial-import-fields">
+                <label>{escape(messages["trial_import_name"])}<input name="agent_name" autocomplete="off" maxlength="512"></label>
+                <label>{escape(messages["trial_import_version"])}<input name="agent_version" autocomplete="off" maxlength="512"></label>
+                <label>{escape(messages["model"])}<input name="model" autocomplete="off" maxlength="512"></label>
+              </div>
+            </details>
             <div class="source-form-actions">
               <button class="action-button" type="button" data-path-picker>{escape(messages["serve_choose_path_files"])}</button>
               <button class="action-button primary" type="submit">{escape(messages["serve_add_source"])}</button>

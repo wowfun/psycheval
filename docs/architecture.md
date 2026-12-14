@@ -120,8 +120,9 @@ session discovery, parsing, conversion, normalization, and metadata projection.
 Import-only Claude, Psychevo, and Deepagents adapters do not imply execution support.
 See [Harbor Agent adapters](reference/harbor-agents.md).
 `psycheval.trial_importers` owns installed Trial importer discovery and the
-public batch protocol. Only explicit administrator imports invoke these trusted
-plugins. Workspace state owns validation, publication and offline reading of
+public batch protocol. Only explicit CLI imports and administrator imports in
+the browser invoke these trusted plugins. Workspace state owns validation,
+identity resolution, publication and offline reading of
 [imported Trial snapshots](reference/state-and-data.md#imported-trial-snapshots).
 `psycheval.adapters` owns third-party registration and protocol admission;
 `psycheval.conversion` translates application configuration and dispatches inputs.

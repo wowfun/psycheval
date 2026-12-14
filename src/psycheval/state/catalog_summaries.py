@@ -289,10 +289,14 @@ def summarize_rows(
     }
 
 
+def catalog_agent(row: dict[str, Any]) -> str | None:
+    if row.get("import_platform"):
+        return row.get("agent_name")
+    return row.get("agent_name") or row.get("adapter")
+
+
 def _group_component(row: dict[str, Any], field: str) -> str | None:
-    value = row.get(GROUP_FIELDS[field])
-    if field == "agent" and not value:
-        value = row.get("adapter")
+    value = catalog_agent(row) if field == "agent" else row.get(GROUP_FIELDS[field])
     if field == "category" and value:
         value = value.strip()
     return value or None

@@ -7,6 +7,7 @@ from psycheval._state.artifacts import (
     AGENT_DIR,
     DEFAULT_ANALYSIS_EVAL_SLUG,
     artifact_segment,
+    effective_agent,
     read_json_object,
     trial_artifacts,
 )
@@ -57,8 +58,8 @@ def loaded_trial_cell_import_session(
     cell_dir = cell_dir.expanduser().resolve()
     artifacts = trial_artifacts(cell_dir)
     trajectory = read_json_object(artifacts.trajectory_path)
-    meta = with_evaluation(cell_dir, read_json_object(artifacts.meta_path))
-    agent = trajectory.get("agent") if isinstance(trajectory.get("agent"), dict) else {}
+    meta = with_evaluation(cell_dir, read_json_object(artifacts.meta_path), trajectory)
+    agent = effective_agent(meta, trajectory)
     adapter = optional_str(meta.get("adapter") or agent.get("name")) or "artifact"
     return LoadedSession(
         records=None,
@@ -67,6 +68,7 @@ def loaded_trial_cell_import_session(
         input_path=str(cell_dir),
         session_hint=optional_str(trajectory.get("session_id")),
         agent_name=optional_str(agent.get("name")),
+        agent_version=(meta.get("imported_agent") or {}).get("version"),
         model=optional_str(agent.get("model_name")),
         source_kind="trial-artifact",
         snapshot_trajectory=trajectory,

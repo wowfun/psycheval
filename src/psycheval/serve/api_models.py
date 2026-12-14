@@ -115,6 +115,9 @@ class TrialImportRequest(StrictRequest):
     path: BrowserPath
     platform: Platform
     batch_id: Identifier | None = None
+    agent_name: Identifier | None = None
+    agent_version: Identifier | None = None
+    model: Identifier | None = None
 
 
 class SourceImportRequest(StrictRequest):

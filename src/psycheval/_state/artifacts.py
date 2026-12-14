@@ -271,3 +271,9 @@ def remove_artifact_dir(root: Path, artifact_dir: Path) -> None:
         )
     if resolved_artifact.is_dir():
         shutil.rmtree(resolved_artifact)
+
+
+def effective_agent(meta: dict, trajectory: dict) -> dict:
+    """Use the projected identity only for imported Trials."""
+    agent = meta.get("imported_agent") or trajectory.get("agent")
+    return agent if isinstance(agent, dict) else {}

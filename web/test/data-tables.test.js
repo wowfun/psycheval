@@ -404,6 +404,16 @@ test("#Analysis counts Harbor and workspace origins without double-counting over
   }
 });
 
+test("imported rows keep missing agents separate from adapter names and literal unknown", () => {
+  const row = { import_platform: "sample", adapter: "import:sample", import_dialect: "turns" };
+  const format = leaderboard.leaderboardColumns().find(column => column.key === "import_dialect");
+  assert.equal(format.defaultVisible, false);
+  assert.equal(format.value(row), "turns");
+  assert.equal(tables.agentNameFor(row), "Not provided");
+  assert.equal(tables.agentNameFor({ ...row, agent_name: "unknown" }), "unknown");
+  assert.equal(tables.agentNameFor({ adapter: "native" }), "native");
+});
+
 test("Harbor Task display merges derived evidence without changing editable overlay values", () => {
   const row = {
     trial_key: "trial-1",

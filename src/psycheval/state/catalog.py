@@ -78,7 +78,7 @@ from psycheval.state.workspace_sources import (
 )
 
 CATALOG_SCHEMA_VERSION = 26
-CATALOG_PROJECTION_VERSION = 21
+CATALOG_PROJECTION_VERSION = 22
 CATALOG_BUSY_TIMEOUT_SEC = 5.0
 _ACTIVE_SCAN_PHASES = frozenset({"discovering", "checking", "committing"})
 _REQUIRED_TABLES = frozenset(
@@ -2163,7 +2163,7 @@ class WorkspaceCatalog:
                     row.get("display_tags") or row.get("source_tags") or [],
                     ensure_ascii=False,
                 ),
-                str(row.get("agent_name") or row.get("adapter") or ""),
+                str(catalog_summaries.catalog_agent(row) or ""),
                 str(row.get("model") or ""),
                 str(row.get("status") or row.get("last_status") or ""),
                 str(row.get("task_name") or ""),

@@ -45,7 +45,7 @@ app = make_app(help=APP_HELP, add_completion=True)
 app.add_typer(make_judge_app(), name="judge")
 view_app = make_app(help="Render a peval-style report for a supported scenario.")
 export_app = make_app(help="Export normalized data for a supported scenario.")
-import_app = make_app(help="Import analysis files into peval workspace artifacts.")
+import_app = make_app(help="Discover Trial importers and import workspace artifacts.")
 publish_app = make_app(help="Publish reviewed evaluation reports.")
 
 
@@ -411,6 +411,89 @@ def export_trajectory(
     )
 
 
+ImportRoot = Annotated[
+    str,
+    typer.Option("-r", "--root", metavar="DIR", help="Existing peval workspace root"),
+]
+ImportJSON = Annotated[
+    bool, typer.Option("--json", help="Print machine-readable import results")
+]
+
+
+@import_app.command(
+    "list", help="List installed Trial importers without loading plugins."
+)
+def list_trial_importers(
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine-readable entries")
+    ] = False,
+) -> None:
+    execute(CliArgs(command="import", scenario="list", json=json_output))
+
+
+@import_app.command(
+    "trials", help="Import a third-party Trial export into an existing workspace."
+)
+def import_trials_command(
+    root: ImportRoot,
+    platform: Annotated[
+        str, typer.Option("--platform", help="Installed Trial importer ID")
+    ],
+    path: Annotated[
+        str, typer.Option("-p", "--path", metavar="FILE", help="Trial export file")
+    ],
+    batch: Annotated[
+        str | None, typer.Option("--batch", help="Override the batch ID from the file")
+    ] = None,
+    agent_name: Annotated[
+        str | None, typer.Option(help="Fill missing root agent names")
+    ] = None,
+    agent_version: Annotated[
+        str | None, typer.Option(help="Fill missing root agent versions")
+    ] = None,
+    model: Annotated[str | None, typer.Option(help="Fill missing root models")] = None,
+    json_output: ImportJSON = False,
+) -> None:
+    from pydantic import TypeAdapter, ValidationError
+
+    from psycheval.trial_importers import Identifier, Platform
+
+    platform = platform.lower()
+    try:
+        TypeAdapter(Platform).validate_python(platform)
+    except ValidationError as exc:
+        raise typer.BadParameter(
+            "Invalid importer ID", param_hint="--platform"
+        ) from exc
+    identifier = TypeAdapter(Identifier)
+    for flag, value in (
+        ("--batch", batch),
+        ("--agent-name", agent_name),
+        ("--agent-version", agent_version),
+        ("--model", model),
+    ):
+        if value is None:
+            continue
+        try:
+            identifier.validate_python(value)
+        except ValidationError as exc:
+            raise typer.BadParameter("Invalid identifier", param_hint=flag) from exc
+    execute(
+        CliArgs(
+            command="import",
+            scenario="trials",
+            root=root,
+            platform=platform,
+            path=(path,),
+            batch_id=batch,
+            agent_name=agent_name,
+            agent_version=agent_version,
+            model=model,
+            json=json_output,
+        )
+    )
+
+
 @import_app.command(
     "analysis",
     help=(
@@ -419,15 +502,7 @@ def export_trajectory(
     short_help="Import Trial analysis reports",
 )
 def import_analysis(
-    root: Annotated[
-        str,
-        typer.Option(
-            "-r",
-            "--root",
-            metavar="DIR",
-            help="Existing peval workspace root",
-        ),
-    ],
+    root: ImportRoot,
     source_ref: Annotated[
         str,
         typer.Option(
@@ -448,10 +523,7 @@ def import_analysis(
             help="Analysis report path; repeat once for JSON and once for Markdown",
         ),
     ],
-    json_output: Annotated[
-        bool,
-        typer.Option("--json", help="Print machine-readable import results"),
-    ] = False,
+    json_output: ImportJSON = False,
 ) -> None:
     execute(
         CliArgs(

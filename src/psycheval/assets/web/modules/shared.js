@@ -120,3 +120,8 @@ export {
   statusLabel,
   t,
 };
+
+
+export function effectiveAgent(meta, trajectory) {
+  return meta?.imported_agent || trajectory?.agent || {};
+}

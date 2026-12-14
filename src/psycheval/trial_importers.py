@@ -57,6 +57,7 @@ class ScoringResult(_Record):
 class TrialEvaluation(_Record):
     id: Identifier
     status: Identifier
+    dialect: Identifier | None = None
     task_name: str | None = None
     score: FiniteFloat | None = None
     reason: str | None = None
@@ -65,6 +66,16 @@ class TrialEvaluation(_Record):
 
 class ImportedTrial(TrialEvaluation):
     trajectory: dict[str, Any]
+
+
+def imported_agent(
+    name: str | None = None,
+    version: str | None = None,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Return recorded root agent fields, omitting missing values for staging."""
+    fields = {"name": name, "version": version, "model_name": model_name}
+    return {key: value for key, value in fields.items() if value is not None}
 
 
 @dataclass(frozen=True)

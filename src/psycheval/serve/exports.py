@@ -24,6 +24,7 @@ from psycheval.serve.summary_xlsx import (
 )
 from psycheval.serve.visibility import project_catalog_rows, project_report
 from psycheval.state import CatalogQuery, ServeStateStore, WorkspaceCatalog
+from psycheval.state.catalog_summaries import catalog_agent
 from psycheval.state.comments import format_comments_for_export
 from psycheval.state.task_columns import TrialColumns
 
@@ -209,7 +210,7 @@ def xlsx_summary(
         ("Session", lambda row: row.get("trial_session_id") or row.get("session_id")),
         ("Task / Alias", lambda row: row.get("display_alias")),
         ("Custom Alias", lambda row: row.get("source_alias")),
-        ("Agent", lambda row: row.get("agent_name") or row.get("adapter")),
+        ("Agent", catalog_agent),
         ("Model", lambda row: row.get("model")),
         ("Provider", lambda row: row.get("model_provider")),
         (
@@ -257,6 +258,22 @@ def xlsx_summary(
             [
                 ("Import platform", lambda row: row.get("import_platform")),
                 ("Batch ID", lambda row: row.get("import_batch_id")),
+                ("Import format", lambda row: row.get("import_dialect")),
+                ("Agent version", lambda row: row.get("agent_version")),
+                (
+                    "Agent source",
+                    lambda row: row.get("import_identity_sources", {}).get("name"),
+                ),
+                (
+                    "Agent version source",
+                    lambda row: row.get("import_identity_sources", {}).get("version"),
+                ),
+                (
+                    "Model source",
+                    lambda row: row.get("import_identity_sources", {}).get(
+                        "model_name"
+                    ),
+                ),
             ]
         )
     review_start = len(columns)

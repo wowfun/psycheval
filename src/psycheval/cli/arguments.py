@@ -10,6 +10,8 @@ class CliArgs:
     root: str | None = None
     skill_dir: str | None = None
     adapter: tuple[str, ...] | None = None
+    platform: str | None = None
+    batch_id: str | None = None
     path: tuple[str, ...] | None = None
     db: tuple[str, ...] | None = None
     session_id: tuple[str, ...] | None = None

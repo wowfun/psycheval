@@ -1,6 +1,6 @@
 import { esc, homeDetail, renderComparisonPanels, state, t } from "./runtime.js";
 import { bindCopyButton } from "./clipboard.js";
-import { modelDisplayName } from "./shared.js";
+import { effectiveAgent, modelDisplayName } from "./shared.js";
 
 function trajectoryFamily(trajectory, meta, depth = 0, parent = null) {
   const entry = { trajectory, meta, depth, parent };
@@ -50,7 +50,8 @@ function renderTrajectoryNavigation(trajectory, meta, selection = state.selected
     const label = trajectoryLabel(entry);
     const descendants = children.get(entry) || [];
     const member = (trajectory.extra?.family?.members || []).find(item => item.trajectory_id === entry.trajectory.trajectory_id);
-    const details = [entry.trajectory.agent?.name, modelDisplayName(entry.trajectory.agent?.model_name), member?.execution_status, member?.content_status].filter(Boolean).join(" · ");
+    const agent = effectiveAgent(entry.meta, entry.trajectory);
+    const details = [agent?.name, modelDisplayName(agent?.model_name), member?.execution_status, member?.content_status].filter(Boolean).join(" · ");
     const canCopy = Boolean(lastAgentMessage(entry.trajectory).trim());
     const copyLabel = canCopy ? t("copy_last_agent_message", "Copy last Agent message") : t("no_agent_message_to_copy", "No Agent message to copy");
     return `<li><div class="trajectory-tree-row">

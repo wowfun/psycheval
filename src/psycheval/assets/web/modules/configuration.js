@@ -756,7 +756,7 @@ function renderSourceImportResults(form, payload) {
     target.hidden = false;
     target.innerHTML = `<strong>${esc(job_name)}</strong>${counts.added || counts.skipped ? `<a data-workspace-route="home" href="${esc(href)}">${esc(t("trial_import_open", "Open batch"))}</a>` : ""}
       <p class="copy">${summary}</p>${diagnostics_omitted ? `<p>${esc(t("trial_import_omitted", "Additional diagnostics omitted"))} · ${diagnostics_omitted}</p>` : ""}${diagnostics.length ? `<ol class="source-import-results">${diagnostics.map(item =>
-        `<li><code>#${item.position} ${esc(item.id ?? "")}</code><span class="${item.kind === "warning" ? "copy" : "danger"}">${esc(item.message)}</span></li>`).join("")}</ol>` : ""}`;
+        `<li>${item.position == null ? "" : `<code>#${item.position} ${esc(item.id ?? "")}</code>`}<span class="${item.kind === "warning" ? "copy" : "danger"}">${esc(item.message)}</span></li>`).join("")}</ol>` : ""}`;
     return;
   }
   const results = sourceImportResults(payload);

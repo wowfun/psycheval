@@ -28,6 +28,7 @@ function selectionColumn(options = {}) {
   };
 }
 function agentNameFor(row) {
+  if (row?.import_platform) return row.agent_name || t("trial_identity_missing", "Not provided");
   return row?.agent_name || row?.adapter || "-";
 }
 function rowToolSuccessRate(row) {

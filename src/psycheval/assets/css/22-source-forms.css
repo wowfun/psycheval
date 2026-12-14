@@ -281,6 +281,10 @@
 .trial-import { grid-column:1/-1; }
 .trial-import-fields { display:grid; grid-template-columns:minmax(120px,1fr) minmax(0,2fr) minmax(0,1fr); gap:10px; }
 .trial-import-fields label, .trial-import-fields input { min-width:0; }
+.trial-import-identity { min-width:0; }
+.trial-import-identity summary { cursor:pointer; font-weight:600; }
+.trial-import-identity p { margin:6px 0 10px; }
+.trial-import-identity .trial-import-fields { grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); }
 .trial-import [data-source-import-results] { overflow-wrap:anywhere; }
 .trial-import .source-import-results { max-height:260px; overflow:auto; }
 .trial-import a { margin-inline-start:12px; }

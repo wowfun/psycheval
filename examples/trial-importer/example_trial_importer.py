@@ -1,4 +1,4 @@
-"""An export containing two agents' text-only conversations and native verdicts."""
+"""A mixed export of text conversations and native verdicts."""
 
 from pathlib import Path
 
@@ -11,16 +11,15 @@ from psycheval.trial_importers import (
     ImportOptions,
     ScoringResult,
     TrialBatch,
+    imported_agent,
 )
 
 
 def trajectory(item):
     if "messages" in item:
-        agent = "chat"
         roles = {"assistant": "agent", "user": "user", "system": "system"}
         events = ((roles[m["role"]], m["content"]) for m in item["messages"])
     else:
-        agent = "dialogue"
         events = (
             (role, turn[field])
             for turn in item["turns"]
@@ -29,7 +28,9 @@ def trajectory(item):
     return {
         "schema_version": "ATIF-v1.8",
         "session_id": item["id"],
-        "agent": {"name": agent, "version": item["version"]},
+        "agent": imported_agent(
+            item.get("agent"), item.get("version"), item.get("model")
+        ),
         "steps": [
             {"step_id": i, "source": role, "message": message}
             for i, (role, message) in enumerate(events, 1)
@@ -45,6 +46,7 @@ def records(path, options):
                     item = redact_value(item)
                 yield ImportedTrial(
                     id=item["id"],
+                    dialect="messages" if "messages" in item else "turns",
                     status=item["status"],
                     task_name=item.get("task"),
                     score=item.get("total"),

@@ -1,6 +1,6 @@
 import { hasMetricValue, lower, stepMeta, t, state } from "./runtime.js";
 import { positiveMetric } from "./analysis-metrics.js";
-import { modelDisplayName } from "./shared.js";
+import { effectiveAgent, modelDisplayName } from "./shared.js";
 import { toolFailed, toolMetaFor } from "./steps.js";
 import { timingSource, timestampFallbackAllowed } from "./timing-source.js";
 
@@ -11,7 +11,7 @@ function singleTimelineTrace(trajectory, meta) {
   const steps = trajectory?.steps || [];
   const stepMetas = meta?.steps || [];
   const origin = timelineOriginMs(meta, stepMetas);
-  const modelStage = timelineModelStageLabel(trajectory);
+  const modelStage = timelineModelStageLabel(trajectory, meta);
   const stages = [];
   const markers = [];
   let fallbackCursor = origin;
@@ -162,7 +162,7 @@ function timelineTrace(trajectory, meta, scope = state.catalogQuery?.metric_scop
     for (const stage of trace.stages) {
       const start = hasMetricValue(stage.wall_start_ms) ? Number(stage.wall_start_ms) - origin : null;
       if (start === null || start < 0) { partial = true; continue; }
-      stages.push({ ...stage, stage: `${body.agent?.name || body.trajectory_id} · ${String(body.session_id || body.trajectory_id).slice(0, 8)} · ${stage.stage}`,
+      stages.push({ ...stage, stage: `${effectiveAgent(sidecar, body).name || body.trajectory_id} · ${String(body.session_id || body.trajectory_id).slice(0, 8)} · ${stage.stage}`,
         trajectory_id: body.trajectory_id, lane, ref: `${body.trajectory_id}:${stage.ref}`,
         start_offset_ms: start, end_offset_ms: start + stage.duration_ms });
     }
@@ -264,8 +264,8 @@ function timelineStage({ kind, stage, status, category, wallStart, wallEnd, dura
     ref,
   };
 }
-function timelineModelStageLabel(trajectory) {
-  const model = modelDisplayName(trajectory?.agent?.model_name);
+function timelineModelStageLabel(trajectory, meta = null) {
+  const model = modelDisplayName(effectiveAgent(meta, trajectory).model_name);
   return model ? `Model: ${model}` : t("timeline_stage_model", "Model");
 }
 function timelineEstimatedModelCall(stepMeta, step, stepStart, previousTimestamp) {
