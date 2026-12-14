@@ -24,9 +24,11 @@ services return native results; the serve boundary adds workspace Trial links.
 `state.collections` owns workspace Dataset/Job notes and Job archival overlays;
 source discovery consumes that archival state before reading Trial directories.
 `state.comments` owns workspace-owned plain-text comment threads for Dataset Tasks, their
-scoring items and retained-source scoring results, including file leases,
+scoring items and retained-source scoring results, including per-verdict threads and Trial review cell values, file leases,
 concurrency checks, and author ownership rules; `serve.comments` owns their HTTP
 routes and catalog/task invalidation boundaries.
+`state.task_columns` owns the separately scoped Dataset and Trial column definitions. Workspace sources resolve retained scoring items for catalog reads and review
+writes across Harbor and imported Trials.
 `redaction` owns credential filtering shared by Jobs and retained-file reads.
 `file_access` supplies non-following file descriptors and per-file coordination
 leases; each consumer owns its
@@ -117,6 +119,10 @@ It remains a standard-library-only file that can also be copied separately.
 session discovery, parsing, conversion, normalization, and metadata projection.
 Import-only Claude, Psychevo, and Deepagents adapters do not imply execution support.
 See [Harbor Agent adapters](reference/harbor-agents.md).
+`psycheval.trial_importers` owns installed Trial importer discovery and the
+public batch protocol. Only explicit administrator imports invoke these trusted
+plugins. Workspace state owns validation, publication and offline reading of
+[imported Trial snapshots](reference/state-and-data.md#imported-trial-snapshots).
 `psycheval.adapters` owns third-party registration and protocol admission;
 `psycheval.conversion` translates application configuration and dispatches inputs.
 Converters accept explicit ConversionOptions, paths, and selected session roots,
@@ -274,6 +280,8 @@ owns the rebuildable canonical metadata projection and its read transactions.
 without storage access. `state.catalog_summaries` streams indexed metrics from
 catalog read transactions and computes grouped statistics for Leaderboard and
 Saved Views. Generation-aware summary caching remains with the catalog.
+`state.catalog_operations` owns background batch admission, progress and
+shutdown. The catalog coordinates each batch commit with other writers.
 Storage, identity, query, and
 mutation semantics belong to the [report data contract](reference/state-and-data.md#evaluation-reports).
 Single-report metadata resolves only that report's source rows; complete target
@@ -286,14 +294,15 @@ administrator session that opened it; logout revokes every bridge and process
 owned by that session. On POSIX, shutdown owns the complete new-session process
 group and escalates surviving descendants after the grace period even when the
 group leader has already exited. The vendored `@pretty-aui/acp` controller and
-its session store own negotiation, sessions, interactions and drafts; serve
+its session store own negotiation, sessions, interactions, drafts and the
+per-session prompt queue. Serve
 does not maintain a second protocol projection. Psycheval supplies a
 workspace- and Agent-scoped browser preference adapter so new conversations can
 reuse the currently selected model across reconnects and page loads, and asks
 `pretty-aui` to apply the fixed `plan` mode before publishing every genuinely
 new conversation. Existing conversations retain their Agent-owned mode and
-model; Psycheval's `ui/session-config.js` renders session configuration controls
-over the session store's config options, and `modules/acp-client.js` tracks the
+model; the session panel renders the advertised mode beside the composer and
+`ui/model-picker.js` presents the store's model and effort options, and `modules/acp-client.js` tracks the
 selected model preference. The gateway
 does not enter the retained-session conversion, report, workspace overlay, or
 Harbor evidence paths. ACP conversations remain Agent-owned runtime state. Psycheval supplies

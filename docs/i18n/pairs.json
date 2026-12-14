@@ -13,7 +13,7 @@
     {
       "source": "docs/user/peval/inputs-and-adapters.md",
       "translation": "docs/i18n/zh-CN/user/peval/inputs-and-adapters.md",
-      "source_sha256": "ccd7ad61bd4217dff056f4ffc82ac93df9411fd3c82886ee0d03952373bae553"
+      "source_sha256": "e0c0109bafd763f5de773c0c051a13c75ca326ad2ec82a524f4d842b30e2a47f"
     },
     {
       "source": "docs/user/peval/reports.md",
@@ -23,7 +23,7 @@
     {
       "source": "docs/user/peval/workspace.md",
       "translation": "docs/i18n/zh-CN/user/peval/workspace.md",
-      "source_sha256": "252bce81ca7a2d5cfa57f3752c8230d9c913afa8797146d1daf6f22741227ead"
+      "source_sha256": "3484ce5925bce6c9ff1b49033575502a16b20210b4aaa7aa01e3482df73b893f"
     }
   ]
 }

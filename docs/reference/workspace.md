@@ -60,12 +60,25 @@ active column filters) across all pages. Already-selected filter values remain
 listed and active-filtered columns remain visible so filters can always be
 adjusted or cleared.
 
-Numeric column filters compare the underlying value at full precision. The
-available tests are equality, less/greater than (inclusive or exclusive), a
-closed interval, and missing. Ratio inputs use percentages and duration inputs
-use seconds. Summary filters compare aggregated values. In a mixed-metric
+Numeric column filters accept a single expression over `x`, the column value.
+Use `x>9.3` for a comparison, `0.5<x<=1` for an interval, `x=null` for missing
+values and `x!=null` for measured values (including zero). Numeric comparisons
+support `=`, `!=`, `<`, `<=`, `>` and `>=`. Either end of an interval can be
+inclusive. Bounds use the displayed input unit (percentages for ratios and
+seconds for durations) and comparisons use the underlying, unrounded values.
+An empty expression clears the numeric condition on Apply. Invalid expressions
+leave the applied filter intact.
+
+Leaderboard Summary accepts ordered grouping fields, initially Agent. Apply commits
+the field selection, clears comparison-group selection and opens the table when
+entering multi-field grouping. Each observed group occupies one row, with separate
+dimension columns, Trials and the selected metrics in order. A shared statistic
+control updates table and chart values. Partial measurements show measured/total
+coverage. Saved Views retain their ordered grouping and use Mean.
+
+Summary filters compare aggregated values. In a mixed-metric
 summary, choose a metric before comparing its count or statistics. Charts and
-summary exports use the matching metric rows and groups. All active statistical
+summary exports use the matching groups. Leaderboard and Saved View groups retain all selected metrics when a metric predicate matches. All active statistical
 predicates must reference the same selected metric. Summary controls identify
 active filters and allow clearing them with the table collapsed. Saved View card
 filters apply while its summary table is open and clear on collapse. The underlying Trial
@@ -296,7 +309,7 @@ exact `(key, granularity)` pair, validated server-side against the column's
 declared type and dropdown options, and receiving path-safe Task projections
 without administrator operation links.
 
-Task and Leaderboard summaries share grouping, comparison-group and metric
+Task and Leaderboard summaries share comparison-group and metric
 selectors, table disclosure, bar presentation, and image export primitives.
 Controls have accessible group names without visible labels above their buttons.
 Task Summary starts grouped by Dataset with all groups and its four total metrics
@@ -345,11 +358,49 @@ and modal CRUD trigger; non-flattened Tasks show a Task-level scoring comment
 count column (visible by default for administrators/annotators or when populated)
 with the same commented/uncommented filter. On Home, the Leaderboard `Comments`
 column and the Trial sidebar's Verification panel (or Trajectory panel for
-non-Harbor Trials) expose Trial-level scoring-result comments CRUD, commented/uncommented
+non-Harbor Trials) expose whole-Trial comments CRUD, commented/uncommented
 filtering (including Saved Views and shared links), search, and spreadsheet export;
 for administrators and annotators the column defaults to visible when rows exist,
 while guests see it automatically when comments are present. Comment threads keep
 the text composer collapsed behind the Add comment button until clicked.
+
+Home can flatten the Leaderboard by recorded scoring result. Each row opens
+the corresponding Verification result and exposes its own comment thread and
+review columns. A Trial with no results retains one empty row. The ordinary
+table shows the total number of item comments. The catalog indexes result rows by Trial and position and includes their text in the Trial search index. Unreadable annotations show a warning in Verification. Flattened results with equal sort values retain their recorded order within each Trial. Item predicates apply together
+to one result. Summaries count each matching source once. Saved View predicates,
+shared locations and spreadsheet exports use the same query across pages. The
+save dialog and the saved configuration show numeric conditions in the filter
+editor's units and identify the granularity of review-column conditions.
+A Saved View referencing a removed review column matches no rows and is flagged in the summary list.
+Leaderboard Excel exports retain text exceeding one cell (32,767 UTF-16 units) in numbered parts on
+the Long text worksheet, identified by the originating row and column. Explicit
+scoring-item columns require a flattened export. Selected JSON exports include
+Trial and scoring-item reviews and column definitions for every source type.
+Administrators manage Trial and scoring-item columns and may fill empty cells
+for selected rows or the matching query across pages, up to 100,000 targets
+per fill. Review filters accept up to 128 keys and 4,096 values in total,
+with at most 65,536 characters per value and 1,048,576 characters overall.
+
+The catalog generation guards the initial selection. Multi-batch fills run in
+the background against that fixed selection. Each batch rechecks the column,
+source identities and scoring targets. Changes to other Trials do not interrupt
+the fill. An interrupted fill reports the committed changes, source failures
+and remaining sources. Reopen the column to fill remaining empty cells.
+Existing values are preserved. Column removal clears indexed values in bounded
+batches and rechecks for concurrent edits before deleting the definition.
+
+An import, a fill and a column removal may prepare concurrently. Only one
+operation of each kind can run at once. Their commits share the catalog
+writer. Shutdown stops these workers at progress or batch boundaries and
+retains published batches.
+Failed clears leave the column available for retry. Detached sources retain
+their overlays. Deleted column IDs are never reused. In the flattened table,
+a selected row targets its exact result for item columns and its source once
+for Trial columns. The trajectory overview selects visible results for a Trial.
+Deselecting that Trial clears all its selected results, including other pages. Annotators may edit individual cells
+only when the definition permits it. See the [annotation storage
+contract](state-and-data.md#annotation-comments).
 
 The service persists Task inventory and Dataset aggregates in a disposable
 workspace cache. Startup checks sources in the background while returning the
@@ -750,7 +801,9 @@ the operation ID.
 Saved View Markdown frontmatter owns the exact display name. Files use a fixed
 length lowercase digest of that name, so distinct names remain distinct on
 case-insensitive filesystems and accepted Unicode names fit filesystem component
-limits. Reads verify that the name matches the file identity. Rename writes the
+limits. Reads verify that the name matches the file identity. A single-field
+workspace view is normalized on read and written in the ordered format on its
+next save. Browser storage upgrades its retained definitions on first load. Rename writes the
 new identity before removing the old file; filters and notes remain editable.
 If removing the old file fails, rename rolls back the new file and reports the
 error. This two-file operation is not crash-atomic. Invalid or unsupported view
@@ -817,32 +870,52 @@ Canonical source associations are read-only, while imported reports may also cha
 their directly associated sessions. Only imported report packages can be deleted here.
 Dataset and Job associations follow the [report data contract](state-and-data.md#evaluation-reports).
 
-The Home Trial sidebar keeps run status, score, and score source visible above
-the applicable tabs, ordered Verification, Task, and Trajectory. Non-Harbor
+The Home Trial sidebar and main reader share the same summary above the tabs.
+It shows run status and score, available test counts, LLM judge status and
+score, and rule score. Evidence and reward-consistency warnings appear when
+applicable. Both readers lay out four items per row when space permits and use
+fewer columns on narrow layouts. The applicable
+tabs are ordered Verification, Task, and Trajectory. Non-Harbor
 Trials show only Trajectory. Harbor Trials always offer
 Verification and Trajectory; Task is offered when the root Trial has a Task
 name and its live Task metadata is not `not_configured`. Task resolution or
 read errors remain visible within Task rather than hiding that tab.
 Verification uses a searchable file tree and on-demand previews under the
-[evaluation evidence contract](evaluation.md).
+[evaluation evidence contract](evaluation.md). In the selected file's header,
+**View** holds the available presentation controls (raw text, JSON, formatted
+preview and expanded media). **Actions** holds copying, downloading the file
+and revealing it in the file manager when available.
 The preview content pane fills the remaining sidebar height and owns scrolling;
 raw file text has no separate height cap or nested scroll area.
 Complete JSON files offer a key-based collapsible view for nonempty objects,
 arrays, and long strings. Small trees open initially; larger or deeply nested
 trees defer branches until expanded, with collections loaded in batches and
-bounded work per expansion. Existing score summaries remain available alongside
-the JSON view, which is built only when selected. The verification browser opens
-`verifier/score.json` first when available, then falls back to reward files and
-the Trial result. An incomplete generic Judge assessment displays an unscored
+bounded work per expansion. The structured `score.json` preview shows the
+recorded scoring formula and individual verdicts when available. File-level
+scores, test totals and statuses can be inspected in JSON or raw text. A valid,
+complete score file with no formula or verdicts opens directly in the JSON view.
+The verification browser opens `verifier/score.json` first when available, then
+falls back to reward files and the Trial result. An incomplete generic Judge assessment displays an unscored
 total alongside its retained rule score and test counts. The verification summary
 shows the weighted rule component whenever the score records it. This selection does
 not change the authoritative Trial score.
-In the structured score preview each verdict shows the recorded deterministic
-rule description or Judge rubric question beneath its ID when available.
+In the structured score preview each verdict shows its ID on the left and its
+status and score at the upper right. The recorded deterministic rule description
+or Judge rubric question appears beneath the ID when available.
 For scores without that text, the preview can show the current linked Task
 definition, matched by step, item kind and ID and identified as current Task text.
-The expanded verdict shows the reason for the outcome.
+Rule and rubric verdicts in score and Judge previews always show their reasons
+and available actions beneath the item heading. Selecting an item ID on the
+leaderboard focuses that heading in Verification.
 Recorded weighted formulas include normalization when weights do not sum to one.
+Rule and rubric verdicts place **References** at the right end of the action
+row, with any Judge controls on the left. The menu lists linked artifacts.
+For a linked Task, **Go to scoring item** opens its current definition in the
+main reader's Task tab, even for a verdict without artifacts. The reader
+matches the Trial step, item kind and ID and highlights the rule or rubric.
+A missing definition is shown as unavailable. Artifact entries open their
+files in the main reader's Verification tab. Both actions preserve the
+sidebar's score preview and filters.
 Evidence links use retained manifest mappings, or the score's declared
 verifier-relative evidence URI when no usable mapping exists, including when the
 manifest cannot be fetched or parsed. Only safe paths already
@@ -855,7 +928,16 @@ Trajectory; an explicitly requested applicable tab is honored, while selecting a
 trajectory step opens Trajectory. An inapplicable tab in a shared location or
 current selection falls back to the Trial's default and replaces the location
 without adding browser history. Only applicable tabs and panels are mounted.
-Imported trajectories have Trajectory, Info and Timing tabs. Keyboard navigation
+Imported trajectories have Trajectory, Info and Timing tabs.
+[Imported Trial snapshots](state-and-data.md#imported-trial-snapshots) also
+provide Verification with the recorded scoring criteria, verdicts, reasons and
+review controls. If the primary score is absent, Verification labels any fallback
+score from verifier evidence separately. Only Harbor sources offer the retained verification file tree.
+The administrator import form accepts one server path at a time. Import results
+count added, unchanged, conflicting and failed Trials separately, and identify
+read-only verdicts. Progress distinguishes reading from publication. The final
+report retains the first 200 diagnostics and counts omitted entries.
+A partial import retains the input for retry. Keyboard navigation
 visits the tabs available for the selected Trial.
 Inapplicable browsers are not initialized or loaded, and becoming inapplicable
 invalidates their previous reads and state. Subagent navigation changes the
@@ -916,7 +998,7 @@ policy or standard-library classes.
 
 The ACP WebSocket and reference-candidate API are administrator-only and same-origin
 because an allowlisted Agent runs with the OS authority of `peval serve`; an ACP
-permission card is Agent protocol state, not an operating-system sandbox.
+permission card is Agent protocol state, not an operating-system sandbox. Grant and refusal actions have equal visual emphasis.
 Binary WebSocket messages, oversized frames, excess concurrent connections, and
 unconfigured Agent IDs fail at the gateway boundary. Agent credentials must
 already be provisioned in the inherited environment or Agent profile.
@@ -931,8 +1013,15 @@ ACP session transcripts and pending interactions remain inside the Agent and
 the live `pretty-aui` controller; they are not evaluation evidence, workspace
 overlays, or reports. On wide screens the Copilot drawer stays alongside the
 workspace while navigating and while opening or closing a configuration dialog.
+Drag the drawer’s left edge or focus it and use the arrow keys to resize it. The home page remembers the Copilot width for the workspace. With another right sidebar open, both panels share that sidebar’s width. At 900 CSS pixels and below, Copilot fills the screen.
 On narrow screens its Configure agents link dismisses the full-screen drawer
 so the Agent settings are accessible. Navigation preserves the chat controller.
+While an Agent is running or waiting for a decision, Enter or the queue button
+adds a message to the current conversation. Up to five messages wait in order.
+You can remove a queued message or return it to an empty draft for editing.
+Automatic sending waits for a connected, idle conversation with an empty
+composer. The queue lives in the current browser session controller.
+
 Copilot uses the workspace's light palette for its native controls and scrollbars
 regardless of the operating system theme. The wheel supplies its browser modules
 and stylesheet from the workspace origin. Neither scripts nor stylesheets
@@ -942,16 +1031,25 @@ controller's session instance. In-page navigation, session selection and
 same-controller reconnection preserve drafts; explicit disconnect, Agent change,
 page reload and controller destruction end that guarantee. Loading Copilot on a clean profile does not create a preference record.
 The host connection controls follow controller connection state, including
-recovery initiated by the chat's Retry action.
+bounded retries after an unexpected transport loss and manual retry. Rapid disconnects share the same retry budget until a connection stays stable. Automatic recovery reopens the same remote sessions through the existing controller, retaining their observed transcript and unsent drafts. A dispatched prompt is never submitted again automatically. Updating the Agent catalog preserves a connection while its Agent remains available.
 
-The composer offers References and Prompts next to the attachment control. References follows
+Each selected session opens at its latest message. The transcript announces turn starts and outcomes and keeps failed and cancelled outcomes visible. Timed requests pause when the user focuses them.
+Reopening a connected drawer focuses the composer. The composer text area and
+model search stay borderless on focus. Keyboard navigation highlights the
+focused model option.
+In a chat at least 560 CSS pixels wide, a rail on the right lets users jump
+between turns once there are two or more.
+Settled requests show the selected Agent option verbatim or a localized
+outcome. Generic tool calls without output show their input as the copyable
+fallback. Terminal updates preserve completed lines and apply ANSI changes to
+the active line.
+
+A toolbar immediately above the composer displays Prompts and References as text buttons, in that order, aligned with the left edge of the input. References follows
 the current workspace object selected by the user or an explicit location. A change
 while its picker is open invalidates that selection. Each prompt shows a
 single-line preview beside its name. Hovering the row reveals the full template.
-Images and Agent commands have separate controls. The session toolbar shows
-Model, Mode and Effort when advertised by the Agent. The model list groups
-qualified choices by provider. Larger model lists
-support search. Changing a setting keeps keyboard focus on its control; a rejected
+The leading + menu contains Images when supported. Immediately before Send, a single button shows the selected model and effort and opens their controls. The Mode menu button sits immediately to the right of + and announces the current choice. The trigger fits its displayed selection. Within the picker, Model and Effort each open a borderless list. Provider headings identify model groups and individual rows show the short model name. Larger model lists
+support search. Selecting a model or effort returns focus to the trigger after acknowledgement; a rejected
 change leaves the Agent's last acknowledged value selected. Starting fresh after
 an error requires confirmation before discarding the local transcript and draft. Completed turns group
 their intermediate steps behind a disclosure. Local submission and final-answer
@@ -963,7 +1061,7 @@ and read-only task checkboxes, quotes, fenced code, tables and explicit links.
 Raw HTML is text, and Markdown image references do not load remote images.
 Copying an answer preserves its original Markdown, including indentation.
 
-Administrators share session pins, archives and display aliases within the workspace, scoped to the configured Agent and session ID. Opening the session dialog refreshes the first Agent page and the shared preferences. Its row actions expose archive and pin directly on hover or keyboard focus and in the menu on touch. Pins sort first. Within each group, the Agent's activity time takes precedence over locally observed creation time. Reading history does not create a timestamp. Archiving a session leaves its work accessible from Archived. The Agent owns its original title, messages and deletion. The stored activity
+The header shows the active session title on the left. The client remembers its last known Agent title alongside the saved session so restoring it also works when replay omits title metadata. Double-click the title or focus it and press Enter or F2 to edit the shared alias. Enter saves and Escape cancels. The history icon immediately precedes New session on the right. Administrators share session pins, archives and display aliases within the workspace, scoped to the configured Agent and session ID. Opening the session dialog refreshes the first Agent page and the shared preferences. Each session occupies one 32px row with a leading status slot, a single-line title and trailing activity time or pending status. Selection highlights the full row. A pinned session carries a pin beside its time. The dialog fits the visible session titles and actions within the viewport and keeps the same width as the pointer moves between rows. On devices with hover, pointing at a row or focusing it with the keyboard reveals More, Archive and Pin. On touch screens, More stays visible beside the activity time or pending status. Tap More or long-press the title to open the row menu. Archived rows have muted titles and a Restore action. The dialog uses named icons for its archive filter, dismissal and pagination. Pins sort first. Within each group, the Agent's activity time takes precedence over locally observed creation time. Reading history does not create a timestamp. Archiving a session leaves its work accessible from Archived. The Agent owns its original title, messages and deletion. The stored activity
 time and Agent title are display hints for off-page sessions. An edit from an
 older session listing preserves newer dated hints. Concurrent changes to different preference fields merge,
 and the last write to the same field wins. A damaged or oversized organization

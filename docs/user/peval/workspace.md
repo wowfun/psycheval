@@ -97,6 +97,31 @@ coverage and missing reason. Mixed summaries keep their numeric aggregates and
 explain differing formulas and Trial counts. Decode TPS measures effective output
 throughput including retry waiting; provenance is also retained in JSON and Excel.
 
+### Comment on a Trial scoring result
+
+On the Home leaderboard, open **View → Flatten scoring items**. Find the Trial
+and Step, then open the **Scoring comments** cell for the rule or rubric you
+want to review. Click the item ID to see its verdict, comments and review
+fields together in Verification. In the ordinary Trial view, **Result comment
+count** shows the total across its scoring items.
+
+Administrators can open **Columns** to add a review field. Choose Trial or
+scoring-item granularity and enable annotator editing if needed. To set a
+default, select the rows first or apply it to all matching rows across pages.
+Existing cell values are preserved.
+
+### Compare models within each Task
+
+In **Leaderboard Summary → Group by**, choose **Overall** to clear the current
+fields, check **Task** and **Model** in that order, then click **Apply**. Each
+row shows the Trials for one Task and model. Choose **Reward** and **Active
+Duration** under **Metrics** to compare quality and runtime side by side.
+Switch **Mean** to **P95** to inspect the same groups at the 95th percentile.
+To keep groups whose mean Reward exceeds 0.5 and is at most 1, open
+**Filter groups → Mean**, select **Reward**, enter `0.5<x<=1` and press Enter.
+To separate identically named Tasks from different Datasets, filter the
+Leaderboard by Dataset first.
+
 ### Other workspace settings
 
 One file may configure both the CLI and Harbor host execution:

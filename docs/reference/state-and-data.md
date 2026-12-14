@@ -116,6 +116,50 @@ never delete a valid existing cache. The workspace
 Each Agent’s Copilot preferences survive restarts. A sibling `.lock` file coordinates
 concurrent edits across processes. Both files are local workspace state.
 
+## Imported Trial snapshots
+
+A trusted installed Python distribution registers a callable under
+`psycheval.trial_importers`. Its entry-point name identifies the platform.
+Discovery caches entry-point metadata for the life of the process without
+loading plugins. An explicit import selects one unique
+entry point, passing a read-only input path and `ImportOptions`. The plugin
+owns streaming its file, recognizing agent formats and returning a v1
+`TrialBatch` of independent `ImportedTrial` or recoverable `ImportIssue`
+records. Plugins should remove sensitive data before returning any evidence
+or diagnostics. Workspace readers never invoke the importer.
+
+Within one evaluation namespace, platform, batch ID and native Trial ID
+identify one local snapshot. A supplied batch ID overrides the plugin default.
+Each Trial holds a strict ATIF trajectory and an authoritative `evaluation.json`
+with source identity, run status, optional primary score and reason, and scored
+items. Scores retain their original scale. Missing primary scores stay absent.
+A stable, unique item ID identifies a review target within its Trial. Missing or
+duplicate IDs produce read-only items and a warning. Plugins may derive IDs from
+durable rule identities, never list positions. Ratings and review overlays have
+independent lifetimes during reimport.
+
+An import accepts a regular file up to 2 GiB and at most 100,000 records,
+including diagnostics. A trajectory can encode up to 64 MiB and an evaluation
+up to 16 MiB. The aggregate staging budget is 4 GiB of encoded data including
+identity files. Exceeding a file, count or aggregate limit aborts before
+publication. An oversized or unwritable individual record produces a diagnostic.
+These limits cover workspace intake. Trusted plugins own the resources used
+by their parsers.
+
+The importer parses and stages records outside discovery and the workspace
+writer lease. Only publication and the corresponding source projections take
+the lease, one bounded batch at a time. A file
+error discards staging. Invalid records are diagnosed individually. A repeated
+Trial ID excludes all records with that ID, including IDs reported in an
+`ImportIssue`. Each accepted Trial is published atomically. Reimport compares
+the retained trajectory and evaluation, ignoring file location and record order.
+Identical snapshots are skipped, changed evidence requires a different batch.
+The source catalog can rebuild from snapshots without the input file or plugin.
+The Job filter uses the platform and batch label. This creates no managed run.
+Administrators may edit snapshot notes without refreshing evidence. Selected
+JSON exports include the imported evaluation. The detailed spreadsheet retains platform and batch identity.
+Expand scoring items to export each verdict with its review fields.
+
 ## Trajectories and sidecars
 
 Every CLI-exported `trajectory.json` is a complete ATIF-v1.8 document. A
@@ -249,7 +293,7 @@ rejecting `Cc` control characters other than `\n`, `\r`, and `\t`); `author_id`
 and `updated_at_ms` are optional metadata stamped by the server on API writes
 (omitted fields are preserved on disk and hidden in the UI), and each read
 projects a computed `revision` token for `If-Match` optimistic concurrency. Each
-target admits at most 200 comments and each overlay file is bounded to 4 MiB,
+target admits at most 200 comments and each overlay file is bounded to 4 MiB of serialized UTF-8 including whitespace,
 serialized with a store-level file lease and atomic writes.
 
 Dataset scoring-item comments live per Task at
@@ -285,7 +329,7 @@ resource exposes collection GET/POST and revision-checked member PATCH/DELETE.
 Scoring-item comments are merged into Dataset inventories, Task detail, and
 flattened Task exports at read time.
 
-Trial scoring-result comments live in each source's existing workspace overlay as
+Whole-Trial comments live in each source's existing workspace overlay as
 `review_comments.json` (`harbor/<mount>/<job>/<trial>/review_comments.json` for
 linked Harbor Trials, `<artifact_dir>/review_comments.json` for local sources),
 separately from `notes.md`. Users may edit `review_comments.json` directly using
@@ -297,6 +341,31 @@ filtering and facets (`review_comments`: `commented` / `uncommented`),
 Leaderboard search, column presence, and Leaderboard exports. Administrators may
 edit or delete any comment; annotators may edit or delete only comments whose
 `author_id` matches their own non-admin `user_id`.
+
+Home review columns are workspace-wide definitions in
+`.peval/collections/trial-columns.json`. Each definition applies to a Trial
+source or one scored result. Its type, options and annotator permission follow
+the Task column rules. Values and per-result comment threads live in
+`result_annotations.json` in the source overlay. Whole-Trial comments retain
+their existing resource. Column definitions have immutable IDs, so a saved
+filter identifies a deleted column even after the name is reused. For Harbor, the source, including the selected Step,
+the rule or rubric kind, and the recorded item ID identify a result in
+`verifier/score.json`. Ambiguous or absent IDs have no writable target.
+Both imported and Harbor Trials read the review sheet from
+`GET /api/result-annotations/{source}`. It returns the catalog generation,
+scored results with their comment threads and values, and the review column
+definitions and revision. A Harbor score preview supplies only the mapping
+from original verdict positions to stable result keys (`result_keys`) alongside
+the redacted file. A reader joins by key even when the verdict order changes.
+Mounted views share the review read for a source. The source key identifies
+an immutable imported snapshot across catalog generations.
+After a write, readers apply the returned change locally and skip a redundant
+read when the catalog confirms the same generation and column revision.
+A generation gap or changed definitions require a fresh read.
+Search index text stays in the catalog. Writes recheck the retained result,
+column permission and expected value. Filling or editing an unchanged value
+preserves the overlay and its file revision.
+Editing annotations never modifies scores, evidence or a live Dataset.
 
 ## Telemetry
 
@@ -586,7 +655,16 @@ their own versioned storage.
 
 Leaderboard summaries cover every Trial matched by the current source state,
 search, facets, and applied Saved Views, including browser-local Saved Views.
-Pagination, sorting, and row selection do not change that scope. Leaderboard and
+Pagination, sorting, and row selection do not change that scope. Grouping uses an
+ordered selection of Agent, Model, Category, Task, Job and Provider. An empty
+selection summarizes the whole query. Each observed combination of raw field
+values defines one group, including missing components. Group order follows the
+selected fields lexicographically. Task groups use the recorded Task name.
+Responses carry ordered component values, a selection key, the Trial count and
+per-metric statistics. Display labels quote components containing separators,
+quotes or the missing-value marker. Selection keys are opaque. Composite
+grouping supports up to 4,096 groups within a 65,536 group-metric budget.
+Single-field grouping supports 1,000 groups. Leaderboard and
 Saved View grouped summaries treat each measured Trial as one observation for
 Count, Mean, and percentile statistics. Unknown Trial values are excluded while
 an explicit numeric zero remains part of the distribution. Summary tables,
@@ -669,6 +747,9 @@ presentation or the URL.
 Summary Excel requests require the ordered metric selection and comparison group
 selection (`null` for all, an array of string/null group keys for explicit groups).
 The server intersects explicit keys with the current summary in summary order.
+The first worksheet for each summary has one row per group with separate dimension
+columns, Trial count and selected metric values at the chosen statistic. Its detail
+worksheet includes measured counts, all statistics and metric charts.
 Malformed IDs,
 duplicates and capacity violations are request errors. Syntactically valid but
 unavailable IDs remain gaps; requests require at least one registered metric.
