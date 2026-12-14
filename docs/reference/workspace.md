@@ -266,6 +266,32 @@ client-supplied totals; PNG captures the displayed summary. Unknown values remai
 null or blank in data exports. Archived
 Tasks retain management controls but have no scoring view, export, or summary.
 
+A nonempty editable table cell offers a bottom-right fill handle. Drag vertically
+within the current filtered, sorted page. With the cell focused, Alt+Up or
+Alt+Down starts a keyboard fill. Adjust the endpoint with Up or Down and
+press Enter to apply or Escape to cancel. Read-only cells and repeated logical
+targets are skipped without advancing the sequence. Numbers advance by one per
+target downwards and decrease by one upwards. Unique IDs, names and registry
+paths advance only a trailing decimal suffix, preserving its minimum width.
+Other values copy in full. Zero and false are populated. Equal targets count
+towards the sequence but need no write. Overwriting populated cells requires
+one confirmation. Escape, loss of pointer capture or focus, and returning to
+the starting cell cancel the drag.
+
+Fill is opt-in for each editable column. A drag snapshots row identities,
+values and edit guards. The preview counts replacements and shows known
+conflicts. Invalid sequences and known uniqueness conflicts prevent submission.
+One synchronous fill accepts up to 128 changed owners and 1,024 changed cells,
+subject to the workspace JSON request limit. Larger selections must be narrowed
+before submission. These limits do not apply to background operations.
+Saved View edits check the original value of the edited field and retain
+concurrent changes to other fields. Filters and grouping form one configuration.
+Custom-column writes specify explicit targets in one column and granularity, with the same
+permission and value checks as inline edits. Each Task file or Trial overlay
+is updated once per fill, checking the Task revision or previous Trial cell
+values. A write failure stops subsequent groups and reports completed, failed
+and unattempted cells. Completed groups remain saved.
+
 New custom columns offer Task (default) or scoring-item granularity. Item
 columns appear in the flattened table and persist in native task.toml under
 `[metadata.psycheval_scoring_items]`, indexed by the canonical scoring-item key.
@@ -301,9 +327,9 @@ current-value preview, and remove the key from `[metadata]` when cleared.
 Deleting a custom column removes its shared definition and, when confirmed for
 populated keys, batch-removes the key from editable Tasks' `task.toml`. Guests
 and read-only WorkBuddy Datasets can read, filter, sort, group, and export custom
-columns. Column definition management, batch metadata operations, undefined
+columns. Column definition management, bulk management operations, undefined
 discovered columns, and complex TOML values remain administrator-only; annotators
-may inline-edit or clear individual cells on writable native Harbor Datasets only
+may inline-edit, clear or drag-fill cells on writable native Harbor Datasets only
 for custom columns whose shared definition enables `annotator_editable` for that
 exact `(key, granularity)` pair, validated server-side against the column's
 declared type and dropdown options, and receiving path-safe Task projections
@@ -398,7 +424,7 @@ Failed clears leave the column available for retry. Detached sources retain
 their overlays. Deleted column IDs are never reused. In the flattened table,
 a selected row targets its exact result for item columns and its source once
 for Trial columns. The trajectory overview selects visible results for a Trial.
-Deselecting that Trial clears all its selected results, including other pages. Annotators may edit individual cells
+Deselecting that Trial clears all its selected results, including other pages. Annotators may edit and drag-fill cells
 only when the definition permits it. See the [annotation storage
 contract](state-and-data.md#annotation-comments).
 
@@ -972,10 +998,10 @@ Annotators receive the same path-safe projections as guests (plus the opaque
 content-hash Task `revision` needed for `If-Match` concurrency checks), CRUD
 access to workspace-overlay Task comments, scoring-item comments and Trial
 scoring-result comments (restricted to editing or deleting comments matching
-their own annotator `user_id`), and single-cell `task.toml` metadata edits on
-writable native Harbor Datasets strictly for custom columns whose shared
+their own annotator `user_id`), and explicit cell edits and fills in Trial annotations and
+writable native Harbor Task metadata strictly for custom columns whose shared
 definition enables `annotator_editable`; configuration, source paths, custom
-column definition management, batch metadata writes, arbitrary Task/Dataset file
+column definition management, bulk default writes, arbitrary Task/Dataset file
 edits, Trial notes/tags/state edits, Job execution, Judge runs, ACP Copilot, and
 localhost file-manager reveal remain administrator-only.
 Administrators may inspect source locations, refresh, moderate any comment, and

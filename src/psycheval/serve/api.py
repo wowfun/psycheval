@@ -120,6 +120,7 @@ from psycheval.serve.api_models import (
     MountPatchRequest,
     PathSelectionRequest,
     PromptPutRequest,
+    RegistryEdits,
     SessionInspectionRequest,
     SourceImportRequest,
     SourceKeysRequest,
@@ -137,6 +138,7 @@ from psycheval.serve.api_models import (
 )
 from psycheval.serve.api_support import (
     add_source_result_payload,
+    apply_registry_edits,
     catalog_query,
     catalog_query_payload,
     catalog_view_names,
@@ -165,6 +167,7 @@ from psycheval.serve.assets import (
     packaged_web_asset_with_etag,
     workspace_stylesheet_asset,
 )
+from psycheval.serve.cell_writes import register_cell_routes, set_source_field
 from psycheval.serve.errors import HttpError
 from psycheval.serve.exports import build_serve_export, build_summary_serve_export
 from psycheval.serve.file_downloads import file_response_headers, zip_download
@@ -512,6 +515,7 @@ def create_app(runtime: ServeRuntime, access_control: ServeAccess) -> FastAPI:
 
     register_jobs_routes(app)
     register_collection_routes(app)
+    register_cell_routes(app)
     register_comment_routes(app)
     from psycheval.serve.result_annotations import register_result_annotation_routes
 
@@ -954,14 +958,19 @@ def _register_source_routes(app: FastAPI) -> None:
             raise ProblemException(400, str(exc)) from exc
 
         def mutate() -> None:
-            if "alias" in body.model_fields_set:
-                alias = body.alias.strip() if body.alias else None
-                runtime.store.set_source_alias_row(row, alias or None)
-            if "category" in body.model_fields_set:
-                category = body.category.strip() if body.category else None
-                runtime.store.set_source_category_row(row, category or None)
-            if body.tags is not None:
-                runtime.store.set_source_tags_row(row, list(dict.fromkeys(body.tags)))
+            if "previous" in body.model_fields_set:
+                field = next(iter(body.model_fields_set - {"previous"}))
+                current = runtime.catalog.row_for_key(source_key)
+                value = current.get("source_" + field) or (
+                    [] if field == "tags" else ""
+                )
+                if current["source_ref"] != row["source_ref"] or value != body.previous:
+                    raise ProblemException(412, "Source changed; refresh before saving")
+            for field in ("alias", "category", "tags"):
+                if field in body.model_fields_set and (
+                    field != "tags" or body.tags is not None
+                ):
+                    set_source_field(runtime.store, row, field, getattr(body, field))
             if body.notes is not None:
                 runtime.store.save_source_notes_row(row, body.notes, runtime.config)
             if body.active is not None:
@@ -1296,7 +1305,10 @@ def _register_view_routes(app: FastAPI) -> None:
         try:
             with workspace_write(runtime):
                 view = runtime.workspace_views.update(
-                    name=name, field=body.field, value=body.value
+                    name=name,
+                    field=body.field,
+                    value=body.value,
+                    previous=body.previous,
                 )
         except WorkspaceViewConflict as exc:
             raise ProblemException(409, str(exc)) from exc
@@ -1972,6 +1984,33 @@ def _register_harbor_mount_routes(app: FastAPI) -> None:
         result = runtime.mutate_with_background_reconcile(
             "harbor-mount-config",
             lambda: update_harbor_mount_config(runtime.store, runtime, payload),
+        )
+        return _config_operation_response(
+            runtime, runtime.operation(result["operation"]["operation_id"])
+        )
+
+    @app.patch(
+        "/api/harbor/registry-cells",
+        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+    )
+    @access(ADMIN_ACCESS)
+    def patch_registry_cells(
+        request: Request,
+        body: RegistryEdits,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> JSONResponse:
+        runtime = writable_runtime(request)
+        # Registry changes can add or remove source bindings. Manual rule counts
+        # affect only the Task inventory, never source discovery or projections.
+        result = runtime.mutate_with_background_reconcile(
+            "harbor-mount-config" if body.mounts else "harbor-dataset-config",
+            lambda: apply_registry_edits(runtime, body, if_match),
+            reconcile_scope=ReconcileScope.none() if body.rules else None,
+            task_targets=[
+                {"dataset_id": edit.dataset_id, "dirty": (edit.task,)}
+                for edit in body.rules
+            ]
+            or None,
         )
         return _config_operation_response(
             runtime, runtime.operation(result["operation"]["operation_id"])

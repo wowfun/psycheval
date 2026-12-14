@@ -223,6 +223,35 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 limited.stop()
                 self.stop(store, server, thread)
 
+    def test_view_fill_guards_only_the_edited_field_and_retains_other_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store, runtime, server, thread = self.running_server(root)
+            try:
+                for name in ("A", "B"):
+                    runtime.workspace_views.save(
+                        name=name,
+                        filters={"tags": ["latest"]},
+                        group_by=["agent"],
+                        notes="" if name == "A" else "changed",
+                    )
+                items = [
+                    {"name": name, "previous": "", "value": "filled"}
+                    for name in ("A", "B")
+                ]
+                status, _, body = self.request(
+                    server, "PATCH", "/api/views", {"field": "notes", "items": items}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)["saved"], ["A"])
+                self.assertEqual(json.loads(body)["failed"], 1)
+                saved = runtime.workspace_views.get("A").to_dict()
+                self.assertEqual(saved["notes"], "filled")
+                self.assertEqual(saved["filters"], {"tags": ["latest"]})
+                self.assertEqual(runtime.workspace_views.get("B").notes, "changed")
+            finally:
+                self.stop(store, server, thread)
+
     def test_saved_views_round_trip_conflict_overwrite_and_full_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

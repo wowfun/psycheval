@@ -1044,23 +1044,32 @@ class ResultAnnotations:
         return self.change(target, apply)
 
     def cell(self, target, column_id, value, previous):
-        def apply(owner):
-            values = owner.setdefault("values", {})
-            current = values.get(column_id)
-            if current != previous or isinstance(current, bool) != isinstance(
-                previous, bool
-            ):
-                raise CommentConflict(
-                    "Cell changed elsewhere; reopen it to review the current value"
-                )
-            if value == current and isinstance(current, bool) == isinstance(
-                value, bool
-            ):
-                return True, False
-            if value is None:
-                values.pop(column_id, None)
-            else:
-                values[column_id] = value
-            return True, True
+        return self.cells(column_id, [(target, value, previous)])
 
-        return self.change(target, apply)
+    def cells(self, column_id, changes):
+        def edit(data):
+            changed = False
+            for target, value, previous in changes:
+                owner = data.setdefault(target, {})
+                values = owner.setdefault("values", {})
+                current = values.get(column_id)
+                if current != previous or isinstance(current, bool) != isinstance(
+                    previous, bool
+                ):
+                    raise CommentConflict(
+                        "Cell changed elsewhere; reopen it to review the current value"
+                    )
+                if value == current and isinstance(current, bool) == isinstance(
+                    value, bool
+                ):
+                    continue
+                if value is None:
+                    values.pop(column_id, None)
+                    if not any(owner.values()):
+                        del data[target]
+                else:
+                    values[column_id] = value
+                changed = True
+            return True, changed
+
+        return self._mutate(edit)

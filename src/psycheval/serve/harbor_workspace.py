@@ -68,6 +68,12 @@ class HarborConflictError(HarborWorkspaceError):
     """The requested mutation conflicts with current workspace state."""
 
 
+class HarborRevisionConflict(HarborConflictError):
+    def __init__(self, current: str):
+        super().__init__("Content changed; refresh before saving")
+        self.current = current
+
+
 class HarborNotFoundError(HarborWorkspaceError):
     """The requested Dataset, Task, or file no longer exists."""
 
@@ -93,7 +99,12 @@ class HarborWorkspace:
         config: ToolConfig,
         *,
         task_catalog: TaskCatalog | None = None,
+        task_fill: bool = False,
     ) -> None:
+        # Only a single writer-guarded fill may reuse resolution across Tasks.
+        self._fill_datasets: dict[str, ResolvedHarborDataset] | None = (
+            {} if task_fill else None
+        )
         self.config_path = config_path.expanduser()
         self.config = config
         self.task_catalog = task_catalog if task_catalog is not None else TaskCatalog()
@@ -216,6 +227,64 @@ class HarborWorkspace:
         allow_partial: bool | None = None,
     ) -> ToolConfig:
         self._expect_config_revision(expected_revision)
+        return self.save_dataset_updates(
+            [
+                dict(
+                    dataset_id=dataset_id,
+                    new_id=new_id,
+                    path=path,
+                    mount_ids=mount_ids,
+                    allow_partial=allow_partial,
+                )
+            ]
+        )
+
+    def save_dataset_updates(self, changes: Iterable[dict[str, Any]]) -> ToolConfig:
+        updates = {}
+        associations = {}
+        ids = set()
+        paths = set()
+        known_mounts = {mount.id for mount in self.config.harbor_mounts}
+        for edit in changes:
+            dataset_id = edit["dataset_id"]
+            updated, selected = self._dataset_update(known_mounts=known_mounts, **edit)
+            path = os.path.normcase(updated.path)
+            if updated.id in ids or path in paths:
+                raise HarborConflictError("Duplicate Dataset id or path")
+            ids.add(updated.id)
+            paths.add(path)
+            updates[dataset_id] = updated
+            associations[dataset_id] = selected
+        datasets = tuple(updates.get(d.id, d) for d in self.config.harbor_datasets)
+        mounts = []
+        for mount in self.config.harbor_mounts:
+            dataset_ids = [
+                updates[key].id if key in updates else key
+                for key in mount.dataset_ids
+                if key not in updates or mount.id in associations[key]
+            ]
+            existing = set(mount.dataset_ids)
+            dataset_ids.extend(
+                dataset.id
+                for key, dataset in updates.items()
+                if key not in existing and mount.id in associations[key]
+            )
+            mounts.append(mount.validated_update(dataset_ids=tuple(dataset_ids)))
+        config = self.config.validated_update(
+            harbor_datasets=datasets, harbor_mounts=tuple(mounts)
+        )
+        return self._save_config(config.harbor_datasets, config.harbor_mounts)
+
+    def _dataset_update(
+        self,
+        *,
+        dataset_id: str,
+        new_id: str,
+        path: str,
+        mount_ids: Iterable[str],
+        known_mounts: set[str],
+        allow_partial: bool | None = None,
+    ) -> tuple[HarborDataset, set[str]]:
         current = self._dataset(dataset_id)
         self._validate_dataset_id(new_id)
         if new_id != dataset_id and any(
@@ -250,33 +319,10 @@ class HarborWorkspace:
             raise HarborWorkspaceError("mount_ids must contain only non-empty strings")
         if len(set(selected_mount_ids)) != len(selected_mount_ids):
             raise HarborWorkspaceError("mount_ids must not contain duplicates")
-        known_mount_ids = {mount.id for mount in self.config.harbor_mounts}
-        unknown_mount_ids = [
-            mount_id
-            for mount_id in selected_mount_ids
-            if mount_id not in known_mount_ids
-        ]
-        if unknown_mount_ids:
-            raise HarborNotFoundError(
-                f"Harbor mount not found: {', '.join(unknown_mount_ids)}"
-            )
-        selected_mount_id_set = set(selected_mount_ids)
-        datasets = tuple(
-            updated_dataset if item.id == current.id else item
-            for item in self.config.harbor_datasets
-        )
-        mounts = []
-        for mount in self.config.harbor_mounts:
-            dataset_ids = [
-                new_id if item == dataset_id else item for item in mount.dataset_ids
-            ]
-            if mount.id in selected_mount_id_set:
-                if new_id not in dataset_ids:
-                    dataset_ids.append(new_id)
-            else:
-                dataset_ids = [item for item in dataset_ids if item != new_id]
-            mounts.append(mount.validated_update(dataset_ids=tuple(dataset_ids)))
-        return self._save_config(datasets, tuple(mounts))
+        unknown = [key for key in selected_mount_ids if key not in known_mounts]
+        if unknown:
+            raise HarborNotFoundError(f"Harbor mount not found: {', '.join(unknown)}")
+        return updated_dataset, set(selected_mount_ids)
 
     def remove_dataset(self, *, dataset_id: str, expected_revision: str) -> ToolConfig:
         return self.remove_datasets(
@@ -287,25 +333,29 @@ class HarborWorkspace:
         self, dataset_id: str, task: str, count: int | None, *, expected_revision: str
     ) -> ToolConfig:
         self._expect_config_revision(expected_revision)
-        dataset = self._dataset(dataset_id)
-        if dataset.format != "workbuddy.v1":
-            raise HarborWorkspaceError(
-                "Manual rule counts are only supported for WorkBuddy"
-            )
-        self._task_path(self._task_root(dataset), task)
-        counts = dict(dataset.task_rule_counts)
-        if count is None:
-            counts.pop(task, None)
-        else:
-            counts[task] = count
-        updated = dataset.validated_update(task_rule_counts=counts)
-        return self._save_config(
-            tuple(
-                updated if item.id == dataset_id else item
-                for item in self.config.harbor_datasets
-            ),
-            self.config.harbor_mounts,
+        return self.save_rule_counts({dataset_id: {task: count}})
+
+    def save_rule_counts(self, changes: dict[str, dict[str, int | None]]) -> ToolConfig:
+        updates = {}
+        for dataset_id, tasks in changes.items():
+            dataset = self._dataset(dataset_id)
+            if dataset.format != "workbuddy.v1":
+                raise HarborWorkspaceError(
+                    "Manual rule counts are only supported for WorkBuddy"
+                )
+            root = self._task_root(dataset)
+            counts = dict(dataset.task_rule_counts)
+            for task, count in tasks.items():
+                self._task_path(root, task)
+                if count is None:
+                    counts.pop(task, None)
+                else:
+                    counts[task] = count
+            updates[dataset_id] = dataset.validated_update(task_rule_counts=counts)
+        datasets = tuple(
+            updates.get(item.id, item) for item in self.config.harbor_datasets
         )
+        return self._save_config(datasets, self.config.harbor_mounts)
 
     def remove_datasets(
         self, *, dataset_ids: Iterable[str], expected_revision: str
@@ -372,6 +422,15 @@ class HarborWorkspace:
                 shutil.rmtree(staging, ignore_errors=True)
         return self.task_detail(dataset_id, task_name)
 
+    def check_task_name(
+        self, dataset_id: str, directory: str, *, archived: bool
+    ) -> str:
+        root = self._mutable_dataset_root(self._dataset(dataset_id))
+        name = self._task_directory(directory)
+        if not archived and (root / name).exists():
+            raise HarborConflictError(f"Task directory already exists: {name}")
+        return name
+
     def rename_task(
         self,
         *,
@@ -402,6 +461,8 @@ class HarborWorkspace:
                 if isinstance(exc, ValueError):
                     raise HarborConflictError(str(exc)) from exc
                 raise
+        if self._fill_datasets is not None:
+            return {"directory": new_name}
         return self.task_detail(dataset_id, new_name)
 
     def rename_archived_task(
@@ -422,6 +483,8 @@ class HarborWorkspace:
             entry / TRASH_METADATA,
             json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8") + b"\n",
         )
+        if self._fill_datasets is not None:
+            return {"directory": metadata["directory"]}
         return self._trash_summary(dataset, entry)
 
     def trash_task(
@@ -1081,6 +1144,7 @@ class HarborWorkspace:
         expected_revision: str,
         overwrite: bool = True,
         item_keys: list[str] | None = None,
+        item_values: dict[str, Any] | None = None,
         allow_overwrite_complex: bool = True,
     ) -> dict[str, Any]:
         dataset = self._dataset(dataset_id)
@@ -1091,13 +1155,18 @@ class HarborWorkspace:
         config_path = self._safe_task_file(task_dir, "task.toml", must_exist=True)
         content = _read_regular_file(config_path, limit=TEXT_EDIT_LIMIT)
         if item_keys is not None:
+            if item_values is not None:
+                raise HarborWorkspaceError("Expected one set of scoring item values")
+            item_values = dict.fromkeys(item_keys, value)
+            value = None
+        if item_values is not None:
             scoring = self._task_scoring(dataset, task_dir)
             valid_keys = {item["key"] for item in scoring["scoring_items"]}
-            if value is None:
+            if all(v is None for v in item_values.values()):
                 valid_keys.update(
                     item["key"] for item in scoring.get("orphaned_item_metadata", ())
                 )
-            if not item_keys or not set(item_keys) <= valid_keys:
+            if not item_values or not set(item_values) <= valid_keys:
                 raise HarborWorkspaceError("Scoring item not found in Task")
         try:
             updated, changed = update_task_toml_metadata(
@@ -1105,7 +1174,7 @@ class HarborWorkspace:
                 key,
                 value,
                 overwrite=overwrite,
-                item_keys=item_keys,
+                item_values=item_values,
                 max_bytes=TEXT_EDIT_LIMIT,
                 allow_overwrite_complex=allow_overwrite_complex,
             )
@@ -1113,6 +1182,8 @@ class HarborWorkspace:
             raise HarborWorkspaceError(str(exc)) from exc
         if changed:
             _atomic_write(config_path, updated)
+        if self._fill_datasets is not None:
+            return {"revision": _directory_revision(task_dir, cache=self.task_catalog)}
         summary = self._task_projection(dataset, task_dir, resolved)
         return {name: item for name, item in summary.items() if name != "resources"}
 
@@ -1280,8 +1351,10 @@ class HarborWorkspace:
     def _resolved_dataset(self, dataset: HarborDataset) -> ResolvedHarborDataset:
         root = Path(dataset.path)
         self._validate_dataset_directory(root)
+        if self._fill_datasets is not None and dataset.id in self._fill_datasets:
+            return self._fill_datasets[dataset.id]
         try:
-            return resolve_harbor_dataset(
+            resolved = resolve_harbor_dataset(
                 dataset_id=dataset.id,
                 path=dataset.path,
                 format=dataset.format,
@@ -1289,6 +1362,10 @@ class HarborWorkspace:
             )
         except HarborDatasetError as exc:
             raise HarborWorkspaceError(str(exc)) from exc
+
+        if self._fill_datasets is not None:
+            self._fill_datasets[dataset.id] = resolved
+        return resolved
 
     def _validate_dataset_directory(self, root: Path) -> None:
         _assert_safe_directory(root, root)
@@ -1341,7 +1418,7 @@ class HarborWorkspace:
     def _expect_revision(self, path: Path, expected: str) -> None:
         actual = _directory_revision(path)
         if not expected or expected != actual:
-            raise HarborConflictError("Content changed; refresh before saving")
+            raise HarborRevisionConflict(actual)
 
     def _expect_dataset_revision(self, root: Path, expected: str) -> None:
         if not expected:

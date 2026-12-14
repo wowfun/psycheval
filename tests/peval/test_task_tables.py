@@ -691,6 +691,54 @@ def test_metadata_batch_normalizes_and_bounds_item_targets():
         )
 
 
+def test_fill_resolves_dataset_once_and_checks_each_task_without_projecting(tmp_path):
+    from importlib import import_module
+
+    from tests.harbor.test_task_scoring import task
+
+    harbor = import_module("psycheval.serve.harbor_workspace")
+
+    root = tmp_path / "native"
+    for name in ("one", "two"):
+        task(root / name)
+    config = tmp_path / "peval.toml"
+    config.write_text("", encoding="utf-8")
+    write_workspace_harbor_config(
+        config, (HarborDataset(id="native", path=str(root)),), ()
+    )
+    service = library(config)
+    revisions = {name: service.task_revision("native", name) for name in ("one", "two")}
+    fill = HarborWorkspace(config, service.config, task_fill=True)
+    with (
+        patch.object(
+            harbor, "resolve_harbor_dataset", wraps=harbor.resolve_harbor_dataset
+        ) as resolve,
+        patch.object(
+            fill,
+            "_task_projection",
+            side_effect=AssertionError("unexpected full summary"),
+        ),
+        patch.object(
+            harbor, "_directory_revision", wraps=harbor._directory_revision
+        ) as revision,
+    ):
+        saved = fill.set_task_metadata(
+            "native", "one", "quality", 1, expected_revision=revisions["one"]
+        )
+        (root / "two" / "instruction.md").write_text("edited concurrently")
+        with pytest.raises(HarborConflictError):
+            fill.set_task_metadata(
+                "native", "two", "quality", 2, expected_revision=revisions["two"]
+            )
+        assert resolve.call_count == 1
+        assert [
+            call.args[0].name
+            for call in revision.call_args_list
+            if not call.kwargs.get("cache")
+        ] == ["one", "two"]
+    assert saved == {"revision": service.task_revision("native", "one")}
+
+
 def test_scoring_item_metadata_respects_identity_revision_and_task_columns(tmp_path):
     from tests.harbor.test_task_scoring import task, write
 
@@ -1283,7 +1331,9 @@ def test_annotator_custom_metadata_permissions_validation_conflicts_and_projecti
     config_path.write_text('locale = "en"\n', encoding="utf-8")
     native_root = tmp_path / "native"
     task(native_root / "alpha")
-    write(native_root / "alpha", "tests/grader.json", '{"custom_checks":["ok"]}')
+    write(
+        native_root / "alpha", "tests/grader.json", '{"custom_checks":["ok","other"]}'
+    )
     # Seed a discovered key, a string array containing a blank element, and a complex TOML value inside alpha/task.toml.
     alpha_toml = native_root / "alpha" / "task.toml"
     alpha_toml.write_text(
@@ -1602,6 +1652,63 @@ def test_annotator_custom_metadata_permissions_validation_conflicts_and_projecti
         assert retried.status_code == 200, retried.text
         rev = retried.json()["task"]["revision"]
 
+        cells_url = "/api/harbor/task-metadata-cells"
+        group = {
+            "dataset_id": "native",
+            "task": "alpha",
+            "etag": f'"{rev}"',
+            "cells": [
+                {"item_key": item["key"], "value": value}
+                for item, value in zip(
+                    ann_alpha["scoring_items"], ("No", "Yes"), strict=True
+                )
+            ],
+        }
+        edits = {"key": "item_qa", "groups": [group]}
+        oversized = [{**group, "task": f"task-{i}"} for i in range(129)]
+        assert (
+            annotator.patch(
+                cells_url, json={**edits, "groups": oversized}, headers=origin
+            ).status_code
+            == 422
+        )
+        assert guest.patch(cells_url, json=edits, headers=origin).status_code == 403
+        assert (
+            annotator.patch(
+                cells_url, json={**edits, "key": "qa"}, headers=origin
+            ).status_code
+            == 403
+        )
+        invalid = {**group, "cells": [{**group["cells"][0], "value": 10}]}
+        assert (
+            annotator.patch(
+                cells_url, json={**edits, "groups": [invalid]}, headers=origin
+            ).status_code
+            == 422
+        )
+        from psycheval.serve.harbor_workspace import _atomic_write
+
+        with patch(
+            "psycheval.serve.harbor_workspace._atomic_write", wraps=_atomic_write
+        ) as write_task:
+            saved = annotator.patch(cells_url, json=edits, headers=origin)
+            assert saved.status_code == 200, saved.text
+            assert write_task.call_count == 1
+        assert str(native_root) not in saved.text and "Location" not in saved.headers
+        assert set(saved.json()["saved"][0]) == {"revision"}
+        rev = saved.json()["saved"][0]["revision"]
+        persisted = tomllib.loads(alpha_toml.read_text(encoding="utf-8"))["metadata"][
+            "psycheval_scoring_items"
+        ]
+        assert [persisted[c["item_key"]]["item_qa"] for c in group["cells"]] == [
+            "No",
+            "Yes",
+        ]
+        stale_fill = annotator.patch(cells_url, json=edits, headers=origin)
+        assert stale_fill.status_code == 412
+        assert stale_fill.headers["ETag"] == f'"{rev}"'
+        assert stale_fill.headers["X-Peval-Failed-Cells"] == "2"
+
         # Admin revoking annotator_editable immediately blocks further annotator edits.
         define_column(qa_col, {**qa_col, "annotator_editable": False})
         revoked = annotator.patch(
@@ -1610,7 +1717,153 @@ def test_annotator_custom_metadata_permissions_validation_conflicts_and_projecti
             headers=etag_header(rev),
         )
         assert revoked.status_code == 403
+        revoked_fill = {
+            "key": "qa",
+            "groups": [{**group, "etag": f'"{rev}"', "cells": [{"value": "Pass"}]}],
+        }
+        assert (
+            annotator.patch(cells_url, json=revoked_fill, headers=origin).status_code
+            == 403
+        )
         assert revoked.json()["type"] == "urn:peval:problem:metadata-forbidden"
+    finally:
+        runtime.close()
+        store.close()
+
+
+def test_registry_cell_writes_check_all_rows_and_commit_one_config(office):
+    from fastapi.testclient import TestClient
+
+    from psycheval.config import HarborMount
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+    from psycheval.serve.runtime import ServeRuntime
+    from psycheval.state import open_workspace_state
+    from tests.peval.serve_state_support import wait_catalog_operation
+
+    config, _ = office
+    root = config.parent
+    for name in ("left", "right", "jobs01", "jobs02"):
+        (root / name).mkdir()
+    datasets = [
+        HarborDataset(id=name, path=str(root / name)) for name in ("left", "right")
+    ]
+    mounts = [
+        HarborMount(id=name, path=str(root / name), dataset_ids=("left",))
+        for name in ("jobs01", "jobs02")
+    ]
+    write_workspace_harbor_config(
+        config, (*library(config).config.harbor_datasets, *datasets), tuple(mounts)
+    )
+    store = open_workspace_state(str(root))
+    runtime = ServeRuntime(store, load_config(workspace_root=root))
+    try:
+        admin = TestClient(create_app(runtime, ServeAccess(None)))
+        guest = TestClient(create_app(runtime, ServeAccess("secret")))
+        url = "/api/harbor/registry-cells"
+
+        def version():
+            return {"If-Match": admin.get("/api/config").headers["ETag"]}
+
+        edits = [
+            {
+                "dataset_id": d.id,
+                "new_id": f"task-{index}",
+                "path": d.path,
+                "mount_ids": ["jobs02"],
+            }
+            for index, d in enumerate(datasets)
+        ]
+        original = config.read_bytes()
+        headers = version()
+        assert (
+            guest.patch(url, json={"datasets": edits}, headers=headers).status_code
+            == 403
+        )
+        oversized = [{**edits[0], "dataset_id": f"dataset-{i}"} for i in range(129)]
+        assert (
+            admin.patch(url, json={"datasets": oversized}, headers=headers).status_code
+            == 422
+        )
+        rejected = [edits[0], {**edits[1], "new_id": "task-0"}]
+        assert (
+            admin.patch(url, json={"datasets": rejected}, headers=headers).status_code
+            == 409
+        )
+        assert config.read_bytes() == original
+        for payload in [
+            {"datasets": edits},
+            {
+                "mounts": [
+                    {
+                        "original_id": m.id,
+                        "new_id": f"runs-{i}",
+                        "path": m.path,
+                        "dataset_ids": ["task-0", "task-1"],
+                    }
+                    for i, m in enumerate(mounts)
+                ]
+            },
+            {"rules": [{"dataset_id": "office", "task": "office-one", "count": 7}]},
+        ]:
+            current = version()
+            response = admin.patch(url, json=payload, headers=current)
+            assert response.status_code == 202, response.text
+            wait_catalog_operation(runtime.catalog, response.json()["id"])
+            assert admin.patch(url, json=payload, headers=current).status_code == 412
+        saved = library(config).config
+        assert [m.id for m in saved.harbor_mounts] == ["runs-0", "runs-1"]
+        assert all(m.dataset_ids == ("task-0", "task-1") for m in saved.harbor_mounts)
+        assert saved.harbor_datasets[0].task_rule_counts == {"office-one": 7}
+    finally:
+        runtime.close()
+        store.close()
+
+
+def test_task_name_fill_preflights_collisions_and_stops_at_stale_row(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+    from psycheval.serve.runtime import ServeRuntime
+    from psycheval.state import open_workspace_state
+    from tests.harbor.test_task_scoring import task
+
+    root = tmp_path / "native"
+    names = ["first", "second", "third"]
+    for name in names:
+        task(root / name)
+    config = tmp_path / "peval.toml"
+    config.write_text('locale = "en"\n', encoding="utf-8")
+    write_workspace_harbor_config(
+        config, (HarborDataset(id="native", path=str(root)),), ()
+    )
+    service = library(config)
+    items = [
+        {
+            "dataset_id": "native",
+            "task": name,
+            "directory": f"task-{i}",
+            "etag": f'"{service.task_revision("native", name)}"',
+        }
+        for i, name in enumerate(names)
+    ]
+    store = open_workspace_state(str(tmp_path))
+    runtime = ServeRuntime(store, load_config(workspace_root=tmp_path))
+    try:
+        admin = TestClient(create_app(runtime, ServeAccess(None)))
+        url = "/api/harbor/task-names"
+        conflict = [items[0], {**items[1], "directory": "third"}]
+        assert admin.patch(url, json={"items": conflict}).status_code == 409
+        assert (root / "first").is_dir()
+        items[1]["etag"] = '"stale"'
+        response = admin.patch(url, json={"items": items})
+        assert response.status_code == 200, response.text
+        assert response.json()["saved"] == ["task-0"]
+        assert response.json()["failed"] == 1
+        assert (root / "task-0").is_dir()
+        assert (root / "second").is_dir()
+        assert (root / "third").is_dir()
     finally:
         runtime.close()
         store.close()

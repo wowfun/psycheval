@@ -802,3 +802,55 @@ def test_redacted_result_id_can_be_reviewed_from_its_guest_preview(
     finally:
         runtime.close()
         state.close()
+
+
+def test_explicit_trial_cells_stop_after_conflict_and_preserve_owner_atomicity(
+    result_review_workspace, review_sources, review_column
+):
+    runtime, _, _, admin, ann, guest = result_review_workspace
+    source, other = review_sources
+    _, col, _, _ = review_column
+    endpoint = "/api/trial-columns/cells"
+    cells = [
+        {"target": "rule:answer", "value": "miss", "previous": None},
+        {"target": "rubric:answer", "value": "ok", "previous": None},
+    ]
+    body = {
+        "column": col["id"],
+        "groups": [{"source": key, "cells": cells} for key in (other, source)],
+    }
+    assert (
+        guest.patch(
+            endpoint, json=body, headers={"Origin": "http://testserver"}
+        ).status_code
+        == 403
+    )
+    oversized = [
+        {"source": key, "cells": [{**cells[0], "target": str(i)} for i in range(513)]}
+        for key in (other, source)
+    ]
+    assert ann.patch(endpoint, json={**body, "groups": oversized}).status_code == 422
+    cells[1]["value"] = "invalid"
+    assert ann.patch(endpoint, json=body).status_code == 422
+    cells[1]["value"] = "ok"
+    cells[1]["target"] = "trial"
+    assert ann.patch(endpoint, json=body).status_code == 422
+    cells[1]["target"] = "rubric:answer"
+    response = ann.patch(endpoint, json=body)
+    assert response.is_success, response.text
+    result = response.json()
+    assert result["saved"] == [other] and result["failed"] == 2 and result["error"]
+
+    def values(key):
+        row = runtime.catalog.row_for_key(key, include_results=True)
+        return [item["values"].get(col["id"]) for item in row["scoring_results"]]
+
+    assert values(other) == ["miss", "ok"]
+    assert values(source) == [None, "miss"]
+    stale = ann.patch(endpoint, json=body)
+    assert stale.status_code == 412 and stale.headers["X-Peval-Failed-Cells"] == "2"
+    assert admin.patch(
+        "/api/trial-columns",
+        json={"previous": col, "column": {**col, "annotator_editable": False}},
+    ).is_success
+    assert ann.patch(endpoint, json=body).status_code == 403

@@ -20,7 +20,9 @@ from psycheval.serve.api_access import (
     role_for,
 )
 from psycheval.serve.api_http import ProblemException, json_response, operation_response
+from psycheval.serve.api_models import MAX_FILL_OWNERS, StrictRequest
 from psycheval.serve.api_support import writable_runtime
+from psycheval.serve.cell_writes import write_cell_groups
 from psycheval.serve.visibility import project_harbor_inventory
 from psycheval.state.collections import (
     CollectionConflict,
@@ -194,6 +196,11 @@ class CollectionRevision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     id: str
     revision: str
+
+
+class NoteFill(StrictRequest):
+    items: list[CollectionRevision] = Field(min_length=1, max_length=MAX_FILL_OWNERS)
+    note: str
 
 
 class RulePreview(BaseModel):
@@ -643,6 +650,29 @@ def register_collection_routes(app: FastAPI):
                 WorkspaceCollections(request.app.state.runtime).detail(
                     identity, role_for(request), offset
                 )
+            )
+        )
+
+    @app.patch(
+        "/api/collections/{kind}/notes",
+        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+    )
+    @access(ADMIN_ACCESS)
+    def fill_notes(request: Request, kind: str, body: NoteFill):
+        service = WorkspaceCollections(writable_runtime(request))
+        if len({item.id for item in body.items}) != len(body.items):
+            raise ProblemException(422, "Duplicate collection")
+
+        def save(item):
+            path, _job = service.resolve(kind, item.id)
+            return service.store.save_note(kind, path, body.note, item.revision)[
+                "revision"
+            ]
+
+        return call(
+            lambda: json_response(
+                write_cell_groups(body.items, save, size=lambda _: 1),
+                headers={"X-Peval-Invalidations": "collections"},
             )
         )
 

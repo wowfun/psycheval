@@ -260,11 +260,42 @@ class PevalServeStateHttpSourceTests(unittest.TestCase):
                     "common_session.jsonl",
                 )
 
+                status, _, _ = request_json(
+                    port,
+                    "PATCH",
+                    f"/api/sources/{source_key}",
+                    {"alias": "Stale overwrite", "previous": "older label"},
+                    origin=origin,
+                )
+                self.assertEqual(status, 412)
+                item = {
+                    "source": source_key,
+                    "previous": "Readable source",
+                    "value": "Filled",
+                }
+                status, _, result = request_json(
+                    port,
+                    "PATCH",
+                    "/api/source-cells",
+                    {"field": "alias", "items": [item, {**item, "source": "gone"}]},
+                    origin=origin,
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(result["saved"], [source_key])
+                self.assertEqual(result["failed"], 1)
+                status, _, _ = request_json(
+                    port,
+                    "PATCH",
+                    "/api/source-cells",
+                    {"field": "alias", "items": [item]},
+                    origin=origin,
+                )
+                self.assertEqual(status, 412)
                 status, _, body = request_json(
                     port,
                     "PATCH",
                     f"/api/sources/{source_key}",
-                    {"alias": "Renamed source"},
+                    {"alias": "Renamed source", "previous": "Filled"},
                     origin=origin,
                 )
                 self.assertEqual(status, 200)

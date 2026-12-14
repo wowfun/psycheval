@@ -70,6 +70,30 @@ def collection_runtime(tmp_path):
         store.close()
 
 
+def test_note_fill_uses_each_collection_revision(collection_runtime):
+    from fastapi.testclient import TestClient
+
+    from psycheval.serve.access import ServeAccess
+    from psycheval.serve.api import create_app
+
+    runtime, trial = collection_runtime
+    service = WorkspaceCollections(runtime)
+    row = service.jobs("admin")["items"][0]
+    item = {"id": row["id"], "revision": row["collection_revision"]}
+    url = "/api/collections/job/notes"
+    body = {"items": [item], "note": "**saved**"}
+    guest = TestClient(create_app(runtime, ServeAccess("secret")))
+    admin = TestClient(create_app(runtime, ServeAccess(None)))
+    assert guest.patch(url, json=body).status_code == 403
+    saved = admin.patch(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["saved"] == [
+        service.store.read("job", trial.parent)["revision"]
+    ]
+    assert admin.patch(url, json=body).status_code == 409
+    assert service.store.read("job", trial.parent)["note"] == "**saved**"
+
+
 def test_collection_jobs_counts_and_guest_projection(collection_runtime):
     runtime, trial = collection_runtime
     service = WorkspaceCollections(runtime)

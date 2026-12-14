@@ -17,7 +17,7 @@ from psycheval.config import (
     validate_harbor_mount_paths,
     write_workspace_harbor_mounts,
 )
-from psycheval.serve.api_http import ProblemException
+from psycheval.serve.api_http import ProblemException, expect_revision
 from psycheval.serve.errors import HttpError
 from psycheval.serve.harbor_workspace import (
     HarborConflictError,
@@ -68,11 +68,14 @@ def harbor_error_status(exc: HarborWorkspaceError) -> int:
 def harbor_workspace(
     store: ServeStateStore,
     runtime: ServeRuntime,
+    *,
+    task_fill: bool = False,
 ) -> HarborWorkspace:
     return HarborWorkspace(
         store.paths.config_path,
         runtime.config,
         task_catalog=runtime.task_inventory.cache,
+        task_fill=task_fill,
     )
 
 
@@ -449,6 +452,43 @@ def update_harbor_mount_config(
         base_dir=store.paths.config_path.parent,
         datasets=runtime.config.harbor_datasets,
     )
+    return _save_mounts(store, runtime, mounts)
+
+
+def apply_registry_edits(runtime, body, if_match):
+    store = runtime.store
+    expect_revision(if_match, config_revision(store.paths.config_path))
+    if body.mounts:
+        edits = {edit.original_id: edit for edit in body.mounts}
+        raw_mounts = []
+        for mount in runtime.config.harbor_mounts:
+            edit = edits.pop(mount.id, None)
+            raw_mounts.append(
+                {"id": edit.new_id, "path": edit.path, "dataset_ids": edit.dataset_ids}
+                if edit
+                else harbor_mount_payload(mount)
+            )
+        if edits:
+            raise HttpError(404, f"unknown Harbor mount: {next(iter(edits))}")
+        mounts = _parse_mounts(
+            raw_mounts, store.paths.config_path.parent, runtime.config.harbor_datasets
+        )
+        return _save_mounts(store, runtime, mounts)
+
+    library = harbor_workspace(store, runtime)
+    if body.rules:
+        changes = {}
+        for edit in body.rules:
+            changes.setdefault(edit.dataset_id, {})[edit.task] = edit.count
+        runtime.set_config(library.save_rule_counts(changes))
+    else:
+        runtime.set_config(
+            library.save_dataset_updates(edit.model_dump() for edit in body.datasets)
+        )
+    return workspace_config_payload(store, runtime)
+
+
+def _save_mounts(store, runtime, mounts):
     validate_harbor_mount_paths(mounts, runtime.config.harbor_datasets)
     proposed_config = runtime.config.validated_update(harbor_mounts=mounts)
     WorkspaceSources(store, proposed_config).source_keys()
@@ -514,6 +554,10 @@ def harbor_mounts_from_payload(
         raw_mounts.append(
             {"id": mount_id, "path": jobs_path, "dataset_ids": dataset_ids}
         )
+    return _parse_mounts(raw_mounts, base_dir, datasets)
+
+
+def _parse_mounts(raw_mounts, base_dir, datasets):
     try:
         return apply_toml_config(
             ToolConfig(workspace_root=str(base_dir)),

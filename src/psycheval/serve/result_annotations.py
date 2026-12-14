@@ -23,8 +23,9 @@ from psycheval.serve.api_http import (
     json_response,
     operation_response,
 )
-from psycheval.serve.api_models import StrictRequest
+from psycheval.serve.api_models import MAX_FILL_CELLS, MAX_FILL_OWNERS, StrictRequest
 from psycheval.serve.api_support import catalog_query_payload, writable_runtime
+from psycheval.serve.cell_writes import validate_cell_groups, write_cell_groups
 from psycheval.serve.comments import (
     COMMENT_WRITE_ERRORS,
     CommentWriteRequest,
@@ -72,11 +73,31 @@ class ColumnChange(StrictRequest):
         return self
 
 
-class CellChange(StrictRequest):
-    column: str
+class TrialCell(StrictRequest):
     target: str = "trial"
     previous: CustomMetadataValue
     value: CustomMetadataValue
+
+
+class CellChange(TrialCell):
+    column: str
+
+
+class TrialCellGroup(StrictRequest):
+    source: str
+    cells: list[TrialCell] = Field(min_length=1, max_length=MAX_FILL_CELLS)
+
+
+class TrialCellWrites(StrictRequest):
+    column: str
+    groups: list[TrialCellGroup] = Field(min_length=1, max_length=MAX_FILL_OWNERS)
+
+    @model_validator(mode="after")
+    def validate_groups(self):
+        validate_cell_groups(
+            self.groups, lambda group: group.source, lambda cell: cell.target, "trial"
+        )
+        return self
 
 
 class FillScope(StrictRequest):
@@ -146,6 +167,13 @@ def _column(columns, column_id, granularity):
         if definition["id"] == column_id and definition["granularity"] == granularity:
             return definition
     raise ProblemException(409, "Review column no longer exists")
+
+
+def _editable_column(columns, identity, column_id, item_level):
+    definition = _column(columns, column_id, "item" if item_level else "trial")
+    if identity.role != "admin" and not definition["annotator_editable"]:
+        raise ProblemException(403, "This column is administrator-only")
+    return definition
 
 
 def _targets(runtime, scope, *, counts_only=False):
@@ -325,11 +353,9 @@ def register_result_annotation_routes(app: FastAPI):
             with blocking_file_lease(
                 columns.path.with_suffix(".lock"), label="Trial review column"
             ):
-                definition = _column(
-                    columns, body.column, "trial" if body.target == "trial" else "item"
+                definition = _editable_column(
+                    columns, identity, body.column, body.target != "trial"
                 )
-                if identity.role != "admin" and not definition["annotator_editable"]:
-                    raise ProblemException(403, "This column is administrator-only")
                 _validate_annotator_column_value(body.value, definition)
                 if body.target != "trial":
                     _require_result(runtime, row, body.target)
@@ -337,6 +363,60 @@ def register_result_annotation_routes(app: FastAPI):
                 return {"value": body.value}
 
         return _change(request, source, update)
+
+    @app.patch("/api/trial-columns/cells", dependencies=write)
+    @access(ANNOTATOR_ACCESS)
+    def edit_cells(request: Request, body: TrialCellWrites, identity: Reviewer):
+        runtime = writable_runtime(request)
+        columns = TrialColumns(runtime.store.paths.root)
+        sources = [group.source for group in body.groups]
+        refs = runtime.catalog.review_source_refs(sources)
+        if len(refs) != len(sources):
+            raise ProblemException(404, "Trial not found")
+        item_level = body.groups[0].cells[0].target != "trial"
+
+        def write_group(group):
+            ref = refs[group.source]
+            store = ResultAnnotations(runtime.store.paths.root, ref)
+            try:
+                store.cells(
+                    body.column,
+                    [(cell.target, cell.value, cell.previous) for cell in group.cells],
+                )
+            except COMMENT_WRITE_ERRORS as exc:
+                raise _translate_comment_error(exc) from exc
+            return group.source
+
+        def update():
+            with blocking_file_lease(
+                columns.path.with_suffix(".lock"), label="Trial review column"
+            ):
+                definition = _editable_column(
+                    columns, identity, body.column, item_level
+                )
+                if runtime.catalog.review_source_refs(sources) != refs:
+                    raise ProblemException(409, "Trial changed; refresh before editing")
+                for group in body.groups:
+                    if item_level:
+                        results = runtime.catalog.sources.scoring_results(
+                            refs[group.source]
+                        )
+                        keys = {item["key"] for item in results if item["key"]}
+                        if not all(cell.target in keys for cell in group.cells):
+                            raise ProblemException(
+                                404, "Scoring result is missing or ambiguous"
+                            )
+                    for cell in group.cells:
+                        _validate_annotator_column_value(cell.value, definition)
+                return write_cell_groups(body.groups, write_group)
+
+        payload = runtime.mutate_sources(
+            "result-annotations", sources, list(refs.values()), update
+        )
+        return json_response(
+            {**payload["result"], "generation": payload["generation"]},
+            headers={"X-Peval-Invalidations": "catalog"},
+        )
 
     @app.patch("/api/trial-columns", dependencies=admin)
     @access(ADMIN_ACCESS)

@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from psycheval.config import ManualRuleCount
+from psycheval.file_access import blocking_file_lease
 from psycheval.harbor.task_metadata import (
     custom_metadata_group_keys,
     is_custom_column_id,
@@ -52,8 +53,14 @@ from psycheval.serve.api_http import (
     operation_payload,
     operation_response,
 )
-from psycheval.serve.api_models import ScoringItemKey
+from psycheval.serve.api_models import (
+    MAX_FILL_CELLS,
+    MAX_FILL_OWNERS,
+    ScoringItemKey,
+    TaskOperationItem,
+)
 from psycheval.serve.api_support import harbor_workspace, writable_runtime
+from psycheval.serve.cell_writes import validate_cell_groups, write_cell_groups
 from psycheval.serve.harbor_workspace import HarborWorkspaceError, config_revision
 from psycheval.serve.summary_xlsx import EXCEL_CONTENT_TYPE
 from psycheval.serve.visibility import (
@@ -119,10 +126,52 @@ class TaskColumnUpdate(_Request):
         return self
 
 
-class TaskMetadataPatch(_Request):
+class MetadataCell(_Request):
     item_key: ScoringItemKey | None = None
-    key: CustomMetadataKey
     value: CustomMetadataValue = None
+
+
+class TaskMetadataPatch(MetadataCell):
+    key: CustomMetadataKey
+
+
+class TaskCellGroup(_Request):
+    dataset_id: str
+    task: str
+    etag: str
+    cells: list[MetadataCell] = Field(min_length=1, max_length=MAX_FILL_CELLS)
+
+
+class TaskCellWrites(_Request):
+    key: CustomMetadataKey
+    groups: list[TaskCellGroup] = Field(min_length=1, max_length=MAX_FILL_OWNERS)
+
+    @model_validator(mode="after")
+    def validate_groups(self):
+        validate_cell_groups(
+            self.groups,
+            lambda group: (group.dataset_id, group.task),
+            lambda cell: cell.item_key,
+            None,
+        )
+        return self
+
+
+class TaskNameWrites(_Request):
+    items: list[TaskOperationItem] = Field(min_length=1, max_length=MAX_FILL_OWNERS)
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len(
+            {(item.dataset_id, item.task, item.entry_id) for item in self.items}
+        ) != len(self.items):
+            raise ValueError("Duplicate Task")
+        if any(
+            not item.directory or bool(item.task) != bool(self.items[0].task)
+            for item in self.items
+        ):
+            raise ValueError("Expected Task directories from one table")
+        return self
 
 
 class TaskMetadataBatchItem(_Request):
@@ -641,6 +690,15 @@ def build_task_export(
 TASK_TABLE_INVALIDATIONS = "tasks,dataset-registry"
 
 
+def _task_edit_column(columns, identity, key, item_level):
+    column = columns.find(key, "item" if item_level else "task")
+    if identity.role != ADMIN_ROLE and not (column and column["annotator_editable"]):
+        raise ProblemException(
+            403, "Custom column is administrator-only", slug="metadata-forbidden"
+        )
+    return column
+
+
 def _validate_annotator_column_value(value: Any, column: Mapping[str, Any]) -> None:
     if value is None:
         return
@@ -747,16 +805,12 @@ def register_task_table_routes(app: FastAPI) -> None:
         def authorize_annotator() -> None:
             if identity.role != ANNOTATOR_ROLE:
                 return
-            granularity = "item" if body.item_key is not None else "task"
-            column = TaskColumns(request.app.state.runtime.store.paths.root).find(
-                body.key, granularity
+            column = _task_edit_column(
+                TaskColumns(request.app.state.runtime.store.paths.root),
+                identity,
+                body.key,
+                body.item_key is not None,
             )
-            if not column or not column.get("annotator_editable"):
-                raise ProblemException(
-                    403,
-                    "Custom column is administrator-only",
-                    slug="metadata-forbidden",
-                )
             _validate_annotator_column_value(body.value, column)
 
         authorize_annotator()
@@ -817,6 +871,127 @@ def register_task_table_routes(app: FastAPI) -> None:
                 "ETag": etag(str(updated_task["revision"])),
                 "X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS,
             },
+        )
+
+    @app.patch(
+        "/api/harbor/task-names",
+        dependencies=[Depends(require_admin), Depends(mutation_guard)],
+    )
+    @access(ADMIN_ACCESS)
+    def rename_tasks(request: Request, body: TaskNameWrites):
+        runtime = writable_runtime(request)
+        archived = bool(body.items[0].entry_id)
+        dirty: dict[str, list[str]] = {}
+        for item in body.items:
+            if_match_value(item.etag)
+            tasks = dirty.setdefault(item.dataset_id, [])
+            if not archived:
+                tasks.extend([item.task, item.directory.strip()])
+
+        def update():
+            library = harbor_workspace(runtime.store, runtime, task_fill=True)
+            names = set()
+            for item in body.items:
+                name = library.check_task_name(
+                    item.dataset_id, item.directory, archived=archived
+                )
+                key = (item.dataset_id, name)
+                if key in names:
+                    raise ProblemException(409, "Duplicate Task directory")
+                names.add(key)
+
+            def rename(item):
+                options = dict(
+                    dataset_id=item.dataset_id,
+                    new_directory=item.directory,
+                    expected_revision=if_match_value(item.etag),
+                )
+                if archived:
+                    library.rename_archived_task(entry_id=item.entry_id, **options)
+                else:
+                    library.rename_task(task=item.task, **options)
+                return item.directory.strip()
+
+            return write_cell_groups(body.items, rename, size=lambda _: 1)
+
+        result = runtime.mutate(
+            "harbor-task-reconcile",
+            [],
+            update,
+            reconcile_scope=ReconcileScope.none()
+            if archived
+            else ReconcileScope.datasets(tuple(dirty)),
+            task_targets=[
+                {
+                    "dataset_id": dataset_id,
+                    "dirty": tuple(tasks),
+                    "refresh_trash": archived,
+                }
+                for dataset_id, tasks in dirty.items()
+            ],
+        )
+        return json_response(
+            result["result"],
+            headers={"X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS},
+        )
+
+    @app.patch(
+        "/api/harbor/task-metadata-cells", dependencies=[Depends(mutation_guard)]
+    )
+    @access(ANNOTATOR_ACCESS)
+    def patch_task_cells(
+        request: Request,
+        body: TaskCellWrites,
+        identity: Annotated[SessionIdentity, Depends(require_annotator)],
+    ):
+        runtime = writable_runtime(request)
+        columns = TaskColumns(runtime.store.paths.root)
+        item_level = body.groups[0].cells[0].item_key is not None
+        dirty: dict[str, list[str]] = {}
+        for group in body.groups:
+            if_match_value(group.etag)
+            dirty.setdefault(group.dataset_id, []).append(group.task)
+
+        def update():
+            library = harbor_workspace(runtime.store, runtime, task_fill=True)
+
+            def write(group):
+                return library.set_task_metadata(
+                    group.dataset_id,
+                    group.task,
+                    body.key,
+                    None if item_level else group.cells[0].value,
+                    item_values={cell.item_key: cell.value for cell in group.cells}
+                    if item_level
+                    else None,
+                    expected_revision=if_match_value(group.etag),
+                    allow_overwrite_complex=False,
+                )
+
+            columns.path.parent.mkdir(parents=True, exist_ok=True)
+            with blocking_file_lease(
+                columns.path.with_suffix(".lock"), label="Task column"
+            ):
+                definition = _task_edit_column(columns, identity, body.key, item_level)
+                if definition:
+                    for group in body.groups:
+                        for cell in group.cells:
+                            _validate_annotator_column_value(cell.value, definition)
+                return write_cell_groups(body.groups, write)
+
+        result = runtime.mutate(
+            "harbor-task-metadata",
+            [],
+            update,
+            reconcile_scope=ReconcileScope.datasets(tuple(dirty)),
+            task_targets=[
+                {"dataset_id": dataset_id, "dirty": tuple(tasks)}
+                for dataset_id, tasks in dirty.items()
+            ],
+        )
+        return json_response(
+            result["result"],
+            headers={"X-Peval-Invalidations": TASK_TABLE_INVALIDATIONS},
         )
 
     @app.post(

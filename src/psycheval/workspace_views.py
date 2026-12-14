@@ -113,9 +113,24 @@ class WorkspaceViewLibrary:
         except (OSError, UnicodeError, yaml.YAMLError) as exc:
             raise ValueError(f"saved view is not readable: {name}") from exc
 
-    def update(self, *, name: Any, field: Any, value: Any) -> WorkspaceView:
+    def update(
+        self, *, name: Any, field: Any, value: Any, previous: Any = None
+    ) -> WorkspaceView:
         view = self.get(name)
         field_name = str(field or "").strip().lower()
+        if previous is not None:
+            current = (
+                {
+                    "filters": view_filters_dict(view.filters),
+                    "group_by": list(view.group_by),
+                }
+                if field_name == "configuration"
+                else view.name
+                if field_name == "name"
+                else view.notes
+            )
+            if current != previous:
+                raise WorkspaceViewConflict("Saved View changed; refresh before saving")
         if field_name == "name":
             return self._rename(view, value)
         if not isinstance(value, str):

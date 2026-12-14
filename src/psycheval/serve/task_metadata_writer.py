@@ -42,7 +42,7 @@ def update_task_toml_metadata(
     value: Any,
     *,
     overwrite: bool = True,
-    item_keys: list[str] | None = None,
+    item_values: Mapping[str, Any] | None = None,
     max_bytes: int = 2 * 1024 * 1024,
     allow_overwrite_complex: bool = True,
 ) -> tuple[bytes, bool]:
@@ -53,6 +53,15 @@ def update_task_toml_metadata(
     """
     validated_key = validate_custom_metadata_key(key)
     validated_value = validate_custom_metadata_value(value)
+    if item_values is not None:
+        item_values = {
+            k: validate_custom_metadata_value(v) for k, v in item_values.items()
+        }
+        if value is not None or not item_values:
+            raise ValueError("Expected either a Task value or scoring item values")
+    clearing = validated_value is None and not any(
+        v is not None for v in (item_values or {}).values()
+    )
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -67,12 +76,12 @@ def update_task_toml_metadata(
         raise ValueError("task.toml [metadata] must be a TOML table")
 
     if metadata is None:
-        if validated_value is None:
+        if clearing:
             return content, False
         metadata = tomlkit.table()
         document["metadata"] = metadata
 
-    def apply(table) -> bool:
+    def apply(table, validated_value) -> bool:
         if validated_key in table:
             existing = table[validated_key]
             raw_existing = (
@@ -103,27 +112,27 @@ def update_task_toml_metadata(
         return True
 
     changed = False
-    if item_keys is None:
-        changed = apply(metadata)
+    if item_values is None:
+        changed = apply(metadata, validated_value)
     else:
         groups = metadata.get(ITEM_METADATA_TABLE)
         if groups is None:
-            if validated_value is None:
+            if clearing:
                 return content, False
             groups = tomlkit.table()
             metadata[ITEM_METADATA_TABLE] = groups
         if not isinstance(groups, Mapping):
             raise ValueError(f"{ITEM_METADATA_TABLE} must be a table")
-        for item_key in item_keys:
+        for item_key, item_value in item_values.items():
             table = groups.get(item_key)
             if table is None:
-                if validated_value is None:
+                if item_value is None:
                     continue
                 table = tomlkit.table()
                 groups[item_key] = table
             if not isinstance(table, Mapping):
                 raise ValueError("Scoring item metadata must be a table")
-            if apply(table):
+            if apply(table, item_value):
                 changed = True
                 if not table and not _table_has_comments(table):
                     del groups[item_key]
@@ -160,11 +169,15 @@ def update_task_toml_metadata(
             label = config.metadata[field]
             if not isinstance(label, str) or not label.strip():
                 raise ValueError(f"metadata.{field} must be a nonempty string")
-    if validated_value is not None:
+    if not clearing:
         scopes = (
             [config.metadata]
-            if item_keys is None
-            else [config.metadata[ITEM_METADATA_TABLE][item] for item in item_keys]
+            if item_values is None
+            else [
+                config.metadata[ITEM_METADATA_TABLE][item]
+                for item, v in item_values.items()
+                if v is not None
+            ]
         )
         for scope in scopes:
             projected, diagnostics = extract_custom_metadata(scope)

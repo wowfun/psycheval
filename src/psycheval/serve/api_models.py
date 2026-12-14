@@ -11,12 +11,15 @@ from pydantic import (
     model_validator,
 )
 
-from psycheval.config import FileDownloadPolicy
+from psycheval.config import FileDownloadPolicy, ManualRuleCount
 from psycheval.judge_runs.configuration import JudgeProfiles
 from psycheval.serve.path_inputs import required_path_token, source_path_lines
 from psycheval.state.catalog_queries import parse_review_filters
 from psycheval.timezones import validate_timezone
 from psycheval.trial_importers import Identifier, Platform
+
+MAX_FILL_OWNERS = 128
+MAX_FILL_CELLS = 1024
 
 BrowserPath = Annotated[str, AfterValidator(required_path_token)]
 ScoringItemKey = Annotated[str, Field(min_length=1, max_length=1024)]
@@ -138,6 +141,7 @@ class SourceImportRequest(StrictRequest):
 
 
 class SourcePatchRequest(StrictRequest):
+    previous: str | list[str] | None = None
     alias: str | None = None
     category: str | None = None
     tags: list[str] | None = None
@@ -146,6 +150,10 @@ class SourcePatchRequest(StrictRequest):
 
     @model_validator(mode="after")
     def require_change(self) -> SourcePatchRequest:
+        if "previous" in self.model_fields_set:
+            fields = self.model_fields_set - {"previous"}
+            if len(fields) != 1 or not fields <= {"alias", "category", "tags"}:
+                raise ValueError("Expected one source cell")
         if not self.model_fields_set:
             raise ValueError("at least one source field is required")
         return self
@@ -203,6 +211,7 @@ class ViewPutRequest(StrictRequest):
 
 
 class ViewPatchRequest(StrictRequest):
+    previous: str | dict[str, Any] | None = None
     field: Literal["name", "configuration", "notes"]
     value: str
 
@@ -338,6 +347,41 @@ class MountPatchRequest(StrictRequest):
     new_id: str
     path: BrowserPath
     dataset_ids: list[str] = Field(default_factory=list)
+
+
+class DatasetEdit(DatasetPatchRequest):
+    dataset_id: str
+
+
+class MountEdit(MountPatchRequest):
+    original_id: str = Field(min_length=1)
+
+
+class RuleCountEdit(StrictRequest):
+    dataset_id: str
+    task: str
+    count: ManualRuleCount
+
+
+class RegistryEdits(StrictRequest):
+    datasets: list[DatasetEdit] = Field(
+        default_factory=list, max_length=MAX_FILL_OWNERS
+    )
+    mounts: list[MountEdit] = Field(default_factory=list, max_length=MAX_FILL_OWNERS)
+    rules: list[RuleCountEdit] = Field(default_factory=list, max_length=MAX_FILL_OWNERS)
+
+    @model_validator(mode="after")
+    def one_table(self):
+        if sum(map(bool, [self.datasets, self.mounts, self.rules])) != 1:
+            raise ValueError("Expected changes to one registry table")
+        keys = (
+            [edit.dataset_id for edit in self.datasets]
+            or [edit.original_id for edit in self.mounts]
+            or [(edit.dataset_id, edit.task) for edit in self.rules]
+        )
+        if len(set(keys)) != len(keys):
+            raise ValueError("Duplicate registry targets")
+        return self
 
 
 class MountDeletionRequest(StrictRequest):
