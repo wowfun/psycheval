@@ -186,7 +186,7 @@ Adapter 的记录、路径或数据库转换方法接收
 本次启动即可使用[示例插件](../../../../../examples/trial-importer/pyproject.toml)。
 
 ```console
-uv run --with ./examples/trial-importer peval serve -r /path/to/workspace
+uv run --with-editable ./examples/trial-importer peval serve -r /path/to/workspace
 ```
 
 管理员在配置页找到**第三方评测结果**，选择插件和服务端的一个 JSON 文件。
@@ -194,6 +194,16 @@ uv run --with ./examples/trial-importer peval serve -r /path/to/workspace
 试用时选择 `example`，填入服务端 [trials.json](../../../../../examples/trial-importer/trials.json)
 的绝对路径和批次 ID `demo-1`。[示例插件](../../../../../examples/trial-importer/example_trial_importer.py)
 能在同一文件中识别聊天消息和问答对两种格式。
+
+也可以直接从本仓根目录导入已有工作区，无需启动服务。请将示例 Agent 和模型替换为已知的实际值。
+
+```console
+uv run --with-editable ./examples/trial-importer peval import list
+uv run --with-editable ./examples/trial-importer peval import trials -r /path/to/workspace --platform example --path examples/trial-importer/trials.json --batch demo-2 --agent-name example-agent --model example-model --json
+```
+
+在配置页展开**补充 Agent 信息**，可填写缺失的名称、版本和模型。Trial 信息页会标明人工声明的值。
+重试时请使用相同的声明。CI 可[检查退出码](../../../../reference/cli.md#programmatic-and-command-interfaces)，查看诊断后重试。
 
 从结果打开本批次，在验证和轨迹页查看详情，在首页展开评分项进行逐项复核和导出。
 分数保留原始量纲，比较前请按 Job 筛选。修复错误后重导可补齐缺失的 Trial，已复核的证据会保留。
