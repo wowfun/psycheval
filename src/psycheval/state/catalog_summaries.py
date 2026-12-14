@@ -14,6 +14,31 @@ if TYPE_CHECKING:
     from psycheval.state.catalog_queries import CatalogQuery
 
 SUMMARY_GROUP_LIMIT = 1_000
+COMPOSITE_GROUP_LIMIT = 4096
+COMPOSITE_METRIC_BUDGET = 65536
+PROVENANCE_DETAIL_BUDGET = 4 * 1024 * 1024
+GROUP_FIELDS = {
+    "agent": "agent_name",
+    "model": "model",
+    "category": "source_category",
+    "task": "task_name",
+    "job": "job_name",
+    "provider": "model_provider",
+}
+
+
+def grouping_fields(value: object) -> tuple[str, ...]:
+    if (
+        not isinstance(value, (list, tuple))
+        or any(
+            not isinstance(field, str) or field not in GROUP_FIELDS for field in value
+        )
+        or len(value) != len(set(value))
+    ):
+        raise ValueError(
+            f"group_by must be an ordered array of distinct grouping fields ({', '.join(GROUP_FIELDS)}); use [] for overall"
+        )
+    return tuple(value)
 
 
 class CatalogSummaryCapacityError(ValueError):
@@ -35,6 +60,9 @@ def summary_query_scope(query: CatalogQuery) -> tuple[Any, ...]:
         tuple(sorted(query.providers)),
         tuple(sorted(query.datasets)),
         tuple(sorted(query.review_comments)),
+        query.review_filters,
+        query.flattened,
+        query.numeric,
         query.include_unreadable,
     )
 
@@ -189,23 +217,29 @@ class _ProvenanceSummary:
 
 def summarize_rows(
     name: str,
-    group_by: str,
+    group_by: Sequence[str],
     rows: Iterable[dict[str, Any]],
     metric_ids: Sequence[str] = SAVED_VIEW_METRIC_IDS,
 ) -> dict[str, Any]:
-    grouped: dict[str | None, _SummaryGroupValues] = {}
-    if group_by == "overall":
-        grouped["overall"] = _SummaryGroupValues()
+    fields = grouping_fields(group_by)
+    grouped: dict[tuple[str | None, ...], _SummaryGroupValues] = {}
+    if not fields:
+        grouped[()] = _SummaryGroupValues()
     matched_count = 0
-    provenance_budget = [8 * 1024 * 1024 - SUMMARY_GROUP_LIMIT * len(METRICS) * 256]
+    limit = SUMMARY_GROUP_LIMIT
+    if len(fields) > 1:
+        limit = min(
+            COMPOSITE_GROUP_LIMIT, COMPOSITE_METRIC_BUDGET // max(1, len(metric_ids))
+        )
+    provenance_budget = [PROVENANCE_DETAIL_BUDGET]
     for row in rows:
         matched_count += 1
-        key = _saved_view_group_key(row, group_by)
+        key = tuple(_group_component(row, field) for field in fields)
         values = grouped.get(key)
         if values is None:
-            if len(grouped) >= SUMMARY_GROUP_LIMIT:
+            if len(grouped) >= limit:
                 raise CatalogSummaryCapacityError(
-                    f"grouped summaries support at most {SUMMARY_GROUP_LIMIT} groups; "
+                    f"grouped summaries support at most {limit} groups; "
                     "refine the query or use an overall summary"
                 )
             values = _SummaryGroupValues()
@@ -223,8 +257,11 @@ def summarize_rows(
                 )
     groups = [
         {
-            "key": key,
-            "label": "-" if key is None else key,
+            "key": _selection_key(key),
+            "values": list(key),
+            "label": " · ".join(_component_label(value) for value in key)
+            if key
+            else "overall",
             "count": group_values.count,
             "metrics": [
                 {
@@ -238,35 +275,43 @@ def summarize_rows(
         }
         for key, group_values in sorted(
             grouped.items(),
-            key=lambda item: (
-                ("-" if item[0] is None else item[0]).casefold(),
-                item[0] is not None,
+            key=lambda item: tuple(
+                ((value or "-").casefold(), value is not None, value or "")
+                for value in item[0]
             ),
         )
     ]
     return {
         "name": name,
-        "group_by": group_by,
+        "group_by": list(fields),
         "matched_count": matched_count,
         "groups": groups,
     }
 
 
-def _saved_view_group_key(row: dict[str, Any], group_by: str) -> str | None:
-    if group_by == "overall":
+def _group_component(row: dict[str, Any], field: str) -> str | None:
+    value = row.get(GROUP_FIELDS[field])
+    if field == "agent" and not value:
+        value = row.get("adapter")
+    if field == "category" and value:
+        value = value.strip()
+    return value or None
+
+
+def _component_label(value: str | None) -> str:
+    if value is None:
+        return "-"
+    if value == "-" or "·" in value or '"' in value:
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _selection_key(values: tuple[str | None, ...]) -> str | None:
+    if not values:
         return "overall"
-    if group_by == "model":
-        return str(row.get("model") or "-")
-    if group_by == "category":
-        category = str(row.get("source_category") or "").strip()
-        return category or None
-    if group_by == "task":
-        return str(row.get("task_name") or "-")
-    if group_by == "job":
-        return str(row.get("job_name") or "-")
-    if group_by == "provider":
-        return str(row.get("model_provider") or "-")
-    return str(row.get("agent_name") or row.get("adapter") or "-")
+    if len(values) == 1:
+        return values[0]
+    return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
 
 
 def _saved_view_metric_rows(

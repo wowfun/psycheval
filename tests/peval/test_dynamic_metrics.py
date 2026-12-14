@@ -189,7 +189,7 @@ def test_index_full_scope_safe_sort_missing_last_and_cache(tmp_path, catalog):
         CatalogQuery(sort="metric:" + metric, direction="asc", page=3, page_size=1)
     )
     assert metric not in last.items[0].payload["metric_values"]
-    summary = catalog.summarize_query(CatalogQuery(), name="Home", group_by="overall")
+    summary = catalog.summarize_query(CatalogQuery(), name="Home", group_by=[])
     stats = next(
         item
         for item in summary["summary"]["groups"][0]["metrics"]
@@ -204,9 +204,7 @@ def test_index_full_scope_safe_sort_missing_last_and_cache(tmp_path, catalog):
         "psycheval.state.catalog_summaries.summary_rows",
         side_effect=AssertionError("numeric cache must be reused"),
     ):
-        fresh = catalog.summarize_query(
-            CatalogQuery(page=2), name="Home", group_by="overall"
-        )
+        fresh = catalog.summarize_query(CatalogQuery(page=2), name="Home", group_by=[])
     assert fresh["summary"] is summary["summary"]
     assert fresh["metric_revision"] != summary["metric_revision"]
     assert (
@@ -215,7 +213,7 @@ def test_index_full_scope_safe_sort_missing_last_and_cache(tmp_path, catalog):
         ]
         == "Updated"
     )
-    saved = catalog.summarize_saved_views([("saved", CatalogQuery(), "overall")])
+    saved = catalog.summarize_saved_views([("saved", CatalogQuery(), [])])
     assert len(saved["views"][0]["groups"][0]["metrics"]) == 10
     assert metric not in {
         item["key"] for item in saved["views"][0]["groups"][0]["metrics"]
@@ -395,7 +393,7 @@ def test_finite_large_numbers_remain_queryable_and_summarizable(tmp_path, catalo
     catalog.reconcile()
     page = catalog.query(CatalogQuery(sort="metric:atif.extra:large_int"))
     assert page.items[0].payload["metric_values"]["atif.extra:large_int"] == 2**90
-    summary = catalog.summarize_query(CatalogQuery(), name="Home", group_by="overall")
+    summary = catalog.summarize_query(CatalogQuery(), name="Home", group_by=[])
     large = next(
         item
         for item in summary["summary"]["groups"][0]["metrics"]
@@ -437,7 +435,7 @@ def test_selected_excel_and_runtime_descriptor_refresh(tmp_path, catalog):
     try:
         runtime.catalog.reconcile()
         query = CatalogQuery()
-        previous = runtime.leaderboard_summary(query, group_by="overall")
+        previous = runtime.leaderboard_summary(query, group_by=[])
         runtime.set_config(
             apply_toml_config(
                 runtime.config,
@@ -450,7 +448,7 @@ def test_selected_excel_and_runtime_descriptor_refresh(tmp_path, catalog):
         ):
             sheet = runtime.leaderboard_summary_worksheet(
                 query,
-                group_by="overall",
+                group_by=[],
                 statistic="p95",
                 metrics=["atif.extra:energy"],
             )
@@ -459,7 +457,7 @@ def test_selected_excel_and_runtime_descriptor_refresh(tmp_path, catalog):
             and sheet.metric_descriptions[0]["unit"] == "Wh"
         )
         assert (
-            runtime.leaderboard_summary(query, group_by="overall")["metric_revision"]
+            runtime.leaderboard_summary(query, group_by=[])["metric_revision"]
             != previous["metric_revision"]
         )
         with ZipFile(BytesIO(summary_workbook([sheet]))) as archive:

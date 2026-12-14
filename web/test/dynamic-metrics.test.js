@@ -27,9 +27,9 @@ test("partial metric provenance has readable unknowns instead of JavaScript valu
 
 test("model summary labels show DSH model names without changing group identity", () => {
   reset();
-  state.leaderboardSummaryGroupBy = "model";
+  state.leaderboardSummaryGroupBy = ["model"];
   const key = '["mimo","mimo-v2.6-flash"]';
-  state.leaderboardSummary.summary.groups = [{key,label:key,count:1,metrics:[{key:"score",count:1,mean:1}]}];
+  state.leaderboardSummary.summary.groups = [{key,label:key,values:[key],count:1,metrics:[{key:"score",count:1,mean:1}]}];
   summary.renderLeaderboardSummary();
   assert.equal(document.querySelector('.leaderboard-summary-bar-label').textContent,"mimo-v2.6-flash");
   assert.equal(state.leaderboardSummary.summary.groups[0].key,key);
@@ -42,11 +42,11 @@ function reset() {
   state.catalogQuery = { ...structuredClone(HOME_QUERY), views: [] };
   state.catalogPage = { total: 2, generation: 1, metric_descriptions: [...base, extra] };
   state.leaderboardSummaryMetrics = null; state.leaderboardMetricDraft = null; state.leaderboardMetricSearch = "";
-  state.leaderboardSummaryGroupBy = "model"; state.leaderboardSummaryChartType = "bar";
+  state.leaderboardSummaryGroupBy = ["model"]; state.leaderboardSummaryChartType = "bar";
   state.leaderboardSummaryLoading = false; state.leaderboardSummaryError = "";
   state.leaderboardSummary = { generation: 1, summary: { matched_count: 2, groups: [
-    { key: "a", label: "A", count: 1, metrics: [{ key: "score", count: 1, mean: 0 }, { key: extra.key, count: 1, mean: 0 }] },
-    { key: "b", label: "B", count: 1, metrics: [{ key: "score", count: 1, mean: 1 }, { key: extra.key, count: 0, mean: null }] },
+    { key: "a", label: "A", values: ["A"], count: 1, metrics: [{ key: "score", count: 1, mean: 0 }, { key: extra.key, count: 1, mean: 0 }] },
+    { key: "b", label: "B", values: ["B"], count: 1, metrics: [{ key: "score", count: 1, mean: 1 }, { key: extra.key, count: 0, mean: null }] },
   ] } };
   summary.renderLeaderboardSummary();
 }
@@ -56,7 +56,7 @@ test("metric choices expose bounded keyboard descriptions and concise cell names
   reset();
   state.leaderboardSummaryTableOpen = true;
   const provenance = {available: 1, missing: 0, mixed_basis: false, variants: [{source: "fixture", method: "successes/known", contract_version: 1, trials: 1}]};
-  state.leaderboardSummary.summary.groups = Array.from({length:100}, (_, i) => ({key:String(i), label:`Group ${i}`, count:1, metrics:[{key:"score", count:1, mean:1, provenance}]}));
+  state.leaderboardSummary.summary.groups = Array.from({length:100}, (_, i) => ({key:String(i), label:`Group ${i}`, values: [`Group ${i}`], count:1, metrics:[{key:"score", count:1, mean:1, provenance}]}));
   summary.renderLeaderboardSummary();
   const input = document.querySelector('[data-metric-id="score"]');
   const description = document.getElementById(input.getAttribute("aria-describedby"));

@@ -14,7 +14,7 @@ test("summary menu downloads Excel and complete PNG charts with legend without c
     summaryRequests += 1;
     envelope.summary.matched_count = 7;
     envelope.summary.groups = Array.from({ length: 7 }, (_, index) => ({
-      key: `model-${index}`, label: index === 0 ? "中文模型与复杂任务评测的完整名称".repeat(5) : `model-${index}`, count: 1,
+      key: `model-${index}`, label: index === 0 ? "中文模型与复杂任务评测的完整名称".repeat(5) : `model-${index}`, values: [index === 0 ? "中文模型与复杂任务评测的完整名称".repeat(5) : `model-${index}`], count: 1,
       metrics: [
         { key: "score", type: "number", count: 1, mean: index / 6, distribution: { p95: index / 6 } },
         { key: "duration_ms", type: "duration", count: 1, mean: (7 - index) * 1000, distribution: { p95: (7 - index) * 2000 } },
@@ -58,7 +58,10 @@ test("summary menu downloads Excel and complete PNG charts with legend without c
   }
   try {
     await page.goto(fixture.origin);
-    await page.locator("[data-summary-group-by=model]").click();
+    await page.locator(".summary-dimension-control summary").click();
+    await page.locator("[data-dim-clear]").click();
+    await page.locator('[data-dimension="model"] input').check();
+    await page.locator("[data-dim-apply]").click();
     await expect(exportButton("bar")).toBeEnabled();
     await page.locator("[data-summary-statistic=p95]").click();
     await menu.locator("summary").focus();
@@ -88,7 +91,7 @@ test("summary menu downloads Excel and complete PNG charts with legend without c
     await download("xlsx");
     const excel = await response;
     expect(excel.status()).toBe(200);
-    expect(excel.request().postDataJSON().summary).toMatchObject({ scope: "leaderboard", group_by: "model", statistic: "p95" });
+    expect(excel.request().postDataJSON().summary).toMatchObject({ scope: "leaderboard", group_by: ["model"], statistic: "p95" });
     await download("bar");
     await download("radar");
     expect(page.url()).toBe(href);
@@ -120,7 +123,10 @@ test("32 radar axes use real font bounds and stay attached to the exported chart
   const fixture = await startFixture();
   try {
     await page.goto(fixture.origin);
-    await page.locator("[data-summary-group-by=model]").click();
+    await page.locator(".summary-dimension-control summary").click();
+    await page.locator("[data-dim-clear]").click();
+    await page.locator('[data-dimension="model"] input').check();
+    await page.locator("[data-dim-apply]").click();
     await expect(page.locator('[data-summary-export="radar"]')).toBeEnabled();
     const result = await page.evaluate(async () => {
       const { state } = await import("/assets/peval/modules/runtime.js");
@@ -135,7 +141,7 @@ test("32 radar axes use real font bounds and stay attached to the exported chart
       state.leaderboardSummaryMetrics = definitions.map(item => item.key);
       state.leaderboardSummaryComparisonGroups = null;
       state.leaderboardSummary = { summary: { matched_count: 2, groups: [0, 1].map(index => ({
-        key: `group-${index}`, label: `Group ${index}`, count: 1,
+        key: `group-${index}`, label: `Group ${index}`, values: [`Group ${index}`], count: 1,
         metrics: definitions.map(item => ({ key: item.key, count: 1, mean: index })),
       })) } };
       await document.fonts.ready;
@@ -183,5 +189,43 @@ test("32 radar axes use real font bounds and stay attached to the exported chart
     expect(legend[0].y).toBe(plot.y + plot.height + 24);
     expect(legend.every(command => command.y >= plot.y + plot.height + 24)).toBe(true);
     await writeFile(testInfo.outputPath("radar-32-axes.png"), Buffer.from(result.bytes));
+  } finally { await stopFixture(fixture); }
+});
+
+test("compare Task and Model, filter Reward, and export the matching groups", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_METRICS: "1", PEVAL_E2E_GROUPS: "1" });
+  try {
+    await page.goto(fixture.origin);
+    const summary = page.locator("#leaderboard-summary");
+    const picker = summary.locator(".summary-dimension-control");
+    await picker.locator("summary").click();
+    await picker.locator("[data-dim-clear]").click();
+    await picker.locator('[data-dimension="task"] input').check();
+    await picker.locator('[data-dimension="model"] input').check();
+    await picker.locator("[data-dim-apply]").click();
+    const table = summary.locator(".leaderboard-summary-table");
+    await expect(table.locator("thead th").nth(0)).toHaveText("Task");
+    await expect(table.locator("thead th").nth(1)).toHaveText("Model");
+    await expect(table.locator("tbody tr")).toHaveCount(5);
+    await summary.locator(".summary-predicate-controls > summary").click();
+    const filter = summary.locator('[data-filter-menu="mean"]');
+    await filter.locator("summary").click();
+    await filter.locator("[data-numeric-metric]").selectOption("score");
+    const expression = filter.locator("[data-numeric-expression]");
+    await expression.fill("0.75<x<=1");
+    await expression.press("Enter");
+    await expect(table.locator("tbody tr")).toHaveCount(1);
+    await expect(table.locator('[data-summary-metric="duration_ms"]')).toBeVisible();
+    const matching = await table.locator("tbody tr").textContent();
+    await page.reload();
+    await expect(table.locator("tbody tr")).toHaveText(matching);
+    await summary.locator(".leaderboard-summary-export > summary").click();
+    const response = page.waitForResponse(r => r.url().endsWith("/api/exports"));
+    await summary.locator('[data-summary-export="xlsx"]').click();
+    const workbook = await response;
+    expect(workbook.ok()).toBe(true);
+    expect(workbook.request().postDataJSON().summary).toMatchObject({
+      group_by: ["task", "model"], aggregate_filters: { leaderboard: { mean: { metric: "score", condition: { op: "between", value: 0.75, max: 1, bounds: "(]" } } } },
+    });
   } finally { await stopFixture(fixture); }
 });

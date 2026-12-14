@@ -37,7 +37,93 @@ from tests.peval.serve_state_support import wait_catalog_operation
 from tests.peval.test_atif_contract import valid_trajectory
 
 
+def test_summary_groups_use_observed_raw_tuples_and_per_metric_counts():
+    rows = [
+        {"task_name": task, "model": model, "agent_name": agent, "score": score}
+        for task, model, agent, score in [
+            ("a · b", "c", "X", 0),
+            ("a · b", "c", "X", 1),
+            ("a · b", "c", "Y", None),
+            ("a", "b · c", "X", 1),
+            (None, "c", "X", None),
+            ("-", "c", "X", 0),
+        ]
+    ]
+
+    def groups(fields):
+        return catalog_summaries.summarize_rows("Home", fields, rows, ["score"])[
+            "groups"
+        ]
+
+    grouped = groups(["task", "model"])
+    assert len(grouped) == len({group["key"] for group in grouped}) == 4
+    assert len({group["label"] for group in grouped}) == 4
+    by_pair = {tuple(group["values"]): group for group in grouped}
+    assert (None, "c") in by_pair and ("-", "c") in by_pair
+    group = by_pair[("a · b", "c")]
+    score = group["metrics"][0]
+    assert (group["count"], score["count"], score["mean"]) == (3, 2, 0.5)
+    assert score["distribution"]["p95"] == 0.95
+    for group in groups(["model", "task"]):
+        original = by_pair[tuple(reversed(group["values"]))]
+        assert (group["count"], group["metrics"]) == (
+            original["count"],
+            original["metrics"],
+        )
+    assert len(groups(["task", "model", "agent"])) == 5
+
+
+def test_composite_capacity_is_observed_group_count():
+    import pytest
+
+    limit = catalog_summaries.COMPOSITE_GROUP_LIMIT
+    rows = [{"task_name": str(i // 64), "model": str(i % 64)} for i in range(limit + 1)]
+    fields = ["task", "model"]
+    assert (
+        len(
+            catalog_summaries.summarize_rows("Home", fields, rows[:limit], [])["groups"]
+        )
+        == limit
+    )
+    with pytest.raises(CatalogSummaryCapacityError):
+        catalog_summaries.summarize_rows("Home", fields, rows, [])
+    with pytest.raises(CatalogSummaryCapacityError):
+        catalog_summaries.summarize_rows(
+            "Home", fields, rows[:limit], [f"m{i}" for i in range(32)]
+        )
+
+
 class WorkspaceCatalogTests(unittest.TestCase):
+    def test_score_pages_stream_from_ordered_verdict_indexes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, catalog = self.catalog(Path(tmp))
+            self.addCleanup(store.close)
+            with catalog._connect(readonly=True) as connection:
+                for direction in ("ASC", "DESC"):
+                    queries = []
+                    connection.set_trace_callback(queries.append)
+                    catalog._result_rows(
+                        connection,
+                        "active=1 AND readable=1",
+                        [],
+                        "",
+                        "verdict.result_score",
+                        [],
+                        direction,
+                        limit=(10, 0),
+                    ).fetchall()
+                    connection.set_trace_callback(None)
+                    plan = [
+                        row["detail"]
+                        for row in connection.execute(
+                            "EXPLAIN QUERY PLAN " + queries[0]
+                        )
+                    ]
+                    self.assertTrue(
+                        any("result_scores_" in item for item in plan), plan
+                    )
+                    self.assertFalse(any("TEMP B-TREE" in item for item in plan), plan)
+
     def test_scope_changes_indexed_sort_summary_and_export_values(self):
         from copy import deepcopy
 
@@ -83,7 +169,7 @@ class WorkspaceCatalogTests(unittest.TestCase):
                             metric_scope=selection, search="scope-search-fixture"
                         ),
                         name="All",
-                        group_by="overall",
+                        group_by=[],
                     )["summary"]
                     self.assertEqual(summary["matched_count"], 2)
                     metric = next(
@@ -104,9 +190,9 @@ class WorkspaceCatalogTests(unittest.TestCase):
                 catalog.reconcile()
                 before = catalog.query(CatalogQuery())
                 self.assertEqual(
-                    catalog.summarize_query(
-                        CatalogQuery(), name="All", group_by="overall"
-                    )["summary"]["matched_count"],
+                    catalog.summarize_query(CatalogQuery(), name="All", group_by=[])[
+                        "summary"
+                    ]["matched_count"],
                     1,
                 )
                 catalog._delete_database_files()
@@ -117,9 +203,9 @@ class WorkspaceCatalogTests(unittest.TestCase):
                 self.assertEqual(after.generation, before.generation)
                 self.assertEqual(after.total, 2)
                 self.assertEqual(
-                    catalog.summarize_query(
-                        CatalogQuery(), name="All", group_by="overall"
-                    )["summary"]["matched_count"],
+                    catalog.summarize_query(CatalogQuery(), name="All", group_by=[])[
+                        "summary"
+                    ]["matched_count"],
                     2,
                 )
             finally:
@@ -467,9 +553,9 @@ class WorkspaceCatalogTests(unittest.TestCase):
             self.assertEqual(page.column_presence["ttft_ms"], 2)
             self.assertEqual(page.column_presence["tps"], 2)
             self.assertEqual(page.column_presence["cache_hit_rate"], 2)
-            summary = catalog.summarize_saved_views(
-                [("all", CatalogQuery(), "overall")]
-            )["views"][0]
+            summary = catalog.summarize_saved_views([("all", CatalogQuery(), [])])[
+                "views"
+            ][0]
             metrics = {
                 metric["key"]: metric for metric in summary["groups"][0]["metrics"]
             }
@@ -483,6 +569,15 @@ class WorkspaceCatalogTests(unittest.TestCase):
                 workspace_report_source_refs=(page.items[0].payload["source_ref"],),
             )
             self.assertEqual(linked.column_presence["workspace_reports"], 1)
+            with patch(
+                "psycheval.state.catalog.count_matching_source_refs",
+                side_effect=AssertionError,
+            ):
+                again = catalog.query(
+                    CatalogQuery(page=2, page_size=1),
+                    workspace_report_source_refs=(page.items[0].payload["source_ref"],),
+                )
+            self.assertEqual(again.column_presence["workspace_reports"], 1)
 
             sorted_page = catalog.query(
                 CatalogQuery(sort="metric:tps", direction="desc", page_size=3)
@@ -912,7 +1007,7 @@ class WorkspaceCatalogTests(unittest.TestCase):
             summary = catalog.summarize_query(
                 CatalogQuery(),
                 name="Leaderboard Summary",
-                group_by="category",
+                group_by=["category"],
             )["summary"]
             self.assertEqual(summary["matched_count"], 125)
             self.assertEqual(
@@ -949,19 +1044,19 @@ class WorkspaceCatalogTests(unittest.TestCase):
                     wraps=catalog_summaries.summary_rows,
                 ) as summary_rows:
                     first = catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="agent"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=["agent"]
                     )
                     second = catalog.summarize_query(
                         CatalogQuery(page=2, sort="session", direction="asc"),
                         name="Leaderboard Summary",
-                        group_by="agent",
+                        group_by=["agent"],
                     )
                     self.assertEqual(first, second)
                     self.assertEqual(summary_rows.call_count, 1)
 
                     catalog.reconcile()
                     third = catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="agent"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=["agent"]
                     )
                     self.assertNotEqual(first["generation"], third["generation"])
                     self.assertEqual(summary_rows.call_count, 2)
@@ -986,10 +1081,10 @@ class WorkspaceCatalogTests(unittest.TestCase):
                     ) as summary_rows,
                 ):
                     first = catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="overall"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=[]
                     )
                     second = catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="overall"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=[]
                     )
 
                 self.assertEqual(first, second)
@@ -1024,7 +1119,7 @@ class WorkspaceCatalogTests(unittest.TestCase):
                     side_effect=reconcile_before_rows,
                 ):
                     payload = catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="overall"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=[]
                     )
 
                 self.assertEqual(payload["generation"], first_generation)
@@ -1060,7 +1155,7 @@ class WorkspaceCatalogTests(unittest.TestCase):
                     ),
                 ):
                     catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="job"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=["job"]
                     )
 
                 rows = (
@@ -1072,7 +1167,7 @@ class WorkspaceCatalogTests(unittest.TestCase):
                     return_value=rows,
                 ):
                     overall = catalog.summarize_query(
-                        CatalogQuery(), name="Leaderboard Summary", group_by="overall"
+                        CatalogQuery(), name="Leaderboard Summary", group_by=[]
                     )
                 self.assertEqual(
                     overall["summary"]["matched_count"], SUMMARY_GROUP_LIMIT + 1
@@ -1273,9 +1368,9 @@ class WorkspaceCatalogTests(unittest.TestCase):
                 ) as loads:
                     payload = catalog.summarize_saved_views(
                         [
-                            ("all", CatalogQuery(), "overall"),
-                            ("even", CatalogQuery(tags=("even",)), "model"),
-                            ("category", CatalogQuery(), "category"),
+                            ("all", CatalogQuery(), []),
+                            ("even", CatalogQuery(tags=("even",)), ["model"]),
+                            ("category", CatalogQuery(), ["category"]),
                         ]
                     )
                 # Contract 1 reads only compact provenance once per matched source;
@@ -1308,7 +1403,7 @@ class WorkspaceCatalogTests(unittest.TestCase):
                     ],
                     [
                         (None, "-", 61),
-                        ("-", "-", 1),
+                        ("-", '"-"', 1),
                         ("even-category", "even-category", 63),
                     ],
                 )
@@ -1531,11 +1626,11 @@ class WorkspaceCatalogTests(unittest.TestCase):
             release = threading.Event()
             original_parse = catalog._row_for_document
 
-            def blocked_parse(document):
+            def blocked_parse(document, *, columns):
                 if document.source_ref.endswith("/trial-0002"):
                     entered.set()
                     release.wait(timeout=5)
-                return original_parse(document)
+                return original_parse(document, columns=columns)
 
             with patch.object(catalog, "_row_for_document", side_effect=blocked_parse):
                 thread = threading.Thread(target=catalog.reconcile)

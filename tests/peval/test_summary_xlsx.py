@@ -88,6 +88,7 @@ def summary_groups() -> list[dict]:
         {
             "key": "agent-a",
             "label": "=agent-a",
+            "values": ["=agent-a"],
             "count": 1,
             "metrics": [
                 metric("duration_ms", "duration", 1_000),
@@ -107,7 +108,7 @@ def summary_groups() -> list[dict]:
 def test_filtered_workbook_keeps_groups_with_missing_statistics():
     sheet = SummaryWorksheet(
         "Agents",
-        "agent",
+        ["agent"],
         2,
         [
             *summary_groups(),
@@ -186,13 +187,13 @@ class SummaryXlsxTests(unittest.TestCase):
                 "comparison_groups": None,
                 "metrics": ["score", "duration_ms"],
                 "query": query,
-                "group_by": "model",
+                "group_by": ["model"],
                 "statistic": "p95",
             }
         )
         self.assertEqual(request.query.search, "needle")
         self.assertEqual(request.query_views, ("B", "A"))
-        self.assertEqual(request.group_by, "model")
+        self.assertEqual(request.group_by, ("model",))
         self.assertEqual(request.statistic, "p95")
         category_request = summary_export_payload(
             {
@@ -200,11 +201,11 @@ class SummaryXlsxTests(unittest.TestCase):
                 "comparison_groups": None,
                 "metrics": ["score", "duration_ms"],
                 "query": query,
-                "group_by": "category",
+                "group_by": ["category"],
                 "statistic": "mean",
             }
         )
-        self.assertEqual(category_request.group_by, "category")
+        self.assertEqual(category_request.group_by, ("category",))
         views = summary_export_payload(
             {"scope": "saved_views", "views": ["B", "A", "B"]}
         )
@@ -215,22 +216,6 @@ class SummaryXlsxTests(unittest.TestCase):
                 "comparison_groups": None,
                 "metrics": ["score", "duration_ms"],
                 "query": {**query, "page": 1},
-                "group_by": "agent",
-                "statistic": "mean",
-            },
-            {
-                "scope": "leaderboard",
-                "comparison_groups": None,
-                "metrics": ["score", "duration_ms"],
-                "query": query,
-                "group_by": "agent",
-                "statistic": "median",
-            },
-            {
-                "scope": "leaderboard",
-                "comparison_groups": None,
-                "metrics": ["score", "duration_ms"],
-                "query": query,
                 "group_by": ["agent"],
                 "statistic": "mean",
             },
@@ -239,7 +224,23 @@ class SummaryXlsxTests(unittest.TestCase):
                 "comparison_groups": None,
                 "metrics": ["score", "duration_ms"],
                 "query": query,
-                "group_by": "agent",
+                "group_by": ["agent"],
+                "statistic": "median",
+            },
+            {
+                "scope": "leaderboard",
+                "comparison_groups": None,
+                "metrics": ["score", "duration_ms"],
+                "query": query,
+                "group_by": ["agent", "agent"],
+                "statistic": "mean",
+            },
+            {
+                "scope": "leaderboard",
+                "comparison_groups": None,
+                "metrics": ["score", "duration_ms"],
+                "query": query,
+                "group_by": ["agent"],
                 "statistic": ["mean"],
             },
             {
@@ -247,7 +248,7 @@ class SummaryXlsxTests(unittest.TestCase):
                 "comparison_groups": None,
                 "metrics": ["score", "duration_ms"],
                 "query": {key: value for key, value in query.items() if key != "tags"},
-                "group_by": "agent",
+                "group_by": ["agent"],
                 "statistic": "mean",
             },
             {"scope": "saved_views", "views": ["a"], "extra": True},
@@ -260,7 +261,7 @@ class SummaryXlsxTests(unittest.TestCase):
             [
                 SummaryWorksheet(
                     name="Unsafe/View",
-                    group_by="agent",
+                    group_by=["agent"],
                     matched_count=1,
                     groups=summary_groups(),
                     statistic="p95",
@@ -272,7 +273,7 @@ class SummaryXlsxTests(unittest.TestCase):
                 ),
                 SummaryWorksheet(
                     name="unsafe:view",
-                    group_by="agent",
+                    group_by=["agent"],
                     matched_count=1,
                     groups=summary_groups(),
                 ),
@@ -315,7 +316,7 @@ class SummaryXlsxTests(unittest.TestCase):
             [
                 SummaryWorksheet(
                     name="Empty",
-                    group_by="overall",
+                    group_by=[],
                     matched_count=0,
                     groups=[],
                     metadata=(("Notes", "Nothing here"),),
@@ -339,7 +340,7 @@ class SummaryXlsxTests(unittest.TestCase):
             [
                 SummaryWorksheet(
                     name="Categories",
-                    group_by="category",
+                    group_by=["category"],
                     matched_count=1,
                     groups=groups,
                 )
@@ -359,7 +360,7 @@ class SummaryXlsxTests(unittest.TestCase):
             [
                 SummaryWorksheet(
                     name="Categories",
-                    group_by="category",
+                    group_by=["category"],
                     matched_count=1,
                     groups=groups,
                 )
@@ -375,7 +376,7 @@ class SummaryXlsxTests(unittest.TestCase):
             [
                 SummaryWorksheet(
                     name="Overall",
-                    group_by="overall",
+                    group_by=[],
                     matched_count=1,
                     groups=groups,
                 )
@@ -389,3 +390,101 @@ class SummaryXlsxTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_group_table_has_ordered_dimension_columns_and_keeps_other_metric_values():
+    from psycheval.state.catalog_summaries import summarize_rows
+
+    summary = summarize_rows(
+        "Tasks",
+        ["task", "model"],
+        [
+            {"task_name": "a · b", "model": "c", "score": 1, "duration_ms": 1000},
+            {"task_name": "a · b", "model": "c", "score": None, "duration_ms": 3000},
+            {"task_name": "a", "model": "b · c", "score": 0, "duration_ms": 0},
+        ],
+        ["score", "duration_ms"],
+    )
+    sheet = SummaryWorksheet("Tasks", summary["group_by"], 3, summary["groups"])
+    filtered = filter_worksheet(
+        sheet, {"mean": {"metric": "score", "condition": {"op": "gte", "value": 0.8}}}
+    )
+    with zipfile.ZipFile(io.BytesIO(summary_workbook([filtered]))) as archive:
+        strings = [
+            "".join(item.itertext())
+            for item in ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
+        ]
+
+        def read_rows(index):
+            worksheet = ElementTree.fromstring(
+                archive.read(f"xl/worksheets/sheet{index}.xml")
+            )
+            return [
+                [
+                    strings[int(cell.findtext("{*}v"))]
+                    if cell.get("t") == "s"
+                    else cell.findtext("{*}v")
+                    for cell in row
+                ]
+                for row in worksheet.findall(".//{*}row")
+            ]
+
+        headers, values = read_rows(1)
+        assert headers[:3] == ["Task", "Model", "Trials"]
+        assert headers[3].startswith("Reward") and headers[4].startswith(
+            "Active Duration"
+        )
+        assert values[:4] == ["a · b", "c", "2", "1"]
+        assert float(values[4]) == pytest.approx(2 / 86400)
+        assert any(row[:3] == ["Reward", '"a · b" · c', "1"] for row in read_rows(2))
+
+
+@pytest.mark.parametrize(
+    "text", [("long😀" * 9000) + "end", "😀" * 16384], ids=["mixed", "surrogate-pairs"]
+)
+def test_leaderboard_long_text_round_trips_base_and_review_values(text):
+    column = {"id": "marker", "granularity": "trial", "key": "Analysis"}
+    content = xlsx_summary(
+        [{"task_name": text, "trial_values": {"marker": text}}],
+        review_columns=[column],
+    )
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        rows = ElementTree.fromstring(archive.read("xl/worksheets/sheet2.xml")).findall(
+            ".//{*}row"
+        )[1:]
+        by_column = {}
+        for row in rows:
+            _, label, _, part = ["".join(cell.itertext()) for cell in row]
+            assert len(part.encode("utf-16-le")) <= 2 * 32767
+            by_column.setdefault(label, []).append(part)
+        assert len(by_column) == 2
+        assert all("".join(parts) == text for parts in by_column.values())
+        assert b"See Long text worksheet" in archive.read("xl/worksheets/sheet1.xml")
+
+
+def test_leaderboard_worksheet_limits_cover_each_sheet(monkeypatch):
+    from psycheval.serve import exports
+
+    monkeypatch.setattr(exports, "EXCEL_ROWS", 2)
+    with pytest.raises(ValueError, match="Leaderboard.*row limit"):
+        xlsx_summary([{}, {}])
+    with pytest.raises(ValueError, match="Long text.*row limit"):
+        xlsx_summary([{"task_name": "x" * 40000}])
+    with pytest.raises(ValueError, match="Result comments.*row limit"):
+        xlsx_summary(
+            [
+                {
+                    "source_key": "a",
+                    "scoring_results": [
+                        {
+                            "type": "rule",
+                            "id": "id",
+                            "comments": [{"body": "a"}, {"body": "b"}],
+                        }
+                    ],
+                }
+            ]
+        )
+    monkeypatch.setattr(exports, "EXCEL_COLUMNS", 2)
+    with pytest.raises(ValueError, match="column limit"):
+        xlsx_summary([])

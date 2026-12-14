@@ -86,7 +86,7 @@ test("guest surfaces keep browsing controls and omit every workspace mutation", 
       origin: "server",
       name: "Readonly view",
       filters: {},
-      group_by: "agent",
+      group_by: ["agent"],
       notes: "Published notes",
     },
     {
@@ -94,7 +94,7 @@ test("guest surfaces keep browsing controls and omit every workspace mutation", 
       origin: "browser",
       name: "My view",
       filters: {},
-      group_by: "agent",
+      group_by: ["agent"],
       notes: "Local notes",
     },
   ];
@@ -261,7 +261,7 @@ test("guest saves a view only to workspace-scoped browser storage", async () => 
   const published = {
     name: "Published",
     filters: {},
-    group_by: "agent",
+    group_by: ["agent"],
     notes: "Workspace view",
   };
   let serverViews = [published];
@@ -328,7 +328,7 @@ test("guest saves a view only to workspace-scoped browser storage", async () => 
     assert.deepEqual(catalogQuery.body.browser_views, [{
       name: "Guest local",
       filters: {},
-      group_by: "agent",
+      group_by: ["agent"],
       notes: "Edited locally",
     }]);
     assert.deepEqual(catalogQuery.body.views, []);
@@ -337,7 +337,7 @@ test("guest saves a view only to workspace-scoped browser storage", async () => 
       {
         name: "Guest local",
         filters: { results: ["passed"] },
-        group_by: "overall",
+        group_by: [],
         notes: "Workspace definition",
       },
       published,

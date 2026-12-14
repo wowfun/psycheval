@@ -1,9 +1,13 @@
+import { formatNumericExpression, numericDisplayUnit } from "./numeric-filter.js";
+import { metricDefinitions } from "./metric-presentation.js";
+import { groupLabel, groupingLabel, fieldLabel } from "./summary-dimensions.js";
+import { VIEW_GROUPS, validGroupBy, normalizeViewFilterValues } from "../app/workspace-view-contract.js";
 import { createCloseButton } from "./shared.js";
 import { beginFeedback } from "./action-feedback.js";
 import { offerRefresh } from "./operation-feedback.js";
 import { $, RENDER_OPTIONS, adminMode, closeOpenSubmenus, esc, fmtNum, listValue, normalizeServeSourceMode, state, statusLabel, t } from "./runtime.js";
-import { applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, renderTableShell, selectionColumn, tableCellContent, tableControls, releaseTableControls, tableValueAttributes } from "./data-tables.js";
-import { aggregateFilterHeader, filteredMetricGroups, summaryFilterNotice, leaderboardSummaryDefinitions, leaderboardSummaryGroupHeading, leaderboardSummaryGroupUnit, leaderboardSummaryStatistics, leaderboardSummaryValue, summaryNumber, visibleLeaderboardSummaryDefinitions } from "./leaderboard-summary.js";
+import { applyDataTableControls, bindDataTableControls, bindTableRowActivation, renderDataTable, selectionColumn, tableControls, releaseTableControls } from "./data-tables.js";
+import { renderLeaderboardSummaryTable, filteredMetricGroups, summaryFilterNotice, leaderboardSummaryDefinitions, leaderboardSummaryGroupHeading, leaderboardSummaryGroupUnit, leaderboardSummaryStatistics, leaderboardSummaryValue, summaryNumber, visibleLeaderboardSummaryDefinitions } from "./leaderboard-summary.js";
 import { serveApi } from "./serve-effects.js";
 import { loadCatalogPage, serveDownload } from "./serve-catalog.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
@@ -11,7 +15,6 @@ import { renderMarkdown } from "./markdown.js";
 import { createSidebarController } from "./sidebar.js";
 import { createWorkspaceViewRepository } from "./workspace-view-repository.js";
 import { commentStatusLabel } from "./comments-ui.js";
-import { normalizeViewFilterValues } from "../app/workspace-view-contract.js";
 
 let liveWorkspaceViewRepository = null;
 let workspaceViewController = null;
@@ -70,7 +73,6 @@ function workspaceViews() {
       origin: view.origin === "browser" ? "browser" : "server",
       id: String(view.id || `${view.origin === "browser" ? "browser" : "server"}:${view.name}`),
       filters: workspaceViewFilters(view.filters),
-      group_by: ["overall", "agent", "model", "category", "task", "job", "provider"].includes(view.group_by) ? view.group_by : "agent",
       notes: typeof view.notes === "string" ? view.notes : "",
     }))
     .sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }));
@@ -80,6 +82,7 @@ function workspaceViewFilters(value) {
   const filters = value && typeof value === "object" ? value : {};
   return {
     state: normalizeServeSourceMode(filters.state),
+    ...(Object.keys(filters.review_filters || {}).length ? { review_filters: filters.review_filters } : {}),
     ...(filters.numeric ? { numeric: filters.numeric } : {}),
     search: typeof filters.search === "string" ? filters.search : "",
     categories: normalizeViewFilterValues(listValue(filters.categories).map(String)),
@@ -121,7 +124,7 @@ function workspaceViewColumns() {
     { key: "tasks", label: t("task", "Task"), valueType: "list", filterable: true, filterValues: view => view.filters.tasks, value: view => view.filters.tasks.join(", ") || "-", html: view => renderWorkspaceViewValueList(view.filters.tasks), cellAttrs: navigateAttrs, edit: edit("tasks", { suggestions: workspaceViewTaskSuggestions }) },
     { key: "jobs", label: t("job", "Job"), valueType: "list", filterable: true, filterValues: view => view.filters.jobs, value: view => view.filters.jobs.join(", ") || "-", html: view => renderWorkspaceViewValueList(view.filters.jobs), cellAttrs: navigateAttrs, edit: edit("jobs", { suggestions: workspaceViewJobSuggestions }) },
     { key: "providers", label: t("provider", "Provider"), valueType: "list", filterable: true, filterValues: view => view.filters.providers, value: view => view.filters.providers.join(", ") || "-", html: view => renderWorkspaceViewValueList(view.filters.providers), cellAttrs: navigateAttrs, edit: edit("providers", { suggestions: workspaceViewProviderSuggestions }) },
-    { key: "group_by", label: t("summary_group_by", "Group by"), valueType: "enum", filterable: true, value: view => view.group_by, filterLabel: workspaceViewGroupByLabel, html: view => esc(workspaceViewGroupByLabel(view.group_by)), cellAttrs: navigateAttrs, edit: edit("group_by", { options: () => ["overall", "agent", "model", "category", "task", "job", "provider"].map(value => ({ value, label: workspaceViewGroupByLabel(value) })) }) },
+    { key: "group_by", label: t("summary_group_by", "Group by"), valueType: "list", filterable: true, filterValues: view => view.group_by, filterLabel: fieldLabel, value: view => groupingLabel(view.group_by), cellAttrs: navigateAttrs, edit: edit("group_by", { suggestions: () => Array.from(VIEW_GROUPS), allowCustom: false }) },
     { key: "other_conditions", label: t("view_other_conditions", "Other conditions"), valueType: "yaml", value: view => workspaceViewOtherConditionsLabel(view), fullText: workspaceViewOtherConditionsYaml, html: view => `<span class="workspace-view-config-preview">${esc(workspaceViewOtherConditionsLabel(view))}</span>`, cellAttrs: navigateAttrs, edit: edit("other_conditions") },
     { key: "notes", label: t("view_notes", "Notes"), valueType: "markdown", value: view => view.notes || "-", fullText: view => view.notes || "", html: view => `<span>${esc(String(view.notes || "").replace(/\s+/g, " ").trim() || "-")}</span>`, className: "workspace-view-notes-cell", cellAttrs: navigateAttrs, edit: edit("notes") },
   ];
@@ -205,7 +208,7 @@ function bindWorkspaceViewControls(target) {
     tableControls("view-summary:" + encodeURIComponent(id)).filters = {};
     renderWorkspaceViewRail();
   }));
-  target.querySelectorAll('[data-table-id^="view-summary:"]').forEach(node => bindDataTableControls(node, { tableId: node.dataset.tableId, onChange: renderWorkspaceViewRail }));
+  target.querySelectorAll('[data-table-id^="view-summary:"]').forEach(node => bindDataTableControls(node.closest("[data-workspace-view]"), { tableId: node.dataset.tableId, onChange: renderWorkspaceViewRail }));
   if (table) bindDataTableControls(table, {
     tableId: "workspace-views",
     columns: workspaceViewColumns(),
@@ -302,7 +305,7 @@ function openWorkspaceViewSaveDialog(opener) {
 }
 
 function workspaceViewDefaultName(filters = currentWorkspaceViewFilters(), groupBy = state.leaderboardSummaryGroupBy) {
-  const suffix = ` - ${["agent", "model", "category", "task", "job", "provider", "overall"].includes(groupBy) ? groupBy : "agent"}`;
+  const suffix = ` - ${groupBy.join(" + ") || "overall"}`;
   const prefix = listValue(filters?.tags).length ? listValue(filters.tags).join(",") : "All";
   const maximumPrefixLength = Math.max(0, 120 - suffix.length);
   const truncated = prefix.length > maximumPrefixLength ? prefix.slice(0, maximumPrefixLength).replace(/[,\s]+$/g, "") : prefix;
@@ -320,6 +323,8 @@ function currentWorkspaceViewFilters() {
     state: query.state,
     search: query.search,
     numeric: query.numeric,
+    review_filters: Object.fromEntries(Object.entries(query.review_filters || {}).map(([key, values]) =>
+      [query.flattened && key === "result_comments" ? "item_comments" : key, values])),
     categories: query.categories,
     tags: query.tags,
     agents: query.agents,
@@ -330,6 +335,28 @@ function currentWorkspaceViewFilters() {
     results: query.results,
     review_comments: query.review_comments,
   });
+}
+
+function reviewAndNumericConditions(filters) {
+  const columns = state.catalogPage?.trial_columns || [];
+  const metrics = metricDefinitions(state);
+  const fields = Object.entries(filters.numeric || {}).map(([key, condition]) => {
+    const metric = metrics.find(item => (item.column_key || item.key) === key);
+    const unit = numericDisplayUnit(metric?.unit);
+    const name = metric?.label || key;
+    return [unit.label ? `${name} (${unit.label})` : name, formatNumericExpression(condition, unit.power)];
+  });
+  for (const [key, values] of Object.entries(filters.review_filters || {})) {
+    if (key === "result_comments" || key === "item_comments") {
+      const label = key === "item_comments" ? t("scoring_comments", "Scoring comments") : t("result_comment_count", "Result comment count");
+      fields.push([label, values.map(commentStatusLabel).join(", ")]);
+    } else {
+      const column = columns.find(column => key === column.granularity + ":" + column.id);
+      const granularity = column?.granularity === "item" ? t("scoring_item", "Scoring item") : t("trial", "Trial");
+      fields.push([column ? column.key + " · " + granularity : key, values.join(", ")]);
+    }
+  }
+  return fields;
 }
 
 function renderWorkspaceViewCurrentConfiguration(dialog) {
@@ -348,7 +375,8 @@ function renderWorkspaceViewCurrentConfiguration(dialog) {
   if (filters.providers.length) fields.push([t("provider", "Provider"), filters.providers.join(", ")]);
   if (filters.results.length) fields.push([t("result", "Result"), filters.results.map(statusLabel).join(", ")]);
   if (filters.review_comments.length) fields.push([t("comments", "Comments"), filters.review_comments.map(commentStatusLabel).join(", ")]);
-  fields.push([t("summary_group_by", "Group by"), workspaceViewGroupByLabel(state.leaderboardSummaryGroupBy)]);
+  fields.push(...reviewAndNumericConditions(filters));
+  fields.push([t("summary_group_by", "Group by"), groupingLabel(state.leaderboardSummaryGroupBy)]);
   target.innerHTML = fields.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("");
 }
 
@@ -370,6 +398,7 @@ function workspaceViewFilterConfig(filters = currentWorkspaceViewFilters()) {
   if (filters.jobs.length) compact.jobs = [...filters.jobs];
   if (filters.providers.length) compact.providers = [...filters.providers];
   if (filters.results.length) compact.results = [...filters.results];
+  if (Object.keys(filters.review_filters || {}).length) compact.review_filters = filters.review_filters;
   if (Object.keys(filters.numeric || {}).length) compact.numeric = filters.numeric;
   if (filters.review_comments.length) compact.review_comments = [...filters.review_comments];
   return compact;
@@ -678,7 +707,7 @@ function renderWorkspaceViewCard(view) {
     ${renderWorkspaceViewFilters(filters, view.group_by)}
     ${summaryFilterNotice(predicates, definitions)}
     ${view.notes ? `<div class="note-body workspace-view-notes">${renderMarkdown(view.notes)}</div>` : ""}
-    ${matchedCount ? `${renderWorkspaceViewTableDisclosure(view, summary)}${renderWorkspaceViewCharts(summary, view.group_by)}` : `<p class="workspace-view-empty">${esc(t("saved_view_empty", "No matching sessions."))}</p>`}
+    ${matchedCount ? `${renderWorkspaceViewTableDisclosure(view, summary)}${renderWorkspaceViewCharts(summary, view.group_by)}` : `<p class="workspace-view-empty">${esc(summary.missing_review_column ? t("missing_review_column", "A review column used by this view was deleted.") : t("saved_view_empty", "No matching sessions."))}</p>`}
   </article>`;
 }
 
@@ -689,6 +718,7 @@ function renderWorkspaceViewFilters(filters, groupBy) {
 function workspaceViewConfigurationParts(view) {
   const filters = workspaceViewFilters(view?.filters);
   return [
+    ...reviewAndNumericConditions(filters).map(([label, value]) => label + ": " + value),
     filters.state !== "active" ? `${t("source", "Source")}: ${workspaceViewStateLabel(filters.state)}` : "",
     filters.search ? `${t("search", "Search")}: ${filters.search}` : "",
     filters.categories.length ? `${t("category", "Category")}: ${filters.categories.join(", ")}` : "",
@@ -700,7 +730,7 @@ function workspaceViewConfigurationParts(view) {
     filters.providers.length ? `${t("provider", "Provider")}: ${filters.providers.join(", ")}` : "",
     filters.results.length ? `${t("result", "Result")}: ${filters.results.join(", ")}` : "",
     filters.review_comments.length ? `${t("comments", "Comments")}: ${filters.review_comments.map(commentStatusLabel).join(", ")}` : "",
-    `${t("summary_group_by", "Group by")}: ${workspaceViewGroupByLabel(view?.group_by)}`,
+    `${t("summary_group_by", "Group by")}: ${groupingLabel(view?.group_by)}`,
   ].filter(Boolean);
 }
 
@@ -744,10 +774,11 @@ function workspaceViewConfigurationYaml(view, options = {}) {
     ? String(options.otherConditionsYaml || "").trimEnd()
     : null;
   const hasFilters = otherConditions !== null
-    ? Boolean(Object.keys(filters.numeric || {}).length || otherConditions.trim() || listValue(filters.categories).length || listValue(filters.tags).length || listValue(filters.models).length || listValue(filters.tasks).length || listValue(filters.jobs).length || listValue(filters.providers).length)
+    ? Boolean(Object.keys(filters.review_filters || {}).length || Object.keys(filters.numeric || {}).length || otherConditions.trim() || listValue(filters.categories).length || listValue(filters.tags).length || listValue(filters.models).length || listValue(filters.tasks).length || listValue(filters.jobs).length || listValue(filters.providers).length)
     : Object.keys(filters).length > 0;
   if (hasFilters) {
     lines.push("filters:");
+    if (filters.review_filters) lines.push(`  review_filters: ${JSON.stringify(filters.review_filters)}`);
     if (filters.numeric) lines.push(`  numeric: ${JSON.stringify(filters.numeric)}`);
     if (otherConditions !== null) {
       otherConditions.split("\n").forEach(line => lines.push(`  ${line}`));
@@ -765,7 +796,7 @@ function workspaceViewConfigurationYaml(view, options = {}) {
       filters[key].forEach(value => lines.push(`    - ${JSON.stringify(String(value))}`));
     });
   }
-  lines.push(`group_by: ${JSON.stringify(view?.group_by || "agent")}`);
+  lines.push(`group_by: ${JSON.stringify(view?.group_by ?? ["agent"])}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -790,14 +821,7 @@ function workspaceViewScalarValues(value) {
 
 function workspaceViewConfigurationEditValue(view, field, value) {
   if (field === "other_conditions") return workspaceViewConfigurationYaml(view, { otherConditionsYaml: value });
-  const next = {
-    ...view,
-    filters: workspaceViewFilters(view?.filters),
-  };
-  if (field === "categories") next.filters.categories = workspaceViewScalarValues(value);
-  if (["tags", "models", "tasks", "jobs", "providers"].includes(field)) next.filters[field] = Array.isArray(value) ? value : workspaceViewCommaValues(value);
-  if (field === "group_by") next.group_by = ["overall", "agent", "model", "category", "task", "job", "provider"].includes(value) ? value : view.group_by;
-  return workspaceViewConfigurationYaml(next);
+  return workspaceViewConfigurationYaml(workspaceViewEditedDefinition(view, field, value));
 }
 
 function parseWorkspaceViewOtherConditions(value) {
@@ -843,7 +867,10 @@ function workspaceViewEditedDefinition(view, field, value) {
   if (["tags", "models", "tasks", "jobs", "providers"].includes(field)) {
     next.filters[field] = Array.isArray(value) ? value : workspaceViewCommaValues(value);
   }
-  if (field === "group_by") next.group_by = value;
+  if (field === "group_by") {
+    if (!validGroupBy(value)) throw new Error(t("invalid_group_by", "Choose distinct grouping fields."));
+    next.group_by = value;
+  }
   if (field === "other_conditions") {
     const parsed = parseWorkspaceViewOtherConditions(value);
     next.filters.state = parsed.state || "active";
@@ -973,22 +1000,6 @@ async function deleteSelectedWorkspaceViews() {
   }
 }
 
-function workspaceViewGroupByLabel(groupBy) {
-  if (groupBy === "model") return t("model", "Model");
-  if (groupBy === "category") return t("category", "Category");
-  if (groupBy === "task") return t("task", "Task");
-  if (groupBy === "job") return t("job", "Job");
-  if (groupBy === "provider") return t("provider", "Provider");
-  if (groupBy === "agent") return t("agent", "Agent");
-  return t("summary_overall", "Overall");
-}
-
-function workspaceViewGroupLabel(group, groupBy) {
-  return groupBy === "overall" && group?.key === "overall"
-    ? t("summary_overall", "Overall")
-    : String(group?.label || "-");
-}
-
 function renderWorkspaceViewTableDisclosure(view, summary) {
   const open = state.workspaceViewTableOpen.has(view.id);
   const groups = listValue(summary.groups);
@@ -1005,18 +1016,9 @@ function renderWorkspaceViewTableDisclosure(view, summary) {
 }
 
 function renderWorkspaceViewTable(summary, groupBy, tableId) {
-  const metrics = leaderboardSummaryDefinitions().filter(item => item.saved_view);
-  const filter = (key, label) => aggregateFilterHeader(tableId, key, label, metrics);
-  const groups = listValue(summary.groups);
-  const statistics = leaderboardSummaryStatistics();
-  const groupHeading = leaderboardSummaryGroupHeading(groupBy);
-  return renderTableShell({ tableId, tableClass: "leaderboard-summary-table workspace-view-table", shellClass: "leaderboard-summary-shell workspace-view-table-shell",
-    head: `<tr><th ${tableValueAttributes("identity", t("summary_metric", "Metric"))}>${tableCellContent(esc(t("summary_metric", "Metric")))}</th><th ${tableValueAttributes("identity", groupHeading)}>${tableCellContent(esc(groupHeading))}</th><th ${tableValueAttributes("number", t("summary_count", "Count"), "num")}>${tableCellContent(esc(t("summary_count", "Count")) + filter("count", t("summary_count", "Count")))}</th>${statistics.map(statistic => `<th ${tableValueAttributes("number", statistic.label, "num")}>${tableCellContent(esc(statistic.label) + filter(statistic.key, statistic.label))}</th>`).join("")}</tr>`,
-    body: `${visibleLeaderboardSummaryDefinitions(groups, true).map(definition => groups.map((group, index) => {
-      const metric = listValue(group.metrics).find(item => item?.key === definition.key);
-      const groupLabel = workspaceViewGroupLabel(group, groupBy);
-      return `<tr${index === 0 ? " data-summary-group-start" : ""}>${index === 0 ? `<th ${tableValueAttributes("identity", definition.label, "summary-metric-cell")} scope="rowgroup" rowspan="${groups.length}">${tableCellContent(esc(definition.label))}</th>` : ""}<th ${tableValueAttributes("identity", groupLabel, "summary-group-cell")} scope="row">${tableCellContent(`<strong>${esc(groupLabel)}</strong><span>n=${fmtNum(group.count)}</span>`)}</th><td ${tableValueAttributes("number", fmtNum(metric?.count), "num")}>${tableCellContent(fmtNum(metric?.count))}</td>${statistics.map(statistic => { const value = leaderboardSummaryValue(metric, statistic.value(metric)); return `<td ${tableValueAttributes("number", value, "num")}>${tableCellContent(esc(value))}</td>`; }).join("")}</tr>`;
-    }).join("")).join("")}` });
+  return renderLeaderboardSummaryTable(listValue(summary.groups), {
+    fields: groupBy, statistic: leaderboardSummaryStatistics()[0], tableId, savedView: true,
+  });
 }
 
 function toggleWorkspaceViewTable(id) {
@@ -1050,8 +1052,8 @@ function renderWorkspaceViewChart(definition, groups, statistic, groupBy) {
     const numeric = summaryNumber(item.value);
     const formatted = leaderboardSummaryValue(item.metric, numeric);
     const width = maximum > 0 && numeric !== null ? Math.max(2, (numeric / maximum) * 100) : 0;
-    const groupLabel = workspaceViewGroupLabel(item.group, groupBy);
-    return `<div class="leaderboard-summary-bar" role="img" aria-label="${esc(`${groupLabel}; ${definition.label}; ${statistic.label} ${formatted}; n=${item.metric?.count || 0}`)}"><span class="leaderboard-summary-bar-label" title="${esc(groupLabel)}">${esc(groupLabel)}</span><span class="leaderboard-summary-bar-track"><i style="width:${Number(width.toFixed(2))}%"></i></span><span class="leaderboard-summary-bar-value"><strong>${esc(formatted)}</strong><small>n=${fmtNum(item.metric?.count || 0)}</small></span></div>`;
+    const label = groupLabel(groupBy, item.group);
+    return `<div class="leaderboard-summary-bar" role="img" aria-label="${esc(`${label}; ${definition.label}; ${statistic.label} ${formatted}; n=${item.metric?.count || 0}`)}"><span class="leaderboard-summary-bar-label" title="${esc(label)}">${esc(label)}</span><span class="leaderboard-summary-bar-track"><i style="width:${Number(width.toFixed(2))}%"></i></span><span class="leaderboard-summary-bar-value"><strong>${esc(formatted)}</strong><small>n=${fmtNum(item.metric?.count || 0)}</small></span></div>`;
   }).join("")}</div></section>`;
 }
 
@@ -1162,7 +1164,7 @@ async function applySelectedWorkspaceViews() {
     datasets: [],
     results: [],
     review_comments: [],
-    numeric: {}, views: payload.views,
+    review_filters: {}, numeric: {}, views: payload.views,
   }, { force: true });
 }
 
@@ -1216,7 +1218,7 @@ async function clearWorkspaceViewConditions() {
     datasets: [],
     results: [],
     review_comments: [],
-    numeric: {}, views: [],
+    review_filters: {}, numeric: {}, views: [],
   }, { force: true });
 }
 
@@ -1283,8 +1285,6 @@ export {
   workspaceViewFilters,
   workspaceViewForId,
   workspaceViewForName,
-  workspaceViewGroupByLabel,
-  workspaceViewGroupLabel,
   workspaceViewMessage,
   workspaceViewOtherConditionsLabel,
   workspaceViewOtherConditionsParts,

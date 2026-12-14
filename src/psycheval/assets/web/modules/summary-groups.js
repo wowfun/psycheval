@@ -8,7 +8,7 @@ function groupOptions(state, groups) {
 }
 
 function renderSummaryGroupControl(state, groups) {
-  if (state.groupBy === "overall") return "";
+  if (state.groupBy === "overall" || state.groupBy.length === 0) return "";
   const keys = state.groupDraft ? state.groupDraft.keys : state.groups;
   const chosen = new Set(comparisonGroups(groups, keys).map(group => group.key));
   const colors = radarColors(groups.length);

@@ -18,7 +18,7 @@ test("dynamic metrics retain selection, numeric exports and safe links across la
   let summaryRequests = 0;
   page.on("request", request => { if (request.url().endsWith("/api/catalog-summaries")) summaryRequests++; });
   try {
-    await page.goto(encodeWorkspaceLocation("home", { state: { summary: { group_by: "model", metrics: selected } } }, fixture.origin));
+    await page.goto(encodeWorkspaceLocation("home", { state: { summary: { group_by: ["model"], metrics: selected } } }, fixture.origin));
     const chart = page.locator(`[data-summary-chart="${id}"]`);
     await expect(chart).toContainText("-3 Wh");
     await expect(chart).toContainText("0 Wh");
@@ -108,7 +108,7 @@ test("dynamic metrics retain selection, numeric exports and safe links across la
     await page.locator('a[data-workspace-route="jobs"]').first().click();
     await page.goBack();
     await expect(page.locator("[data-summary-statistic=p95]")).toHaveAttribute("aria-pressed", "true");
-    const removed = encodeWorkspaceLocation("home", { state: { query: { sort: "metric:reward:removed", direction: "asc" }, summary: { group_by: "model", metrics: [id, "reward:removed"] } } }, fixture.origin);
+    const removed = encodeWorkspaceLocation("home", { state: { query: { sort: "metric:reward:removed", direction: "asc" }, summary: { group_by: ["model"], metrics: [id, "reward:removed"] } } }, fixture.origin);
     await page.goto(removed);
     await expect(chart).toBeVisible();
     await expect.poll(() => decodeWorkspaceLocation("home", new URL(page.url())).state.query.sort).toBe("last_turn_end");

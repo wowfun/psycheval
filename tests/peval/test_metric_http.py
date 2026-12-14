@@ -32,7 +32,7 @@ def summary_export(metrics):
             "scope": "leaderboard",
             "comparison_groups": None,
             "query": query,
-            "group_by": "overall",
+            "group_by": [],
             "statistic": "mean",
             "metrics": metrics,
         },
@@ -112,7 +112,9 @@ def test_summary_export_filters_groups_without_changing_match_count(metric_serve
                 "".join(node.itertext())
                 for node in ET.fromstring(archive.read("xl/sharedStrings.xml"))
             ]
-            rows = ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).findall(
+            primary = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            assert len(primary.findall(".//s:row", namespace)) == 1 + selected_count
+            rows = ET.fromstring(archive.read("xl/worksheets/sheet2.xml")).findall(
                 ".//s:row", namespace
             )
             values = []
@@ -128,4 +130,6 @@ def test_summary_export_filters_groups_without_changing_match_count(metric_serve
                 )
             assert ["Selected groups", str(selected_count)] in values
             assert ["Match count", "1"] in values
-            assert any("Overall" in row for row in values) == bool(selected_count)
+            assert any(len(row) > 2 and row[1] == "Overall" for row in values) == bool(
+                selected_count
+            )

@@ -181,7 +181,7 @@ def test_archive_skips_trial_reads_and_retained_overlays_then_restores(
         runtime.catalog.reconcile()
     assert runtime.catalog.query(CatalogQuery(state="all")).total == 0
     assert (
-        runtime.catalog.summarize_query(CatalogQuery(), name="All", group_by="overall")[
+        runtime.catalog.summarize_query(CatalogQuery(), name="All", group_by=[])[
             "summary"
         ]["matched_count"]
         == 0
@@ -342,6 +342,19 @@ def test_shared_rule_preview_permissions_and_leaderboard_scope(
     assert guest.get(url).json()["rule"] == rule
     assert service.detail(job["id"], "guest", 0)["result_count"] == 2
     with monkeypatch.context() as patch:
+        patch.setattr("psycheval.state.catalog.evaluate_job_rule", unexpected_read)
+        from psycheval.state.comments import ResultAnnotations
+
+        refs = runtime.catalog.review_source_refs(all_keys)
+
+        def annotate():
+            for ref in refs.values():
+                ResultAnnotations(runtime.store.paths.root, ref).cell(
+                    "trial", "confidence", 1, None
+                )
+
+        runtime.catalog.mutate_sources(list(refs.values()), annotate)
+    with monkeypatch.context() as patch:
         patch.setattr(runtime.catalog.job_visibility, "scopes", unexpected_read)
         patch.setattr("psycheval.state.catalog.evaluate_job_rule", unexpected_read)
         page = runtime.catalog.query(CatalogQuery())
@@ -361,9 +374,9 @@ def test_shared_rule_preview_permissions_and_leaderboard_scope(
         )
     )
     assert (
-        runtime.catalog.summarize_query(query, name="test", group_by="overall")[
-            "summary"
-        ]["matched_count"]
+        runtime.catalog.summarize_query(query, name="test", group_by=[])["summary"][
+            "matched_count"
+        ]
         == 2
     )
     with runtime.catalog.read_snapshot_rows(query) as (_, rows):

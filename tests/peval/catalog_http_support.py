@@ -28,19 +28,19 @@ def leaderboard_summary_query(**changes) -> dict:
         "results": [],
         "views": [],
         "browser_views": [],
-        "group_by": "overall",
+        "group_by": [],
     }
     payload.update(changes)
     return payload
 
 
-def summary_request(query, group_by="overall", statistic="mean"):
+def summary_request(query, group_by=(), statistic="mean"):
     return {
         "scope": "leaderboard",
         "comparison_groups": None,
         "metrics": list(DEFAULT_METRIC_IDS),
         "query": query,
-        "group_by": group_by,
+        "group_by": list(group_by),
         "statistic": statistic,
     }
 

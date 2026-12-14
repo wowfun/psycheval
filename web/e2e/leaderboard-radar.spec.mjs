@@ -18,14 +18,14 @@ test.describe("radar tooltip layout", () => {
       envelope.metric_descriptions = definitions;
       if (envelope.summary) {
         envelope.summary.groups = [0, 1].map(index => ({
-          key: `model-${index}`, label: index === 1 ? label : "Baseline", count: 1,
+          key: `model-${index}`, label: index === 1 ? label : "Baseline", values: [index === 1 ? label : "Baseline"], count: 1,
           metrics: definitions.map(({ key }) => ({ key, count: 1, mean: index + 1 })),
         }));
       }
       await route.fulfill({ response, json: envelope });
     });
     await page.goto(encodeWorkspaceLocation("home", {
-      state: { summary: { group_by: "model", chart_type: "radar", metrics: definitions.map(({ key }) => key) } },
+      state: { summary: { group_by: ["model"], chart_type: "radar", metrics: definitions.map(({ key }) => key) } },
     }, fixture.origin));
     const plot = page.locator("[data-summary-radar]");
     const tooltip = plot.locator(":scope > div").filter({ hasText: label });
@@ -68,7 +68,7 @@ test("radar selection, missing values, links, resize and chart cleanup", async (
     const envelope = await response.json();
     requests += 1;
     envelope.summary.matched_count = 7;
-    envelope.summary.groups = Array.from({ length: 7 }, (_, index) => ({ key: `model-${index}`, label: `model-${index}`, count: 1,
+    envelope.summary.groups = Array.from({ length: 7 }, (_, index) => ({ key: `model-${index}`, label: `model-${index}`, values: [`model-${index}`], count: 1,
       metrics: [
         { key: "score", type: "number", count: 1, mean: index / 6 },
         { key: "duration_ms", type: "duration", count: 1, mean: (7 - index) * 1000 },

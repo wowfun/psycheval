@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 import zipfile
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -90,7 +91,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                 runtime.workspace_views.save(
                     name="Alpha",
                     filters={"tasks": ["org/alpha"]},
-                    group_by="overall",
+                    group_by=[],
                     notes="",
                 )
                 for datasets, expected in (
@@ -151,7 +152,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                     "/api/exports",
                     {
                         "kind": "summary_xlsx",
-                        "summary": summary_request(query, "overall", "mean"),
+                        "summary": summary_request(query, [], "mean"),
                     },
                 )
                 self.assertEqual(status, 200, body[:200])
@@ -245,10 +246,12 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                 )
                 meta_path = cell / "agent" / "trajectory_meta.json"
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                meta["task_name"] = f"task-{index % 3}"
                 meta["status"] = "failed" if index % 10 == 0 else "passed"
                 meta_path.write_text(json.dumps(meta), encoding="utf-8")
                 trajectory_path = cell / "agent/trajectory.json"
                 trajectory = json.loads(trajectory_path.read_text(encoding="utf-8"))
+                trajectory["agent"]["model_name"] = f"model-{index % 5}"
                 trajectory["steps"][1]["extra"] = {"duration_ms": index}
                 trajectory_path.write_text(json.dumps(trajectory), encoding="utf-8")
                 if index % 2 == 0:
@@ -264,13 +267,13 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
             runtime.workspace_views.save(
                 name="Passed",
                 filters={"results": ["passed"]},
-                group_by="overall",
+                group_by=[],
                 notes="",
             )
             browser_view = {
                 "name": "Failed local",
                 "filters": {"results": ["failed"]},
-                "group_by": "overall",
+                "group_by": [],
                 "notes": "",
             }
             try:
@@ -315,7 +318,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                     server,
                     "POST",
                     "/api/catalog-summaries",
-                    leaderboard_summary_query(group_by="category"),
+                    leaderboard_summary_query(group_by=["category"]),
                 )
                 self.assertEqual(status, 200, body)
                 groups = json.loads(body)["summary"]["groups"]
@@ -323,6 +326,38 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                     {group["key"]: group["count"] for group in groups},
                     {None: 62, "even": 63},
                 )
+
+                for fields in (
+                    ["task", "model", "category"],
+                    ["category", "model", "task"],
+                ):
+                    status, _, body = self.request(
+                        server,
+                        "POST",
+                        "/api/catalog-summaries",
+                        {**summary_query, "group_by": fields},
+                    )
+                    self.assertEqual(status, 200, body)
+                    summary = json.loads(body)["summary"]
+                    self.assertEqual(summary["group_by"], fields)
+                    self.assertEqual(summary["matched_count"], 125)
+                    dimensions = [
+                        {
+                            "task": f"task-{i % 3}",
+                            "model": f"model-{i % 5}",
+                            "category": None if i % 2 else "even",
+                        }
+                        for i in range(125)
+                    ]
+                    self.assertEqual(
+                        {
+                            tuple(group["values"]): group["count"]
+                            for group in summary["groups"]
+                        },
+                        Counter(
+                            tuple(row[field] for field in fields) for row in dimensions
+                        ),
+                    )
 
                 for forbidden in (
                     "page",
@@ -342,7 +377,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                     server,
                     "POST",
                     "/api/catalog-summaries",
-                    {**summary_query, "group_by": "session"},
+                    {**summary_query, "group_by": ["session"]},
                 )
                 self.assertEqual(status, 400)
                 status, _headers, body = self.request(
@@ -362,7 +397,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                     "/api/exports",
                     {
                         "kind": "summary_xlsx",
-                        "summary": summary_request(export_query, "overall", "mean"),
+                        "summary": summary_request(export_query, [], "mean"),
                     },
                 )
                 self.assertEqual(status, 200, body[:200])
@@ -396,7 +431,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                         server,
                         "POST",
                         "/api/catalog-summaries",
-                        leaderboard_summary_query(group_by="job"),
+                        leaderboard_summary_query(group_by=["job"]),
                     )
                     self.assertEqual(status, 413, body)
                     self.assertIn("at most 1000 groups", json.loads(body)["detail"])
@@ -409,7 +444,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                         "/api/exports",
                         {
                             "kind": "summary_xlsx",
-                            "summary": summary_request(query, "job", "mean"),
+                            "summary": summary_request(query, ["job"], "mean"),
                         },
                     )
                     self.assertEqual(status, 413, body)
@@ -445,13 +480,13 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
             runtime.workspace_views.save(
                 name="All: sessions",
                 filters={},
-                group_by="agent",
+                group_by=["agent"],
                 notes="=literal note",
             )
             runtime.workspace_views.save(
                 name="Failed only",
                 filters={"results": ["failed"]},
-                group_by="model",
+                group_by=["model"],
                 notes="No matches",
             )
             try:
@@ -467,7 +502,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                                 for key, value in leaderboard_summary_query().items()
                                 if key != "group_by"
                             },
-                            "category",
+                            ["category"],
                             "max",
                         ),
                     },
@@ -513,7 +548,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                                 for key, value in leaderboard_summary_query().items()
                                 if key != "group_by"
                             },
-                            "agent",
+                            ["agent"],
                             "mean",
                         ),
                     },
@@ -574,7 +609,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                                 },
                                 "views": ["Missing"],
                             },
-                            "agent",
+                            ["agent"],
                             "mean",
                         ),
                     },
@@ -615,7 +650,7 @@ class ServeCatalogSummaryHttpTests(CatalogHttpTestCase):
                     "/api/exports",
                     {
                         "kind": "summary_xlsx",
-                        "summary": summary_request(query, "overall", "mean"),
+                        "summary": summary_request(query, [], "mean"),
                     },
                 )
 

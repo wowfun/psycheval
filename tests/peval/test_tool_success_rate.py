@@ -56,7 +56,7 @@ def test_success_rate_percentiles_are_recomputed_from_each_measured_trial():
         {"total_tool_calls": calls, "total_tool_errors": errors}
         for calls, errors in [(10, 0), (10, 2), (10, 10), (0, 0), (10, None)]
     ]
-    summary = summarize_rows("all", "overall", rows)
+    summary = summarize_rows("all", [], rows)
     metric = next(
         item
         for item in summary["groups"][0]["metrics"]

@@ -15,7 +15,8 @@ import { comparisonGroups } from "./summary-chart.js";
 import { downloadSummaryImage } from "./summary-image.js";
 import { beginFeedback } from "./action-feedback.js";
 import { preflightHomeChange } from "./home-location.js";
-import { modelDisplayName } from "./shared.js";
+import { bindGroupingControl, componentLabel, fieldLabel, groupingLabel, groupLabel, renderGroupingControl } from "./summary-dimensions.js";
+import { validGroupBy } from "../app/workspace-view-contract.js";
 
 let imageExportBusy = false;
 
@@ -44,7 +45,7 @@ function validateSummaryGroups(keys) {
 }
 
 
-const SUMMARY_OVERLAY_SELECTOR = "details[open], [popover]:popover-open";
+const SUMMARY_OVERLAY_SELECTOR = "details[open]:not(.summary-predicate-controls), [popover]:popover-open";
 let renderedSummary = null;
 const deferredSummary = createDeferredRenderRegion({
   root: () => $("leaderboard-summary"),
@@ -103,15 +104,18 @@ function renderLeaderboardSummary({ allowDefer = false, ifChanged = false } = {}
     nextHtml = `
       ${heading}
       ${filtering ? renderLeaderboardSummaryTableDisclosure(groups) : !groups.length ? `<p class="leaderboard-summary-empty">${esc(t("summary_group_select", "Select at least one comparison group."))}</p>` : visibleLeaderboardSummaryDefinitions(groups).length ? renderLeaderboardSummaryTableDisclosure(groups) : `<p class="leaderboard-summary-empty">${esc(t("metric_select", "Select at least one available metric with data."))}</p>`}
-      ${state.leaderboardSummaryGroupBy === "overall" || !groups.length ? "" : renderLeaderboardSummaryCharts(groups, radar)}
+      ${!state.leaderboardSummaryGroupBy.length || !groups.length ? "" : renderLeaderboardSummaryCharts(groups, radar)}
     `;
   }
   if (ifChanged && renderedSummary?.node === target.firstElementChild && renderedSummary.signature === nextHtml) {
     updateSummaryExportControls(target);
     return;
   }
+  const filtersOpen = target.querySelector(".summary-predicate-controls")?.open;
   disposeLeaderboardRadar();
   target.innerHTML = nextHtml;
+  const filterControls = target.querySelector(".summary-predicate-controls");
+  if (filtersOpen && filterControls) filterControls.open = true;
   bindLeaderboardSummaryControls(target, radar, allGroups);
   renderedSummary = { node: target.firstElementChild, signature: nextHtml };
 }
@@ -121,9 +125,7 @@ function leaderboardSummaryGroups() {
   const groups = listValue(state.leaderboardSummary?.summary?.groups).map(group => ({
     ...group,
     metrics: (group.metrics || []).map(row => ({ ...definitions.get(row.key), ...row })),
-    label: state.leaderboardSummaryGroupBy === "overall" && group?.key === "overall"
-      ? t("summary_overall", "Overall")
-      : state.leaderboardSummaryGroupBy === "model" ? modelDisplayName(String(group?.label ?? "-")) : String(group?.label ?? "-"),
+    label: groupLabel(state.leaderboardSummaryGroupBy, group),
   }));
   return filteredMetricGroups(groups, tableControls("leaderboard-summary").filters, selectedMetricDefinitions(state));
 }
@@ -141,12 +143,11 @@ function renderLeaderboardSummaryActions(groups = leaderboardSummaryGroups()) {
     { key: "bar", label: t("summary_export_bar", "Bar chart (.png)") },
     { key: "radar", label: t("summary_export_radar", "Radar chart (.png)") },
   ] });
-  return `${renderLeaderboardSummaryGroupControl()}${renderSummaryGroupControl(summaryControls, groups)}${renderSummaryMetricControl(summaryControls, metricControlOptions())}${exportControl}`;
+  return `${renderLeaderboardSummaryGroupControl()}${renderSummaryGroupControl(summaryControls, groups)}${renderSummaryMetricControl(summaryControls, metricControlOptions())}${renderLeaderboardSummaryStatisticControl()}${exportControl}`;
 }
 
 function renderLeaderboardSummaryGroupControl() {
-  const items = [["overall", "summary_overall", "Overall"], ["agent", "agent", "Agent"], ["model", "model", "Model"], ["category", "category", "Category"], ["task", "task", "Task"], ["job", "job", "Job"], ["provider", "provider", "Provider"]].map(([key, label, fallback]) => ({ key, label: t(label, fallback) }));
-  return renderSummarySegments(t("summary_group_by", "Group by"), items, state.leaderboardSummaryGroupBy, "data-summary-group-by");
+  return renderGroupingControl(state.leaderboardSummaryGroupBy);
 }
 
 function leaderboardSummaryDefinitions() { return metricDefinitions(state); }
@@ -183,7 +184,7 @@ function filteredMetricGroups(groups, filters, definitions = null) {
     const row = group.metrics.find(item => item.key === key);
     const matches = entries.every(([stat, filter]) => matchesNumeric(filter.condition,
       stat === "mean" || stat === "count" ? row?.[stat] : row?.distribution?.[stat]));
-    return matches ? [{ ...group, metrics: [{ ...row, key, aggregateMatch: true }] }] : [];
+    return matches ? [{ ...group, metrics: group.metrics.map(item => item.key === key ? { ...item, aggregateMatch: true } : item) }] : [];
   });
 }
 
@@ -192,27 +193,40 @@ function aggregateFilterHeader(tableId, key, label, metrics) {
   return renderFilterControl(tableId, { key, label, valueType: "number", metrics: choices }, []);
 }
 
-function renderLeaderboardSummaryTable(groups) {
-  const groupHeading = leaderboardSummaryGroupHeading(state.leaderboardSummaryGroupBy);
-  const statistics = leaderboardSummaryStatistics();
-  const filter = (key, label) => aggregateFilterHeader("leaderboard-summary", key, label, selectedMetricDefinitions(state));
-  return renderTableShell({ shellClass: "leaderboard-summary-shell", tableClass: "leaderboard-summary-table", head: `<tr>
-      <th ${tableValueAttributes("identity", t("summary_metric", "Metric"))}>${tableCellContent(esc(t("summary_metric", "Metric")))}</th>
-      <th ${tableValueAttributes("identity", groupHeading)}>${tableCellContent(esc(groupHeading))}</th>
-      <th ${tableValueAttributes("number", t("summary_count", "Count"), "num")}>${tableCellContent(esc(t("summary_count", "Count")) + filter("count", t("summary_count", "Count")))}</th>
-      ${statistics.map(statistic => `<th ${tableValueAttributes("number", statistic.label, `num${state.leaderboardSummaryStatistic === statistic.key ? " summary-selected-stat" : ""}`)} data-summary-stat-heading="${esc(statistic.key)}">${tableCellContent(esc(statistic.label) + filter(statistic.key, statistic.label))}</th>`).join("")}
-    </tr>`, body: visibleLeaderboardSummaryDefinitions(groups).map(definition => renderLeaderboardSummaryMetricGroup(definition, groups, statistics)).join("") });
+function renderLeaderboardSummaryTable(groups, options = {}) {
+  const { fields = state.leaderboardSummaryGroupBy, statistic = selectedLeaderboardSummaryStatistic(),
+    tableId = "leaderboard-summary", savedView = false } = options;
+  const metrics = visibleLeaderboardSummaryDefinitions(groups, savedView);
+  const available = savedView ? leaderboardSummaryDefinitions().filter(item => item.saved_view) : selectedMetricDefinitions(state);
+  const filters = [{ key: "count", label: t("summary_count", "Count") }, ...leaderboardSummaryStatistics()].map(({key, label}) =>
+    `<span class="table-head-inline">${esc(label)}${aggregateFilterHeader(tableId, key, label, available)}</span>`).join("");
+  const headings = [...(fields.length ? fields.map(fieldLabel) : [t("summary_scope", "Scope")]), t("trials", "Trials"), ...metrics.map(item => item.label)];
+  const head = headings.map((heading, index) => {
+    const numeric = index >= Math.max(1, fields.length);
+    return `<th scope="col" ${tableValueAttributes(numeric ? "number" : "identity", heading, numeric ? "num" : "")}>${tableCellContent(esc(heading))}</th>`;
+  }).join("");
+  const body = renderGroupRows(groups, fields, metrics, statistic);
+  const table = renderTableShell({ tableId, shellClass: savedView ? "leaderboard-summary-shell workspace-view-table-shell" : "leaderboard-summary-shell", tableClass: "leaderboard-summary-table", head: `<tr>${head}</tr>`, body });
+  return `<details class="summary-predicate-controls"><summary>${esc(t("summary_filter_groups", "Filter groups"))}</summary><div class="leaderboard-summary-actions">${filters}</div></details>${table}`;
 }
 
-function renderLeaderboardSummaryMetricGroup(definition, groups, statistics) {
-  return groups.map((group, index) => {
-    const row = group.metrics.find(metric => metric.key === definition.key);
-    return `<tr data-summary-metric="${esc(definition.key)}"${index === 0 ? " data-summary-group-start" : ""}>
-      ${index === 0 ? `<th ${tableValueAttributes("identity", definition.label, "summary-metric-cell")} scope="rowgroup" rowspan="${groups.length}">${tableCellContent(esc(definition.label))}</th>` : ""}
-      <th ${tableValueAttributes("identity", group.label, "summary-group-cell")} scope="row">${tableCellContent(`<strong>${esc(group.label)}</strong><span>n=${fmtNum(group.count)}</span>`)}</th>
-      <td ${tableValueAttributes("number", fmtNum(row?.count), "num")}>${tableCellContent(fmtNum(row?.count))}</td>
-      ${statistics.map(statistic => { const value = leaderboardSummaryValue(row, statistic.value(row)); return `<td ${tableValueAttributes("number", value, `num${state.leaderboardSummaryStatistic === statistic.key ? " summary-selected-stat" : ""}`, `${value}\n${metricProvenanceHint(row?.provenance, definition.key)}`)} data-summary-stat="${esc(statistic.key)}">${tableCellContent(esc(value))}</td>`; }).join("")}
-    </tr>`;
+function renderGroupRows(groups, fields, metrics, statistic) {
+  return groups.map(group => {
+    const dimensions = fields.length ? fields.map((field, index) => {
+      const value = group.values[index];
+      const label = componentLabel(field, value);
+      return `<th scope="row" ${tableValueAttributes("identity", label, "summary-group-cell", value ?? label)}>${tableCellContent(esc(label))}</th>`;
+    }).join("") : `<th scope="row">${esc(groupingLabel([]))}</th>`;
+    const cells = metrics.map(metric => {
+      const row = group.metrics.find(item => item.key === metric.key);
+      const raw = statistic.value(row);
+      const value = raw == null ? "—" : formatMetric(metric, raw);
+      const count = row?.count ?? 0;
+      const display = count < group.count ? `${value} (${fmtNum(count)}/${fmtNum(group.count)})` : value;
+      const hint = [display, metricProvenanceHint(row?.provenance, metric.key)].filter(Boolean).join("\n");
+      return `<td ${tableValueAttributes("number", display, "num", hint)} data-summary-stat="${statistic.key}" data-summary-metric="${esc(metric.key)}">${tableCellContent(esc(display))}</td>`;
+    }).join("");
+    return `<tr>${dimensions}<td class="num">${tableCellContent(fmtNum(group.count))}</td>${cells}</tr>`;
   }).join("");
 }
 
@@ -229,8 +243,7 @@ function leaderboardSummaryStatistics() {
 }
 
 function radarMetrics() {
-  const filters = Object.values(tableControls("leaderboard-summary").filters);
-  return selectedMetricDefinitions(state).filter(metric => filters.every(f => f.metric === metric.key));
+  return selectedMetricDefinitions(state);
 }
 function leaderboardRadarContext(groups) {
   return state.leaderboardSummaryChartType === "radar"
@@ -247,7 +260,7 @@ function renderLeaderboardSummaryCharts(groups, radar = leaderboardRadarContext(
         <h3 id="leaderboard-summary-chart-title">${esc(statistic.label)} · ${esc(groupHeading)}</h3>
         <p>${esc(isRadar ? t("summary_radar_scale", "Relative to all groups in the current query · farther out is better. × = no data (offset near the origin for readability).") : t("summary_scale_note", "Each metric has its own scale. Compare bars only within a metric."))}</p>
       </div>
-      <div class="summary-chart-controls">${renderLeaderboardSummaryChartTypeControl()}${renderLeaderboardSummaryStatisticControl()}</div>
+      <div class="summary-chart-controls">${renderLeaderboardSummaryChartTypeControl()}</div>
     </div>
     ${isRadar ? renderLeaderboardRadar(radar) : `<div class="leaderboard-summary-chart-grid">
       ${visibleLeaderboardSummaryDefinitions(groups).map(definition => renderLeaderboardSummaryChart(definition, groups, statistic)).join("")}
@@ -260,28 +273,34 @@ function renderLeaderboardSummaryChartTypeControl() {
   return renderSummarySegments(t("summary_chart_type", "Chart"), items, state.leaderboardSummaryChartType, "data-summary-chart-type");
 }
 
-function summaryPresentationChanged(selector) {
+function summaryPresentationChanged(selector, statisticChanged = false) {
   workspaceLocationChanged("home");
   const target = $("leaderboard-summary");
-  const panel = target?.querySelector(".leaderboard-summary-chart-panel");
-  if (!panel) { renderLeaderboardSummary(); return; }
+  if (!target) return;
+  const panel = target.querySelector(".leaderboard-summary-chart-panel");
   const allGroups = leaderboardSummaryGroups();
   const groups = comparisonGroups(allGroups, state.leaderboardSummaryComparisonGroups);
   const radar = leaderboardRadarContext(allGroups);
   disposeLeaderboardRadar();
-  panel.outerHTML = renderLeaderboardSummaryCharts(groups, radar);
+  if (panel) panel.outerHTML = renderLeaderboardSummaryCharts(groups, radar);
+  if (statisticChanged) {
+    const body = target?.querySelector(".leaderboard-summary-table tbody");
+    if (body) body.innerHTML = renderGroupRows(groups, state.leaderboardSummaryGroupBy, visibleLeaderboardSummaryDefinitions(groups), selectedLeaderboardSummaryStatistic());
+    target?.querySelectorAll("[data-summary-statistic]").forEach(button => {
+      const active = button.dataset.summaryStatistic === state.leaderboardSummaryStatistic;
+      button.setAttribute("aria-pressed", String(active));
+      button.classList.toggle("active", active);
+    });
+  }
   bindToolbarMenus(target);
   bindLeaderboardSummaryChartControls(target, radar);
   updateSummaryExportControls(target);
-  target.querySelectorAll("[data-summary-stat-heading],[data-summary-stat]").forEach(cell => {
-    cell.classList.toggle("summary-selected-stat", (cell.dataset.summaryStatHeading || cell.dataset.summaryStat) === state.leaderboardSummaryStatistic);
-  });
   renderedSummary = null;
   target.querySelector(selector)?.focus({ preventScroll: true });
 }
 
 function renderLeaderboardSummaryStatisticControl() {
-  return renderSummarySegments(t("summary_chart_statistic", "Chart statistic"), leaderboardSummaryStatistics(), state.leaderboardSummaryStatistic, "data-summary-statistic");
+  return renderSummarySegments(t("summary_statistic", "Statistic"), leaderboardSummaryStatistics(), state.leaderboardSummaryStatistic, "data-summary-statistic");
 }
 
 function selectedLeaderboardSummaryStatistic() {
@@ -306,9 +325,7 @@ function bindLeaderboardSummaryChartControls(target, radar) {
     summaryPresentationChanged(`[data-summary-chart-type='${button.dataset.summaryChartType}']`);
   }));
   if (radar) bindLeaderboardRadar(target, radar);
-  target.querySelectorAll("[data-summary-statistic]").forEach(button => {
-    button.addEventListener("click", () => setLeaderboardSummaryStatistic(button.dataset.summaryStatistic));
-  });
+
 }
 
 function bindLeaderboardSummaryControls(target, radar = null, groups = leaderboardSummaryGroups()) {
@@ -322,9 +339,10 @@ function bindLeaderboardSummaryControls(target, radar = null, groups = leaderboa
   bindLeaderboardSummaryChartControls(target, radar);
   bindSummaryMetricControl(target, summaryControls, () => { workspaceLocationChanged("home"); renderLeaderboardSummary(); }, metricControlOptions());
   bindSummaryGroupControl(target, summaryControls, groups, () => { workspaceLocationChanged("home"); renderLeaderboardSummary(); }, validateSummaryGroups);
-  target.querySelectorAll("[data-summary-group-by]").forEach(button => {
-    button.addEventListener("click", () => setLeaderboardSummaryGroupBy(button.dataset.summaryGroupBy));
+  target.querySelectorAll("[data-summary-statistic]").forEach(button => {
+    button.addEventListener("click", () => setLeaderboardSummaryStatistic(button.dataset.summaryStatistic));
   });
+  bindGroupingControl(target, state.leaderboardSummaryGroupBy, setLeaderboardSummaryGroupBy);
   target.querySelectorAll("[data-summary-table-toggle]").forEach(button => {
     button.addEventListener("click", toggleLeaderboardSummaryTable);
   });
@@ -353,7 +371,7 @@ function summaryExportDisabledReason(kind) {
   if (state.leaderboardSummaryLoading || state.leaderboardSummary?.checking || state.leaderboardSummaryError || !summary?.matched_count || !summary.groups?.length) {
     return t("summary_export_not_ready", "Chart export requires a completed, nonempty summary.");
   }
-  if (state.leaderboardSummaryGroupBy === "overall") return t("summary_export_group_required", "Select a grouping to export charts.");
+  if (!state.leaderboardSummaryGroupBy.length) return t("summary_export_group_required", "Select a grouping to export charts.");
   if (kind === "bar" && !visibleLeaderboardSummaryDefinitions(summary.groups).length) return t("summary_no_data", "No data");
   return "";
 }
@@ -401,7 +419,11 @@ async function exportLeaderboardImage(kind) {
 }
 
 async function setLeaderboardSummaryGroupBy(value) {
-  if (!["overall", "agent", "model", "category", "task", "job", "provider"].includes(value)) return;
+  if (!validGroupBy(value) || JSON.stringify(value) === JSON.stringify(state.leaderboardSummaryGroupBy)) return;
+  const tableOpen = state.leaderboardSummaryTableOpen || (value.length > 1 && state.leaderboardSummaryGroupBy.length < 2);
+  try { preflightHomeChange({ summary: { group_by: value, comparison_groups: null, table_open: tableOpen } }); }
+  catch { throw new Error(t("metric_link_limit", "The link is too large. Reduce selected metrics or view conditions.")); }
+  state.leaderboardSummaryTableOpen = tableOpen;
   state.leaderboardSummaryGroupBy = value;
   state.leaderboardSummaryComparisonGroups = null;
   state.leaderboardGroupDraft = null;
@@ -413,23 +435,11 @@ async function setLeaderboardSummaryGroupBy(value) {
 }
 
 function leaderboardSummaryGroupHeading(groupBy = state.leaderboardSummaryGroupBy) {
-  if (groupBy === "overall") return t("summary_scope", "Scope");
-  if (groupBy === "model") return t("model", "Model");
-  if (groupBy === "category") return t("category", "Category");
-  if (groupBy === "task") return t("task", "Task");
-  if (groupBy === "job") return t("job", "Job");
-  if (groupBy === "provider") return t("provider", "Provider");
-  return t("agent", "Agent");
+  return groupingLabel(groupBy);
 }
 
 function leaderboardSummaryGroupUnit(groupBy = state.leaderboardSummaryGroupBy) {
-  if (groupBy === "overall") return t("summary_scopes", "scope");
-  if (groupBy === "model") return t("summary_models", "models");
-  if (groupBy === "category") return t("summary_categories", "categories");
-  if (groupBy === "task") return t("summary_tasks", "tasks");
-  if (groupBy === "job") return t("summary_jobs", "jobs");
-  if (groupBy === "provider") return t("summary_providers", "providers");
-  return t("summary_agents", "agents");
+  return groupBy.length ? t("summary_group_count_unit", "groups") : t("summary_scopes", "scope");
 }
 
 function toggleLeaderboardSummaryTable() {
@@ -441,7 +451,7 @@ function toggleLeaderboardSummaryTable() {
 function setLeaderboardSummaryStatistic(value) {
   if (!leaderboardSummaryStatistics().some(statistic => statistic.key === value)) return;
   state.leaderboardSummaryStatistic = value;
-  summaryPresentationChanged(`[data-summary-statistic='${value}']`);
+  summaryPresentationChanged(`[data-summary-statistic='${value}']`, true);
 }
 
 function leaderboardSummaryValue(row, value) {
@@ -458,7 +468,7 @@ export {
   clearSummaryRenderCache,
   leaderboardSummaryDefinitions,
   leaderboardSummaryChartData,
-  aggregateFilterHeader, filteredMetricGroups, summaryFilterNotice, leaderboardSummaryGroups,
+  filteredMetricGroups, summaryFilterNotice, leaderboardSummaryGroups,
   leaderboardSummaryImageSnapshot,
   leaderboardSummaryGroupHeading,
   leaderboardSummaryGroupUnit,
@@ -469,7 +479,6 @@ export {
   renderLeaderboardSummaryChart,
   renderLeaderboardSummaryCharts,
   renderLeaderboardSummaryGroupControl,
-  renderLeaderboardSummaryMetricGroup,
   renderLeaderboardSummaryStatisticControl,
   renderLeaderboardSummaryTable,
   renderLeaderboardSummaryTableDisclosure,

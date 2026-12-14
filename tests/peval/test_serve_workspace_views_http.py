@@ -32,7 +32,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 runtime.workspace_views.save(
                     name="Existing",
                     filters=filters[0],
-                    group_by="overall",
+                    group_by=[],
                     notes="retained",
                 )
                 retained = {p: p.read_bytes() for p in (root / "views").iterdir()}
@@ -44,7 +44,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                         {
                             "name": "Browser",
                             "filters": extra,
-                            "group_by": "overall",
+                            "group_by": [],
                             "notes": "",
                         }
                     ]
@@ -69,7 +69,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                             "/api/exports",
                             {
                                 "kind": "summary_xlsx",
-                                "summary": summary_request(query, "overall", "mean"),
+                                "summary": summary_request(query, [], "mean"),
                             },
                         ),
                     ):
@@ -87,7 +87,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                     runtime.workspace_views.save(
                         name=f"Unique-{index}",
                         filters={"search": f"unique-{index}"},
-                        group_by="overall",
+                        group_by=[],
                         notes="",
                     )
                 status, _, body = self.request(
@@ -131,7 +131,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 runtime.workspace_views.save(
                     name="Existing",
                     filters={"results": ["failed"]},
-                    group_by="overall",
+                    group_by=[],
                     notes="unchanged",
                 )
                 retained = {p: p.read_bytes() for p in (root / "views").iterdir()}
@@ -184,7 +184,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                     {"kind": "xlsx", "query": table_query},
                     {
                         "kind": "summary_xlsx",
-                        "summary": summary_request(table_query, "overall", "mean"),
+                        "summary": summary_request(table_query, [], "mean"),
                     },
                 ):
                     status, _, body = self.request(
@@ -243,7 +243,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                     "models": [],
                     "results": [],
                 },
-                "group_by": "agent",
+                "group_by": ["agent"],
                 "notes": "# Daily\n\nKeep this note exactly.",
                 "overwrite": False,
             }
@@ -266,7 +266,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 stored = (
                     WorkspaceViewLibrary(root)._path_for_name("Daily focus")
                 ).read_text(encoding="utf-8")
-                self.assertIn("group_by: agent", stored)
+                self.assertIn("group_by:\n- agent", stored)
                 self.assertNotIn("filters:", stored)
                 self.assertTrue(stored.endswith(payload["notes"]))
 
@@ -277,7 +277,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 summary = json.loads(body)
                 self.assertEqual(summary["views"][0]["name"], "Daily focus")
                 self.assertEqual(summary["views"][0]["matched_count"], 2)
-                self.assertEqual(summary["views"][0]["group_by"], "agent")
+                self.assertEqual(summary["views"][0]["group_by"], ["agent"])
 
                 status, _headers, body = self.request(
                     server,
@@ -341,9 +341,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(body)["notes"], "Edited **Markdown**")
 
-                configuration = (
-                    "filters:\n  results:\n    - passed\ngroup_by: overall\n"
-                )
+                configuration = "filters:\n  results:\n    - passed\ngroup_by: []\n"
                 status, _headers, body = self.request(
                     server,
                     "PATCH",
@@ -356,7 +354,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                 self.assertEqual(status, 200)
                 updated = json.loads(body)
                 self.assertEqual(updated["filters"], {"results": ["passed"]})
-                self.assertEqual(updated["group_by"], "overall")
+                self.assertEqual(updated["group_by"], [])
 
                 status, _headers, body = self.request(
                     server,
@@ -476,7 +474,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
             browser_view = {
                 "name": "Failed locally",
                 "filters": {"results": ["failed"]},
-                "group_by": "overall",
+                "group_by": [],
                 "notes": "browser note",
             }
             try:
@@ -486,7 +484,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                     "/api/views/Passed",
                     {
                         "filters": {"results": ["passed"]},
-                        "group_by": "agent",
+                        "group_by": ["agent"],
                         "notes": "",
                         "overwrite": False,
                     },
@@ -606,7 +604,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
             local = {
                 "name": "Failed locally",
                 "filters": {"results": ["failed"]},
-                "group_by": "overall",
+                "group_by": [],
                 "notes": "local export note",
             }
             query = {
@@ -633,7 +631,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                     "/api/views/Passed",
                     {
                         "filters": {"results": ["passed"]},
-                        "group_by": "agent",
+                        "group_by": ["agent"],
                         "notes": "server export note",
                         "overwrite": False,
                     },
@@ -718,7 +716,7 @@ class ServeWorkspaceViewsHttpTests(CatalogHttpTestCase):
                         f"/api/views/{name}",
                         {
                             "filters": {"results": [result]},
-                            "group_by": "agent",
+                            "group_by": ["agent"],
                             "notes": "",
                             "overwrite": False,
                         },

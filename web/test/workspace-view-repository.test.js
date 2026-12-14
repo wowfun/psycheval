@@ -20,14 +20,14 @@ function view(name, overrides = {}) {
   return {
     name,
     filters: { state: "active", tags: ["keep"], ...overrides.filters },
-    group_by: overrides.group_by || "agent",
+    group_by: overrides.group_by || ["agent"],
     notes: overrides.notes || "",
   };
 }
 
 test("stored browser filters normalize blanks without rewriting retained definitions", async () => {
   const key = browserViewStorageKey("workspace-a");
-  const retained = JSON.stringify({ version: 1, views: [view("Legacy", { filters: { tags: [" keep ", "", "  ", "keep"] } })] });
+  const retained = JSON.stringify({ version: 2, views: [view("Legacy", { filters: { tags: [" keep ", "", "  ", "keep"] } })] });
   const storage = memoryStorage({ [key]: retained });
   const repository = createWorkspaceViewRepository({ workspaceId: "workspace-a", storage, request: async () => [] });
   assert.deepEqual((await repository.refresh())[0].filters.tags, ["keep"]);
@@ -35,19 +35,35 @@ test("stored browser filters normalize blanks without rewriting retained definit
   await assert.rejects(repository.save(view("Invalid", { filters: { tags: ["a\0b"] } }), { location: "browser" }), /NUL/);
 });
 
+test("migrates scalar browser grouping once and preserves stored notes and conditions", async () => {
+  const key = browserViewStorageKey("old");
+  const views = ["model", "overall"].map(group_by => view(group_by, { group_by, notes: "retained", filters: { tags: [" keep "] } }));
+  const storage = memoryStorage({ [key]: JSON.stringify({ version: 1, views }) });
+  const repository = createWorkspaceViewRepository({ workspaceId: "old", storage, request: async () => [] });
+  assert.deepEqual((await repository.refresh()).map(item => item.group_by), [["model"], []]);
+  const migrated = storage.entries.get(key);
+  assert.deepEqual(JSON.parse(migrated).views, views.map((item, index) => ({ ...item, group_by: index ? [] : ["model"] })));
+  await repository.refresh();
+  assert.equal(storage.entries.get(key), migrated);
+  const readonly = memoryStorage({ [key]: JSON.stringify({ version: 1, views }) });
+  readonly.setItem = () => { throw new Error("Quota exceeded"); };
+  const reader = createWorkspaceViewRepository({ workspaceId: "old", storage: readonly, request: async () => [] });
+  assert.deepEqual(await reader.refresh(), await repository.refresh());
+});
+
 test("browser views are versioned, workspace-scoped, and survive repository recreation", async () => {
   const storage = memoryStorage();
   const request = async () => [];
   const first = createWorkspaceViewRepository({ workspaceId: "workspace-a", storage, request });
   await first.refresh();
-  await first.save(view("Local"), { location: "browser" });
+  await first.save(view("Local", { group_by: ["task", "model"] }), { location: "browser" });
 
   assert.deepEqual(JSON.parse(storage.entries.get(browserViewStorageKey("workspace-a"))), {
-    version: 1,
-    views: [{ name: "Local", filters: { tags: ["keep"] }, group_by: "agent", notes: "" }],
+    version: 2,
+    views: [{ name: "Local", filters: { tags: ["keep"] }, group_by: ["task", "model"], notes: "" }],
   });
   const reopened = createWorkspaceViewRepository({ workspaceId: "workspace-a", storage, request });
-  assert.deepEqual((await reopened.refresh()).map(item => item.id), ["browser:Local"]);
+  assert.deepEqual((await reopened.refresh()).map(item => [item.id, item.group_by]), [["browser:Local", ["task", "model"]]]);
   const isolated = createWorkspaceViewRepository({ workspaceId: "workspace-b", storage, request });
   assert.deepEqual(await isolated.refresh(), []);
 });
@@ -55,7 +71,7 @@ test("browser views are versioned, workspace-scoped, and survive repository recr
 test("server views hide exact-name browser views without deleting them", async () => {
   const key = browserViewStorageKey("workspace-a");
   const storage = memoryStorage({
-    [key]: JSON.stringify({ version: 1, views: [view("Shared"), view("Visible")] }),
+    [key]: JSON.stringify({ version: 2, views: [view("Shared"), view("Visible")] }),
   });
   let serverViews = [view("Shared", { notes: "server" })];
   const repository = createWorkspaceViewRepository({
@@ -89,7 +105,7 @@ test("query payload keeps server names separate from normalized browser definiti
     browser_views: [{
       name: "Browser",
       filters: { state: "all", tags: ["a"] },
-      group_by: "agent",
+      group_by: ["agent"],
       notes: "memo",
     }],
   });
@@ -117,7 +133,7 @@ test("browser limits and corrupt storage fail explicitly", async () => {
   const invalid = createWorkspaceViewRepository({
     workspaceId: "workspace-a",
     storage: memoryStorage({
-      [browserViewStorageKey("workspace-a")]: JSON.stringify({ version: 1, views: tooMany }),
+      [browserViewStorageKey("workspace-a")]: JSON.stringify({ version: 2, views: tooMany }),
     }),
     request: async () => [],
   });

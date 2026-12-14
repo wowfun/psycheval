@@ -22,7 +22,7 @@ test("summary comparisons select metric rows and groups after aggregation", () =
     key: String(index), metrics: [{ key: "score", count: 2, distribution: { p95 } }, { key: "tokens", count: 2, distribution: { p95: 100 } }],
   }));
   const filter = condition => summaryUi.filteredMetricGroups(groups, { p95: { metric: "score", condition } });
-  assert.deepEqual(filter({ op: "gte", value: 0.8 }).map(g => [g.key, g.metrics.map(m => m.key)]), [["0", ["score"]]]);
+  assert.deepEqual(filter({ op: "gte", value: 0.8 }).map(g => [g.key, g.metrics.map(m => m.key)]), [["0", ["score", "tokens"]]]);
   assert.deepEqual(filter({ op: "missing" }).map(g => g.key), ["2"]);
   const invalid = { p95: { metric: "score", condition: { op: "missing" } }, count: { metric: "tokens", condition: { op: "missing" } } };
   const metrics = [{ key: "score" }, { key: "tokens" }];
@@ -35,7 +35,7 @@ test("summary comparisons select metric rows and groups after aggregation", () =
 test("collapsing a Saved View releases its summary filters", async () => {
   const views = await import("../../src/psycheval/assets/web/modules/workspace-views.js");
   const { tableControls } = await import("../../src/psycheval/assets/web/modules/data-tables.js");
-  const view = { name: "Filter test", id: "server:Filter test", group_by: "agent" };
+  const view = { name: "Filter test", id: "server:Filter test", group_by: ["agent"] };
   const table = "view-summary:" + encodeURIComponent(view.id);
   const previous = runtime.state.workspaceViews;
   runtime.state.workspaceViews = [view];
@@ -70,7 +70,7 @@ function envelope(generation, matchedCount, label = "overall") {
       name: "Leaderboard Summary",
       group_by: runtime.state.leaderboardSummaryGroupBy,
       matched_count: matchedCount,
-      groups: [{ key: label, label, count: matchedCount, metrics: [] }],
+      groups: [{ key: label, label, values: [label], count: matchedCount, metrics: [] }],
     },
   };
 }
@@ -105,7 +105,7 @@ function resetSummaryState() {
   };
   runtime.state.workspaceViews = [];
   runtime.state.workspaceAppliedViewNames = new Set();
-  runtime.state.leaderboardSummaryGroupBy = "overall";
+  runtime.state.leaderboardSummaryGroupBy = [];
   runtime.state.leaderboardSummaryStatistic = SUMMARY_DEFAULTS.statistic;
   runtime.state.leaderboardSummaryChartType = SUMMARY_DEFAULTS.chart_type;
   runtime.state.leaderboardSummaryComparisonGroups = SUMMARY_DEFAULTS.comparison_groups;
@@ -205,7 +205,7 @@ test("summary cache ignores pagination, sorting, and chart statistic", async () 
     assert.equal(requests[0].body.sort, undefined);
     assert.equal(requests[0].body.source_keys, undefined);
 
-    runtime.state.leaderboardSummaryGroupBy = "model";
+    runtime.state.leaderboardSummaryGroupBy = ["model"];
     await catalog.loadLeaderboardSummary();
     runtime.state.catalogQuery.search = "needle";
     await catalog.loadLeaderboardSummary();
@@ -215,6 +215,11 @@ test("summary cache ignores pagination, sorting, and chart statistic", async () 
     await catalog.loadLeaderboardSummary();
     assert.equal(requests.length, 5);
     assert.deepEqual(requests.at(-1).body.datasets, ["alpha"]);
+    for (const fields of [["task", "model"], ["model", "task"], ["task", "model"]]) {
+      runtime.state.leaderboardSummaryGroupBy = fields;
+      await catalog.loadLeaderboardSummary();
+    }
+    assert.deepEqual(requests.slice(5).map(({ body }) => body.group_by), [["task", "model"], ["model", "task"]]);
   } finally {
     globalThis.fetch = previousFetch;
   }
@@ -457,7 +462,7 @@ test("editing an applied server Saved View changes the summary cache identity", 
     origin: "server",
     name: "Daily focus",
     filters: { results: ["passed"] },
-    group_by: "agent",
+    group_by: ["agent"],
     notes: "",
   }];
   runtime.state.workspaceAppliedViewNames = new Set(["server:Daily focus"]);
@@ -510,9 +515,9 @@ test("comparison groups share unlimited selection across table, charts and expor
   const target = document.createElement("section");
   target.id = "leaderboard-summary";
   document.body.append(target);
-  runtime.state.leaderboardSummaryGroupBy = "model";
+  runtime.state.leaderboardSummaryGroupBy = ["model"];
   runtime.state.leaderboardSummary = envelope(7, 7);
-  runtime.state.leaderboardSummary.summary.groups = Array.from({ length: 7 }, (_, index) => ({ key: `model-${index}`, label: `model-${index}`, count: 1, metrics: [{ key: "score", count: 1, mean: index }] }));
+  runtime.state.leaderboardSummary.summary.groups = Array.from({ length: 7 }, (_, index) => ({ key: `model-${index}`, label: `model-${index}`, values: [`model-${index}`], count: 1, metrics: [{ key: "score", count: 1, mean: index }] }));
   const previousFetch = globalThis.fetch;
   globalThis.fetch = () => { throw new Error("Presentation must not fetch"); };
   try {
@@ -559,9 +564,9 @@ test("comparison groups share unlimited selection across table, charts and expor
 test("comparison drafts cancel, unavailable keys remain removable, and empty selection disables exports", async () => {
   resetSummaryState();
   const target = document.createElement("section"); target.id = "leaderboard-summary"; document.body.append(target);
-  runtime.state.leaderboardSummaryGroupBy = "model";
+  runtime.state.leaderboardSummaryGroupBy = ["model"];
   runtime.state.leaderboardSummary = envelope(7, 2);
-  runtime.state.leaderboardSummary.summary.groups = ["a", "b"].map(key => ({ key, label: key, count: 1, metrics: [{ key: "score", count: 1, mean: 1 }] }));
+  runtime.state.leaderboardSummary.summary.groups = ["a", "b"].map(key => ({ key, label: key, values: [key], count: 1, metrics: [{ key: "score", count: 1, mean: 1 }] }));
   runtime.state.leaderboardSummaryComparisonGroups = ["a", "removed"];
   try {
     summaryUi.renderLeaderboardSummary();
@@ -587,13 +592,33 @@ test("comparison drafts cancel, unavailable keys remain removable, and empty sel
   } finally { target.remove(); }
 });
 
+test("an expanded filter section stays open as new summary values arrive", () => {
+  resetSummaryState();
+  const target = document.createElement("section");
+  target.id = "leaderboard-summary";
+  document.body.append(target);
+  runtime.state.leaderboardSummaryTableOpen = true;
+  runtime.state.leaderboardSummaryMetrics = ["score"];
+  runtime.state.leaderboardSummary = envelope(7, 1, "agent-a");
+  const group = runtime.state.leaderboardSummary.summary.groups[0];
+  group.metrics = [{ key: "score", count: 1, mean: 0.5 }];
+  try {
+    summaryUi.renderLeaderboardSummary();
+    target.querySelector(".summary-predicate-controls").open = true;
+    group.metrics[0].mean = 0.75;
+    summaryUi.renderLeaderboardSummary({ allowDefer: true, ifChanged: true });
+    assert.equal(target.querySelector(".summary-predicate-controls").open, true);
+    assert.equal(target.querySelector('[data-summary-metric="score"]').textContent, "0.75");
+  } finally { target.remove(); }
+});
+
 test("radar presentation changes preserve the open table and search at 1000 groups", () => {
   resetSummaryState();
   const target = document.createElement("section"); target.id = "leaderboard-summary"; document.body.append(target);
   runtime.state.leaderboardSummary = envelope(7, 1000);
-  runtime.state.leaderboardSummary.summary.groups = Array.from({ length: 1000 }, (_, i) => ({ key: `group-${i}`, label: `group-${i}`, count: 1, metrics: [{ key: "score", count: 1, mean: i }] }));
+  runtime.state.leaderboardSummary.summary.groups = Array.from({ length: 1000 }, (_, i) => ({ key: `group-${i}`, label: `group-${i}`, values: [`group-${i}`], count: 1, metrics: [{ key: "score", count: 1, mean: i, distribution: { p95: i + 1 } }] }));
   runtime.state.leaderboardSummaryChartType = "radar";
-  runtime.state.leaderboardSummaryGroupBy = "model";
+  runtime.state.leaderboardSummaryGroupBy = ["model"];
   runtime.state.leaderboardSummaryComparisonGroups = ["group-0"];
   runtime.state.leaderboardSummaryTableOpen = true;
   try {
@@ -610,7 +635,7 @@ test("radar presentation changes preserve the open table and search at 1000 grou
     assert.equal(target.querySelector(".leaderboard-summary-table"), selectedTable);
     assert.equal(target.querySelector("[data-group-search]").value, "group-999");
     assert.equal(target.querySelectorAll("[data-group-row]:not([hidden])").length, 1);
-    assert.ok([...selectedTable.querySelectorAll("[data-summary-stat='p95']")].every(cell => cell.classList.contains("summary-selected-stat")));
+    assert.deepEqual([...selectedTable.querySelectorAll("[data-summary-stat='p95']")].map(cell => cell.textContent), ["1", "1,000"]);
   } finally { radarUi.disposeLeaderboardRadar(); target.remove(); }
 });
 
@@ -619,10 +644,10 @@ test("detached radar controls cannot dispatch into disposed or replacement chart
   const target = document.createElement("section");
   target.id = "leaderboard-summary";
   document.body.append(target);
-  runtime.state.leaderboardSummaryGroupBy = "model";
+  runtime.state.leaderboardSummaryGroupBy = ["model"];
   runtime.state.leaderboardSummaryChartType = "radar";
   runtime.state.leaderboardSummary = envelope(7, 1);
-  runtime.state.leaderboardSummary.summary.groups = [{ key: "a", label: "a", count: 1, metrics: [] }];
+  runtime.state.leaderboardSummary.summary.groups = [{ key: "a", label: "a", values: ["a"], count: 1, metrics: [] }];
   const instances = [];
   window.echarts = { init: () => {
     const instance = { disposed: false, actions: 0, resize() {}, setOption() {}, on() {}, dispose() { this.disposed = true; }, dispatchAction() { assert.equal(this.disposed, false); this.actions += 1; } };
@@ -652,7 +677,7 @@ test("radar resize skips unchanged sizes, coalesces notifications and cancels pe
   const node = target.querySelector("[data-summary-radar]");
   let width = 600;
   Object.defineProperties(node, { clientWidth: { get: () => width }, clientHeight: { value: 440 } });
-  const groups = [{ key: "a", label: "a", count: 1, metrics: [] }];
+  const groups = [{ key: "a", label: "a", values: ["a"], count: 1, metrics: [] }];
   const context = radarUi.radarContext(groups, summaryUi.leaderboardSummaryDefinitions(), summaryUi.leaderboardSummaryStatistics()[0], summaryUi.leaderboardSummaryValue, runtime.state.leaderboardSummaryComparisonGroups);
   const previous = { ResizeObserver: globalThis.ResizeObserver, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame };
   const frames = new Map();
@@ -681,7 +706,7 @@ test("radar resize skips unchanged sizes, coalesces notifications and cancels pe
 
 test("group colors stay stable when comparison selection changes", () => {
   resetSummaryState();
-  const groups = ["group-0", "group-4", "group-8", "group-12", "group-16"].map(key => ({ key, label: key, count: 1, metrics: [] }));
+  const groups = ["group-0", "group-4", "group-8", "group-12", "group-16"].map(key => ({ key, label: key, values: [key], count: 1, metrics: [] }));
   const context = radarUi.radarContext(groups, summaryUi.leaderboardSummaryDefinitions(), summaryUi.leaderboardSummaryStatistics()[0], summaryUi.leaderboardSummaryValue, runtime.state.leaderboardSummaryComparisonGroups);
   assert.equal(new Set(context.series.map(item => item.color)).size, 5);
   const html = radarUi.renderLeaderboardRadar(context);
@@ -708,8 +733,8 @@ test("duplicate radar metric labels include metric identities", () => {
 
 test("missing annotations identify individual axes and groups without covering measured zero", () => {
   resetSummaryState();
-  const groups = [{ key: "a", label: "a", count: 1, metrics: [{ key: "score", count: 1, mean: 0 }] }, { key: "b", label: "b", count: 1, metrics: [{ key: "score", count: 1, mean: 1 }] }];
-  groups.push(...Array.from({ length: 6 }, (_, index) => ({ key: `extra-${index}`, label: `extra-${index}`, count: 1, metrics: [] })));
+  const groups = [{ key: "a", label: "a", values: ["a"], count: 1, metrics: [{ key: "score", count: 1, mean: 0 }] }, { key: "b", label: "b", values: ["b"], count: 1, metrics: [{ key: "score", count: 1, mean: 1 }] }];
+  groups.push(...Array.from({ length: 6 }, (_, index) => ({ key: `extra-${index}`, label: `extra-${index}`, values: [`extra-${index}`], count: 1, metrics: [] })));
   const context = radarUi.radarContext(groups, summaryUi.leaderboardSummaryDefinitions(), summaryUi.leaderboardSummaryStatistics()[0], summaryUi.leaderboardSummaryValue, runtime.state.leaderboardSummaryComparisonGroups);
   const option = radarUi.radarOption(context, 600, 440);
   const missing = option.graphic.filter(marker => marker.type === "group");
@@ -723,7 +748,7 @@ test("missing annotations identify individual axes and groups without covering m
 
 test("an unavailable metric definition retains a readable key rather than breaking the radar", () => {
   resetSummaryState();
-  const groups = [{ key: "a", label: "a", count: 1, metrics: [] }];
+  const groups = [{ key: "a", label: "a", values: ["a"], count: 1, metrics: [] }];
   const context = radarUi.radarContext(groups, [], summaryUi.leaderboardSummaryStatistics()[0], summaryUi.leaderboardSummaryValue, runtime.state.leaderboardSummaryComparisonGroups);
   assert.doesNotThrow(() => radarUi.renderLeaderboardRadar(context));
   assert.doesNotThrow(() => radarUi.radarOption(context, 600, 440));
@@ -731,7 +756,7 @@ test("an unavailable metric definition retains a readable key rather than breaki
 
 test("a measured polygon collapsed to the origin is identified separately from wholly missing data", () => {
   resetSummaryState();
-  const groups = [{ key: "a", label: "a", count: 1, metrics: [{ key: "score", count: 1, mean: 0 }] }, { key: "b", label: "b", count: 1, metrics: [{ key: "score", count: 1, mean: 1 }] }];
+  const groups = [{ key: "a", label: "a", values: ["a"], count: 1, metrics: [{ key: "score", count: 1, mean: 0 }] }, { key: "b", label: "b", values: ["b"], count: 1, metrics: [{ key: "score", count: 1, mean: 1 }] }];
   runtime.state.leaderboardSummaryComparisonGroups = ["a"];
   const context = radarUi.radarContext(groups, summaryUi.leaderboardSummaryDefinitions(), summaryUi.leaderboardSummaryStatistics()[0], summaryUi.leaderboardSummaryValue, runtime.state.leaderboardSummaryComparisonGroups);
   const html = radarUi.renderLeaderboardRadar(context);

@@ -17,11 +17,11 @@ function setup() {
     catalogQuery: { state: "active", page: 2, page_size: 2, search: "fixture", categories: ["office"] },
     workspaceViews: [], workspaceAppliedViewNames: new Set(),
     leaderboardSummaryLoading: false, leaderboardSummaryError: null,
-    leaderboardSummaryGroupBy: "model", leaderboardSummaryChartType: "bar", leaderboardSummaryStatistic: "mean",
+    leaderboardSummaryGroupBy: ["model"], leaderboardSummaryChartType: "bar", leaderboardSummaryStatistic: "mean",
     leaderboardSummaryTableOpen: false, leaderboardSummaryComparisonGroups: null,
     leaderboardSummaryMetrics: ["score", "duration_ms", "tps"], leaderboardSummaryGroupSearch: "",
     leaderboardSummary: { generation: 7, checking: false, summary: { matched_count: 9, groups: Array.from({ length: 6 }, (_, i) => ({
-      key: `g${i}`, label: i === 0 ? "长中文模型名称".repeat(15) : `model-${i}`, count: i + 1,
+      key: `g${i}`, label: i === 0 ? "长中文模型名称".repeat(15) : `model-${i}`, values: [i === 0 ? "长中文模型名称".repeat(15) : `model-${i}`], count: i + 1,
       metrics: [
         { key: "score", type: "number", count: 1, mean: i, distribution: { p95: i + 10 } },
         { key: "duration_ms", type: "duration", count: 1, mean: (6 - i) * 1000, distribution: { p95: (6 - i) * 2000 } },
@@ -86,13 +86,13 @@ test("export menu updates availability with presentation and closes with Escape"
     assert.equal(button("bar").disabled, true);
     assert.match(target.querySelector("#summary-export-help").textContent, /Select at least one comparison group/);
     state.leaderboardSummaryComparisonGroups = null;
-    state.leaderboardSummaryGroupBy = "overall";
+    state.leaderboardSummaryGroupBy = [];
     summary.renderLeaderboardSummary();
     assert.equal(button("xlsx").disabled, false);
     assert.equal(button("bar").disabled, true);
     assert.match(target.querySelector("#summary-export-help").textContent, /Select a grouping/);
     for (const property of ["leaderboardSummaryLoading", "leaderboardSummaryError"]) {
-      state.leaderboardSummaryGroupBy = "model";
+      state.leaderboardSummaryGroupBy = ["model"];
       state[property] = true;
       summary.renderLeaderboardSummary();
       assert.equal(button("bar").disabled, true);
@@ -127,7 +127,7 @@ test("Excel menu keeps the complete-query summary export request", async () => {
     await tick();
     assert.equal(requests.length, 1);
     assert.equal(requests[0].kind, "summary_xlsx");
-    assert.equal(requests[0].summary.group_by, "model");
+    assert.deepEqual(requests[0].summary.group_by, ["model"]);
     assert.equal(requests[0].summary.statistic, "mean");
     assert.equal(requests[0].summary.query.search, "fixture");
     assert.deepEqual(requests[0].summary.query.categories, ["office"]);

@@ -27,7 +27,7 @@ _ILLEGAL_SHEET_CHARACTERS = re.compile(r"[\[\]:*?/\\]")
 @dataclass(frozen=True)
 class SummaryWorksheet:
     name: str
-    group_by: str
+    group_by: Sequence[str]
     matched_count: int
     groups: Sequence[Mapping[str, Any]]
     statistic: str = "mean"
@@ -66,9 +66,17 @@ def filter_worksheet(sheet, filters):
             for stat, condition in predicates
         ):
             groups.append(
-                {**group, "metrics": [{**row, "key": metric, "aggregate_match": True}]}
+                {
+                    **group,
+                    "metrics": [
+                        {**item, "aggregate_match": True}
+                        if item["key"] == metric
+                        else item
+                        for item in group["metrics"]
+                    ],
+                }
             )
-    return replace(sheet, groups=groups, metric_descriptions=[definition])
+    return replace(sheet, groups=groups)
 
 
 def summary_workbook(
@@ -89,11 +97,15 @@ def summary_workbook(
     used_names: set[str] = set()
     messages = messages_for(locale)
     try:
-        for index, sheet in enumerate(sheets, start=1):
+        main_names = [unique_sheet_name(sheet.name, used_names) for sheet in sheets]
+        for index, (sheet, sheet_name) in enumerate(zip(sheets, main_names), start=1):
             if sheet.statistic not in SUMMARY_STATISTICS:
                 raise ValueError(f"unsupported summary statistic: {sheet.statistic}")
-            sheet_name = unique_sheet_name(sheet.name, used_names)
-            worksheet = workbook.add_worksheet(sheet_name)
+            _write_group_table(
+                workbook.add_worksheet(sheet_name), sheet, formats, messages
+            )
+            detail_name = unique_sheet_name(f"{sheet.name} - Details", used_names)
+            worksheet = workbook.add_worksheet(detail_name)
             _write_summary_sheet(
                 workbook,
                 worksheet,
@@ -236,7 +248,7 @@ def _write_summary_sheet(
     metadata_row = 2
     metadata = [*sheet.metadata, ("Selected groups", len(sheet.groups))]
     for label, value in metadata:
-        chunks = _excel_string_chunks(str(value))
+        chunks = excel_string_chunks(str(value))
         for chunk_index, chunk in enumerate(chunks):
             row_label = str(label) if chunk_index == 0 else f"{label} (cont.)"
             worksheet.write_string(metadata_row, 0, row_label, formats["meta_label"])
@@ -257,14 +269,9 @@ def _write_summary_sheet(
             metadata_row += 1
 
     table_header_row = metadata_row + 1
-    group_heading = {
-        "agent": messages.get("agent", "Agent"),
-        "model": messages.get("model", "Model"),
-        "category": messages.get("category", "Category"),
-        "task": messages.get("task", "Task"),
-        "job": messages.get("job", "Job"),
-        "provider": messages.get("provider", "Provider"),
-    }.get(sheet.group_by, "Group")
+    group_heading = (
+        " · ".join(messages.get(key, key.title()) for key in sheet.group_by) or "Group"
+    )
     headers = (
         "Metric",
         group_heading,
@@ -380,24 +387,24 @@ def _write_summary_sheet(
         )
 
 
-def _excel_string_chunks(value: str) -> list[str]:
-    # 16,000 Python code points also fit when every character needs a UTF-16
-    # surrogate pair within Excel's 32,767-character cell limit.
-    cell_limit = 16_000
-    return [
-        value[index : index + cell_limit] for index in range(0, len(value), cell_limit)
-    ] or [""]
+def excel_string_chunks(value: str) -> list[str]:
+    limit = 32_767
+    if len(value) <= limit // 2:
+        return [value]
+    parts = []
+    start = units = 0
+    for index, char in enumerate(value):
+        width = 2 if ord(char) > 0xFFFF else 1
+        if units + width > limit:
+            parts.append(value[start:index])
+            start = index
+            units = 0
+        units += width
+    return [*parts, value[start:]]
 
 
-def _summary_rows(
-    sheet: SummaryWorksheet,
-    messages: Mapping[str, str],
-) -> tuple[list[tuple[Any, ...]], dict[str, tuple[int, int]]]:
-    rows: list[tuple[Any, ...]] = []
-    ranges: dict[str, tuple[int, int]] = {}
-    if sheet.matched_count < 1:
-        return rows, ranges
-    visible_metrics = tuple(
+def _visible_metrics(sheet: SummaryWorksheet, messages: Mapping[str, str]):
+    return tuple(
         metric
         for metric in _metric_tuples(sheet, messages)
         if any(
@@ -409,7 +416,56 @@ def _summary_rows(
             for group in sheet.groups
         )
     )
-    for metric_key, metric_type, label in visible_metrics:
+
+
+def _write_group_table(worksheet, sheet, formats, messages):
+    metrics = _visible_metrics(sheet, messages)
+    dimensions = [messages.get(key, key.title()) for key in sheet.group_by] or [
+        messages.get("summary_scope", "Scope")
+    ]
+    headers = [
+        *dimensions,
+        messages.get("trials", "Trials"),
+        *(f"{label} · {sheet.statistic.upper()}" for _, _, label in metrics),
+    ]
+    for column, header in enumerate(headers):
+        worksheet.write_string(0, column, header, formats["table_header"])
+        worksheet.set_column(column, column, max(16, len(header) + 3))
+    for index, group in enumerate(sheet.groups if sheet.matched_count else (), 1):
+        for column, component in enumerate(
+            group["values"] or [messages.get("summary_overall", "Overall")]
+        ):
+            if component is not None:
+                worksheet.write_string(index, column, component, formats["text"])
+        worksheet.write_number(
+            index, len(dimensions), group["count"], formats["integer"]
+        )
+        by_key = {item["key"]: item for item in group["metrics"]}
+        for column, (key, kind, _) in enumerate(metrics, len(dimensions) + 1):
+            metric = by_key.get(key, {})
+            stats = (
+                metric
+                if sheet.statistic == "mean"
+                else metric.get("distribution") or {}
+            )
+            _write_statistic_cell(
+                worksheet, index, column, stats.get(sheet.statistic), kind, formats
+            )
+    worksheet.freeze_panes(1, len(dimensions))
+    worksheet.autofilter(
+        0, 0, len(sheet.groups) if sheet.matched_count else 0, len(headers) - 1
+    )
+
+
+def _summary_rows(
+    sheet: SummaryWorksheet,
+    messages: Mapping[str, str],
+) -> tuple[list[tuple[Any, ...]], dict[str, tuple[int, int]]]:
+    rows: list[tuple[Any, ...]] = []
+    ranges: dict[str, tuple[int, int]] = {}
+    if sheet.matched_count < 1:
+        return rows, ranges
+    for metric_key, metric_type, label in _visible_metrics(sheet, messages):
         first = len(rows)
         for group in sheet.groups:
             metric = next(
@@ -426,10 +482,7 @@ def _summary_rows(
                     label,
                     (
                         messages.get("summary_overall", "Overall")
-                        if (
-                            sheet.group_by == "overall"
-                            and group.get("key") == "overall"
-                        )
+                        if (not sheet.group_by and group.get("key") == "overall")
                         else str(group.get("label") or group.get("key") or "-")
                     ),
                     int(metric.get("count") or 0),

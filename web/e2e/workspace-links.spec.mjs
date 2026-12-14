@@ -65,7 +65,7 @@ test("Saved View conditions survive deletion in a fresh guest context; Trial loc
     const headers = { Origin: fixture.origin };
     expect((await page.request.post(`${fixture.origin}/api/session`, { headers, data: { password: "fixture-secret" } })).status()).toBe(200);
     const viewPath = `${fixture.origin}/api/views/${encodeURIComponent("Original 中文")}`;
-    expect((await page.request.put(viewPath, { headers, data: { filters: { state: "all", agents: ["link-target"] }, group_by: "agent" } })).status()).toBe(201);
+    expect((await page.request.put(viewPath, { headers, data: { filters: { state: "all", agents: ["link-target"] }, group_by: ["agent"] } })).status()).toBe(201);
     await page.goto(fixture.origin);
     const viewRow = page.locator("[data-view-index-row]").filter({ hasText: "Original 中文" });
     await expect(viewRow).toBeVisible();
@@ -82,14 +82,17 @@ test("Saved View conditions survive deletion in a fresh guest context; Trial loc
     await viewRow.locator('label').filter({ has: page.locator('input[type="checkbox"]') }).click();
     await page.locator("[data-view-apply-selected]").click();
     await expect(page.locator(".trajectory-row")).toHaveCount(1);
-    await page.locator("[data-summary-group-by=model]").click();
+    await page.locator(".summary-dimension-control summary").click();
+    await page.locator("[data-dim-clear]").click();
+    await page.locator('[data-dimension="model"] input').check();
+    await page.locator("[data-dim-apply]").click();
     await page.locator("[data-summary-statistic=p95]").click();
     await page.locator("[data-summary-table-toggle]").click();
     const href = page.url();
     const state = decodeWorkspaceLocation("home", new URL(href)).state;
     expect(state.views.find(view => view.name === "Original 中文")).toMatchObject({ filters: { agents: ["link-target"] } });
     expect(state.views.find(view => view.name === "Local 快照")).toMatchObject({ filters: { search: "link-target" } });
-    expect((await page.request.put(viewPath, { headers, data: { filters: { search: "does-not-match" }, group_by: "agent", overwrite: true } })).status()).toBe(200);
+    expect((await page.request.put(viewPath, { headers, data: { filters: { search: "does-not-match" }, group_by: ["agent"], overwrite: true } })).status()).toBe(200);
     const recipient = await fresh.newPage();
     const writes = [];
     recipient.on("request", request => { if (["PUT", "PATCH", "DELETE"].includes(request.method())) writes.push(request.url()); });
@@ -100,7 +103,7 @@ test("Saved View conditions survive deletion in a fresh guest context; Trial loc
     await expect(recipient.locator(".trajectory-row")).toHaveCount(1);
     await expect(recipient.locator("[data-shared-view-conditions]")).toHaveCount(0);
     expect(decodeWorkspaceLocation("home", new URL(recipient.url())).state.views).toEqual(state.views);
-    await expect(recipient.locator("[data-summary-group-by=model]")).toHaveAttribute("aria-pressed", "true");
+    await expect(recipient.locator(".summary-dimension-control summary")).toContainText("Model");
     await expect(recipient.locator("[data-summary-statistic=p95]")).toHaveAttribute("aria-pressed", "true");
     await expect(recipient.locator("[data-summary-table-toggle]")).toHaveAttribute("aria-expanded", "true");
     expect(await recipient.evaluate(() => Object.keys(localStorage).filter(key => /view/i.test(key)))).toEqual([]);

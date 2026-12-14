@@ -7,7 +7,7 @@ for(const locale of ['en','zh-CN']) test(`metric provenance explains mixed and m
   const fixture=await startFixture({PEVAL_E2E_PROVENANCE:'1',PEVAL_E2E_LOCALE:locale});
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   try {
-    await page.goto(encodeWorkspaceLocation('home',{state:{summary:{group_by:'overall',metrics:['tool_success_rate','tps','tokens']}}},fixture.origin));
+    await page.goto(encodeWorkspaceLocation('home',{state:{summary:{group_by:[],metrics:['tool_success_rate','tps','tokens']}}},fixture.origin));
     await page.locator('[data-summary-table-toggle]').click();
     const mixed=page.locator('[data-summary-stat="mean"]').first();
     await expect(mixed).toHaveAttribute('title',/successes\/known/);

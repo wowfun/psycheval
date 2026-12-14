@@ -1,11 +1,11 @@
 import { validNumeric } from "../app/numeric-condition.js";
 import { validMetricId } from "../app/metric-contract.js";
-import { BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, VIEW_GROUPS, normalizeViewFilterValues } from "../app/workspace-view-contract.js";
+import { validReviewFilters, BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, validGroupBy, upgradeScalarGrouping, normalizeViewFilterValues } from "../app/workspace-view-contract.js";
 
-const BROWSER_VIEW_VERSION = 1;
+const BROWSER_VIEW_VERSION = 2;
 const VIEW_NOTES_BYTE_LIMIT = 1024 * 1024;
 const FILTER_KEYS = new Set([
-  "numeric", "state", "search", "categories", "tags", "agents", "models", "results",
+  "review_filters", "numeric", "state", "search", "categories", "tags", "agents", "models", "results",
   "tasks", "jobs", "providers", "review_comments",
 ]);
 const LIST_FILTER_KEYS = [
@@ -14,7 +14,7 @@ const LIST_FILTER_KEYS = [
 const VIEW_KEYS = new Set(["name", "filters", "group_by", "notes"]);
 
 function browserViewStorageKey(workspaceId) {
-  return `peval.saved-views.v${BROWSER_VIEW_VERSION}.${String(workspaceId || "default")}`;
+  return `peval.saved-views.v1.${String(workspaceId || "default")}`;
 }
 
 function repositoryError(message, cause = null) {
@@ -60,6 +60,10 @@ function normalizeFilters(value) {
     throw repositoryError("View filters state must be active, archived, or all.");
   }
   const normalized = {};
+  if (filters.review_filters !== undefined) {
+    if (!validReviewFilters(filters.review_filters)) throw repositoryError("Invalid review filters");
+    if (Object.keys(filters.review_filters).length) normalized.review_filters = structuredClone(filters.review_filters);
+  }
   if (filters.numeric !== undefined) {
     if (!filters.numeric || typeof filters.numeric !== "object" || Array.isArray(filters.numeric) || Object.entries(filters.numeric).some(([key, v]) => !validMetricId(key) || !validNumeric(v))) throw repositoryError("Invalid numeric filter.");
     if (Object.keys(filters.numeric).length) normalized.numeric = filters.numeric;
@@ -97,14 +101,14 @@ function normalizeBrowserView(value) {
   if (utf8ByteLength(notes) > VIEW_NOTES_BYTE_LIMIT) {
     throw repositoryError(`View notes exceed ${VIEW_NOTES_BYTE_LIMIT} byte limit.`);
   }
-  const groupBy = String(value.group_by || "").trim().toLowerCase();
-  if (!VIEW_GROUPS.has(groupBy)) {
-    throw repositoryError("group_by must be overall, agent, model, category, task, job, or provider.");
+  const groupBy = value.group_by;
+  if (!validGroupBy(groupBy)) {
+    throw repositoryError("group_by must be an ordered array of distinct grouping fields.");
   }
   return {
     name: normalizeName(value.name),
     filters: normalizeFilters(value.filters),
-    group_by: groupBy,
+    group_by: [...groupBy],
     notes,
   };
 }
@@ -153,8 +157,20 @@ function createWorkspaceViewRepository({ workspaceId, storage, request }) {
     if (text === null || text === "") return [];
     try {
       const payload = JSON.parse(text);
-      if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.version !== BROWSER_VIEW_VERSION || !Object.prototype.hasOwnProperty.call(payload, "views")) {
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) || ![1, BROWSER_VIEW_VERSION].includes(payload.version) || !Object.prototype.hasOwnProperty.call(payload, "views")) {
         throw new Error("unsupported or malformed storage payload");
+      }
+      if (payload.version === 1) {
+        const migrated = payload.views.map(view => ({
+          ...view, group_by: upgradeScalarGrouping(view.group_by),
+        }));
+        const normalized = normalizeBrowserViews(migrated);
+        try {
+          storage.setItem(storageKey, JSON.stringify({ version: BROWSER_VIEW_VERSION, views: migrated }));
+        } catch {
+          // A read-only browser store can still supply the validated views.
+        }
+        return normalized;
       }
       return normalizeBrowserViews(payload.views);
     } catch (error) {

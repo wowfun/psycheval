@@ -217,7 +217,7 @@ class ServeAccessHttpTests(unittest.TestCase):
                 status, headers, source_map = self.request(
                     server,
                     "GET",
-                    "/assets/peval/vendor/pretty-aui/acp.js.map",
+                    "/assets/peval/vendor/pretty-aui/acp/driver.js.map",
                 )
                 self.assertEqual(status, 200, source_map[:200])
                 self.assertEqual(
@@ -600,7 +600,7 @@ class ServeAccessHttpTests(unittest.TestCase):
                 browser_view = {
                     "name": "Guest local",
                     "filters": {},
-                    "group_by": "agent",
+                    "group_by": ["agent"],
                     "notes": "local",
                 }
                 status, _headers, body = self.request(
@@ -643,7 +643,7 @@ class ServeAccessHttpTests(unittest.TestCase):
                     "results": [],
                     "views": [],
                     "browser_views": [browser_view],
-                    "group_by": "overall",
+                    "group_by": [],
                 }
                 status, _headers, body = self.request(
                     server,
@@ -693,7 +693,7 @@ class ServeAccessHttpTests(unittest.TestCase):
                                 for key, value in summary_query.items()
                                 if key != "group_by"
                             },
-                            "group_by": "agent",
+                            "group_by": ["agent"],
                             "statistic": "mean",
                         },
                     },

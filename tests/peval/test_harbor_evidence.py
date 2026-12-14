@@ -753,9 +753,9 @@ class HarborEvidenceTests(unittest.TestCase):
                 self.assertNotIn("task_ref", workbook_xml)
                 summaries = catalog.summarize_saved_views(
                     [
-                        ("Task", CatalogQuery(), "task"),
-                        ("Job", CatalogQuery(), "job"),
-                        ("Provider", CatalogQuery(), "provider"),
+                        ("Task", CatalogQuery(), ["task"]),
+                        ("Job", CatalogQuery(), ["job"]),
+                        ("Provider", CatalogQuery(), ["provider"]),
                     ]
                 )["views"]
                 self.assertEqual(summaries[0]["groups"][0]["label"], "org/task")

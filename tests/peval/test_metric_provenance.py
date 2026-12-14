@@ -164,7 +164,7 @@ def test_summary_discloses_legacy_denominator_and_keeps_mean_and_overflow_counts
                 "metric_provenance": {"tool_success_rate": item["provenance"]},
             }
         )
-    metric = summarize_rows("All", "overall", rows, ["tool_success_rate"])["groups"][0][
+    metric = summarize_rows("All", [], rows, ["tool_success_rate"])["groups"][0][
         "metrics"
     ][0]
     assert metric["mean"] == 0.5 and metric["count"] == 25
@@ -230,9 +230,7 @@ def test_billed_and_native_estimated_cost_remain_distinct_in_summary():
                 "metric_provenance": {"cost_usd": result["provenance"]},
             }
         )
-    summary = summarize_rows("All", "overall", rows, ["cost_usd"])["groups"][0][
-        "metrics"
-    ][0]
+    summary = summarize_rows("All", [], rows, ["cost_usd"])["groups"][0]["metrics"][0]
     assert summary["mean"] == 1
     provenance = summary["provenance"]
     assert provenance["mixed_basis"] and not provenance["mixed_sources"]
@@ -280,7 +278,7 @@ def test_summary_provenance_capacity_keeps_counts_after_shared_budget_exhaustion
                     "metric_provenance": provenance,
                 }
 
-    result = summarize_rows("capacity", "agent", rows(), list(METRICS))
+    result = summarize_rows("capacity", ["agent"], rows(), list(METRICS))
     provenance = [
         metric["provenance"]
         for group in result["groups"]
@@ -326,7 +324,7 @@ def test_excel_keeps_structured_trial_and_summary_provenance():
         )
     summary = summarize_rows(
         "all",
-        "overall",
+        [],
         [{"metric_values": values, "metric_provenance": provenance}],
         ["tokens"],
     )
@@ -334,7 +332,7 @@ def test_excel_keeps_structured_trial_and_summary_provenance():
         [
             SummaryWorksheet(
                 name="all",
-                group_by="overall",
+                group_by=[],
                 matched_count=1,
                 groups=summary["groups"],
             )

@@ -247,9 +247,9 @@ test("generation updates preserve an unchanged Trial sidebar across pages, keep 
     stale: false,
     summary: {
       name: "Leaderboard Summary",
-      group_by: "overall",
+      group_by: [],
       matched_count: count,
-      groups: [{ key: "overall", label: "Overall", count, metrics: [{ key: "score", count, mean: 0.8 }] }],
+      groups: [{ key: "overall", label: "Overall", values: ["Overall"], count, metrics: [{ key: "score", count, mean: 0.8 }] }],
     },
   });
 
@@ -388,9 +388,9 @@ test("summary loading toggles skip remount, retained generation mismatch suppres
     stale: false,
     summary: {
       name: "Leaderboard Summary",
-      group_by: "overall",
+      group_by: [],
       matched_count: count,
-      groups: [{ key: "overall", label: "Overall", count, metrics: [{ key: "score", count, mean: 0.8 }] }],
+      groups: [{ key: "overall", label: "Overall", values: ["Overall"], count, metrics: [{ key: "score", count, mean: 0.8 }] }],
     },
   });
 

@@ -351,7 +351,7 @@ class ServeRuntime:
         view_names: Sequence[str] = (),
         browser_views: Sequence[WorkspaceView] = (),
         inline_views: Sequence[CatalogQuery] = (),
-        group_by: str,
+        group_by: Sequence[str],
     ) -> dict[str, Any]:
         return self.catalog.summarize_query(
             query,
@@ -385,7 +385,7 @@ class ServeRuntime:
         view_names: Sequence[str] = (),
         browser_views: Sequence[WorkspaceView] = (),
         inline_views: Sequence[CatalogQuery] = (),
-        group_by: str,
+        group_by: Sequence[str],
         statistic: str,
         metrics: Sequence[str],
         comparison_groups: Sequence[str | None] | None = None,
@@ -417,7 +417,7 @@ class ServeRuntime:
             statistic=statistic,
             metadata=(
                 ("Scope", "Complete Leaderboard query"),
-                ("Group", group_by),
+                ("Group", " · ".join(group_by) or "Overall"),
                 ("Match count", int(summary["matched_count"])),
                 ("Chart statistic", statistic),
             ),
@@ -448,7 +448,7 @@ class ServeRuntime:
                     ("Name", view.name),
                     ("Configuration", render_editable_view_configuration(view)),
                     ("Notes", view.notes),
-                    ("Group", view.group_by),
+                    ("Group", " · ".join(view.group_by) or "Overall"),
                     ("Match count", int(summary["matched_count"])),
                     ("Chart statistic", "mean"),
                 ),
