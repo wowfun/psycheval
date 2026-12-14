@@ -204,8 +204,9 @@ def _product_config_seed(profile_dir):
         and entry.name.startswith("acc-product-config-v3-")
         and entry.name.endswith(".json")
     ]
-    records.sort(key=lambda entry: entry.stat(follow_symlinks=False).st_mtime_ns,
-                 reverse=True)
+    records.sort(
+        key=lambda entry: entry.stat(follow_symlinks=False).st_mtime_ns, reverse=True
+    )
     for entry in records:
         try:
             _authentication_id(_json(entry))
