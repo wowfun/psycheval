@@ -121,6 +121,7 @@ function renderVerificationDocument(model, { onEvidence, onOpenScoringItem, judg
   metrics.className = "verification-metrics";
   for (const [name, value] of model.metrics) {
     const pair = document.createElement("div");
+    if (name === "reason" && typeof value === "string") pair.className = "verification-reason";
     const term = document.createElement("dt"); const description = document.createElement("dd");
     term.textContent = label(name); description.textContent = literal(value);
     pair.append(term, description); metrics.append(pair);

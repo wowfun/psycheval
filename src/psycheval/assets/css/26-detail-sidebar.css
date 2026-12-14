@@ -94,7 +94,7 @@
 .detail-sidebar-panel [data-trial-panel] { min-width:0; min-height:0; overflow:auto; }
 .detail-sidebar-panel [data-trial-panel][hidden] { display:none; }
 .detail-sidebar-panel [data-trial-panel=task] { display:grid; }
-.detail-sidebar-panel [data-trial-panel=verification] { display:grid; }
+.detail-sidebar-panel [data-trial-panel=verification] { display:grid; grid-template-rows:auto minmax(0,1fr); }
 .detail-sidebar-panel [data-verification-browser] { min-width:0; min-height:0; height:100%; container:verification-pane / inline-size; }
 .verification-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 16px; margin:0; grid-column:1 / -1; }
 .detail-sidebar-panel > .detail-sidebar-head { container:trial-header / inline-size; }
@@ -142,6 +142,9 @@
 .verification-metrics { margin:0; }
 .verification-metrics>div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; border-bottom:1px solid var(--rule); padding:10px 12px; overflow-wrap:anywhere; }
 .verification-metrics dd { margin:0; text-align:right; font-family:var(--mono); }
+.verification-metrics>.verification-reason { grid-template-columns:minmax(0,1fr); gap:4px; }
+.verification-reason dt { color:var(--muted); }
+.verification-reason dd { text-align:start; font-family:inherit; white-space:pre-wrap; }
 .verification-filters { display:flex; gap:6px; padding:10px; position:sticky; top:0; background:var(--surface); border-bottom:1px solid var(--rule); z-index:1; }
 .verification-filters input { min-width:0; flex:1; }
 .verification-filters select { max-width:45%; }
@@ -398,5 +401,6 @@ summary.verification-verdict-heading { cursor:pointer; }
 
 .trial-info pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 
-[data-task-review-comments] { flex:1 0 100%; min-width:0; max-height:35dvh; overflow:auto; }
+[data-task-review-comments], [data-trial-panel=verification]>[data-trial-review-comments] { min-width:0; max-height:35dvh; overflow:auto; }
+[data-task-review-comments] { flex:1 0 100%; }
 [data-task-review-comments]:empty { display:none; }

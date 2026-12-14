@@ -87,6 +87,13 @@ for (const role of ["guest", "admin"]) {
       await expect(tabs).toHaveText(["Verification", "Task", ...importedTabs]);
       await expect(sidebar.locator('[data-trial-panel="verification"]')).toBeVisible();
       await expect(sidebar.locator(".verification-metrics")).toContainText("0.676");
+      if (role === "guest") {
+        const panel = sidebar.locator('[data-trial-panel="verification"]');
+        await expect(panel.locator("[data-trial-review-comments]")).toBeEmpty();
+        expect(await panel.evaluate(node =>
+          node.clientHeight - node.querySelector("[data-verification-browser]").clientHeight
+        )).toBeLessThanOrEqual(1);
+      }
       await expect(sidebar.locator(".verification-summary dt")).not.toContainText(["Score source"]);
       await sidebar.getByRole("tab", { name: "Task", exact: true }).click();
       await expect(sidebar.locator("[data-harbor-editor]")).toHaveValue(/Create the requested artifact/);
