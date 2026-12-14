@@ -632,14 +632,18 @@ function beginTableCellEdit(cell, { tableId, column, row, onChange = null }) {
   let pending = false;
   const focusCell = (rowKey = renderedRowKey) => focusTableCell(tableId, rowKey, column.key, cell);
   let afterCancel = null;
-  const cancel = async () => {
-    if (finished || pending) return;
+  const closeEditor = () => {
     finished = true;
+    if (editor.parentNode !== cell) return;
     cell.innerHTML = original;
     if (originalTitle === null) cell.removeAttribute("title");
     else cell.setAttribute("title", originalTitle);
     if (originalAriaLabel === null) cell.removeAttribute("aria-label");
     else cell.setAttribute("aria-label", originalAriaLabel);
+  };
+  const cancel = async () => {
+    if (finished || pending) return;
+    closeEditor();
     cell.focus();
     if (afterCancel) { await afterCancel(); focusCell(); }
   };
@@ -659,6 +663,7 @@ function beginTableCellEdit(cell, { tableId, column, row, onChange = null }) {
         return;
       }
     }
+    const restoreFocus = editor.contains(document.activeElement);
     pending = true;
     editor.classList.add("pending");
     editor.setAttribute("aria-busy", "true");
@@ -667,10 +672,15 @@ function beginTableCellEdit(cell, { tableId, column, row, onChange = null }) {
     status.textContent = t("saving", "Saving...");
     try {
       const result = await edit.commit(row, editValue);
-      finished = true;
+      // Table refreshes defer while an editor is mounted, even for a no-op commit.
+      closeEditor();
       if (typeof onChange === "function") await onChange();
-      focusCell(result?.rowKey || renderedRowKey);
+      if (restoreFocus && document.activeElement === document.body) focusCell(result?.rowKey || renderedRowKey);
     } catch (error) {
+      if (finished) {
+        beginFeedback(cell.closest(".table-wrap"), { key: `table-refresh:${tableId}` }).error(error);
+        return;
+      }
       pending = false;
       editor.classList.remove("pending");
       editor.removeAttribute("aria-busy");

@@ -607,3 +607,99 @@ test("localhost reveal button appears for text, image, and metadata-only files a
   await remoteBrowser.open(entry("verifier/log.txt", "id-text"));
   assert.equal(remoteBrowser.element.querySelector("[data-file-reveal]"), null);
 });
+
+test("a blank review cell closes on blur and can be edited again without a redundant write", async t => {
+  const { setWorkspaceSnapshotProvider } = await import("../../src/psycheval/assets/web/app/workspace-runtime.js");
+  const { observeResults } = await import("../../src/psycheval/assets/web/modules/result-annotations.js");
+  const detail = document.createElement("section");
+  const outside = document.createElement("button");
+  document.body.append(detail, outside);
+  const originalFetch = globalThis.fetch;
+  const writes = [];
+  setWorkspaceSnapshotProvider(() => ({ context: { page: "jobs" } }));
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    writes.push({ url, body });
+    return Response.json({ value: body.value, generation: 2 });
+  };
+  const item = { key: "rule:answer", id: "answer", comments: [], values: {} };
+  const reader = observeResults("trial", async () => ({
+    generation: 1, scoring_results: [item],
+    trial_columns: ["check", "other"].map(id => ({ id, key: id, type: "text", granularity: "item" })),
+  }), { sync: (_key, fields) => sync(fields) });
+  t.after(() => {
+    reader.destroy();
+    detail.remove();
+    outside.remove();
+    globalThis.fetch = originalFetch;
+    setWorkspaceSnapshotProvider(null);
+  });
+  await reader.ready;
+  const row = { id: item.id };
+  const sync = reader.bind([row]).mount(row.annotation, detail);
+  const cell = (id = "check") => detail.querySelector(`td[data-table-column-key="item:${id}"]`);
+  const edit = id => {
+    cell(id).dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    return cell(id).querySelector("input");
+  };
+  const leave = async () => {
+    outside.focus();
+    await tick();
+    assert.equal(cell().querySelector("[data-table-cell-editor]"), null);
+    assert.equal(document.activeElement, outside);
+  };
+  assert.equal(edit().value, "");
+  await leave();
+  assert.deepEqual(writes, []);
+  edit().value = "Reviewed";
+  const other = edit("other");
+  other.value = "draft";
+  await tick();
+  assert.equal(cell().querySelector("[data-table-cell-editor]"), null);
+  assert.equal(document.activeElement, other);
+  assert.equal(other.value, "draft");
+  other.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await tick();
+  assert.equal(cell().textContent.trim(), "Reviewed");
+  assert.equal(edit().value, "Reviewed");
+  await leave();
+  assert.deepEqual(writes, [{ url: "/api/result-annotations/trial/cell",
+    body: { target: item.key, column: "check", previous: null, value: "Reviewed" } }]);
+});
+
+test("a fill applies all verdict edits of one generation to an open Trial without rereading it", async t => {
+  const { setWorkspaceSnapshotProvider } = await import("../../src/psycheval/assets/web/app/workspace-runtime.js");
+  setWorkspaceSnapshotProvider(() => ({ context: { page: "jobs" } }));
+  t.after(() => setWorkspaceSnapshotProvider(null));
+  const { observeResults, resultColumns, catalogReviewsChanged } = await import("../../src/psycheval/assets/web/modules/result-annotations.js");
+  const column = { id: "quality", key: "Quality", granularity: "item", type: "number" };
+  const results = ["a", "b"].map(id => ({ key: id, id, values: {}, comments: [] }));
+  const synced = [];
+  let reads = 0;
+  const reader = observeResults("sample", async () => {
+    reads++;
+    return { scoring_results: results, generation: 1, trial_columns: [column], trial_columns_revision: "v1" };
+  }, { sync: key => synced.push(key) });
+  t.after(() => reader.destroy());
+  await reader.ready;
+  const field = resultColumns([column], true).find(c => c.key === "item:quality");
+  const changes = results.map((item, index) => {
+    const row = { source_key: "sample", scoring_result: structuredClone(item) };
+    return { row, edit: field.edit(row), value: index + 1 };
+  });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, "/api/trial-columns/cells");
+    const { groups } = JSON.parse(options.body);
+    assert.equal(groups.length, 1);
+    assert.deepEqual(groups[0].cells.map(c => c.target), ["a", "b"]);
+    return Response.json({ generation: 2, saved: ["sample"] });
+  };
+  const result = await changes[0].edit.commitFill(changes);
+  catalogReviewsChanged({ generation: 2, trial_columns_revision: "v1" });
+  assert.equal(result.saved, 2);
+  assert.deepEqual(synced, ["a", "b"]);
+  assert.deepEqual(results.map(item => item.values.quality), [1, 2]);
+  assert.equal(reads, 1);
+});

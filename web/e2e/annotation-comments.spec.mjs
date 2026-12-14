@@ -289,8 +289,15 @@ test("Trial score rows share verdict comments and custom review cells with Verif
     const field = verdict.locator('td[data-table-column-key^="item:"]');
     await field.dblclick();
     const inline = field.locator("input");
+    await expect(inline).toHaveValue("Manual review");
+    await verdict.getByRole("heading", { name: /position-match/ }).click();
+    await expect(inline).toHaveCount(0);
+    await expect(field).toContainText("Manual review");
+    await field.dblclick();
     await inline.fill("Confirmed");
     await inline.press("Enter");
+    await expect(inline).toHaveCount(0);
+    await expect(field).toContainText("Confirmed");
     await expect(row.locator('td[data-table-column-key^="item:"]')).toContainText("Confirmed");
     expect(reads).toEqual([]);
   } finally {

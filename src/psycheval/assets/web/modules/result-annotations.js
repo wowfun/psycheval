@@ -160,8 +160,12 @@ function reviewResultDetail(source, item, columns, detail) {
   detail.append(host);
 
   const row = { source_key: source, scoring_result: item };
+  const deferred = createDeferredRenderRegion({
+    root: () => host, selector: "[data-table-cell-editor]", onFlush: cells,
+  });
   function cells() {
-    if (host.querySelector("[data-table-cell-editor]")) return;
+    if (deferred.defer()) return;
+    deferred.clear();
     const editColumns = columns.filter(c => c.granularity === "item").map(valueColumn).map(c => ({ ...c, sortable: false, filterable: false }));
     if (!editColumns.length) { host.replaceChildren(); return; }
     const options = { tableId: "result-fields", columns: editColumns, rows: [row], rowKey: resultRowKey };

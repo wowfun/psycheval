@@ -844,6 +844,7 @@ test("text, enum, markdown, and yaml editors share keyboard, blur, and cancel se
   await tick();
   await tick();
   assert.deepEqual(commits.pop(), ["blur", "blurred"]);
+  assert.equal(document.activeElement, document.querySelector("#outside"));
 
   mounted = mountEditor("enum", {
     value: "agent",

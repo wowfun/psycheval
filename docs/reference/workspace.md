@@ -41,6 +41,9 @@ status cells remain untruncated.
 Rows share hover, selection, focus, and activation behavior. Content tables retain
 their reading semantics and full text. Sorting, filtering, editing, and pagination
 remain capabilities supplied by each table's domain.
+Inline editors close after a successful or unchanged edit, before the table
+refreshes. Leaving a cell keeps focus on the newly selected control. A failed
+save keeps the draft editable for correction or retry.
 Metric shading derives its range once per column and render; filtering and
 editing do not retain stale ranges between renders.
 
@@ -393,7 +396,10 @@ the text composer collapsed behind the Add comment button until clicked.
 Home can flatten the Leaderboard by recorded scoring result. Each row opens
 the corresponding Verification result and exposes its own comment thread and
 review columns. A Trial with no results retains one empty row. The ordinary
-table shows the total number of item comments. The catalog indexes result rows by Trial and position and includes their text in the Trial search index. Unreadable annotations show a warning in Verification. Flattened results with equal sort values retain their recorded order within each Trial. Item predicates apply together
+table shows the total number of item comments. Verification defers review
+column refreshes while another cell in the same result has an open draft,
+then displays the latest values when editing ends.
+The catalog indexes result rows by Trial and position and includes their text in the Trial search index. Unreadable annotations show a warning in Verification. Flattened results with equal sort values retain their recorded order within each Trial. Item predicates apply together
 to one result. Summaries count each matching source once. Saved View predicates,
 shared locations and spreadsheet exports use the same query across pages. The
 save dialog and the saved configuration show numeric conditions in the filter
