@@ -24,6 +24,7 @@ const fetchStub = async (path, options = {}) => {
       agents: [{ id: "opencode", title: "OpenCode", connected: false, connections: 0 }],
     });
   }
+  if (value.endsWith("/organization")) return response([]);
   if (value === "/api/prompts") {
     return response([
       {
@@ -403,28 +404,25 @@ test("model search, focus and the acknowledged choice survive successful and rej
   await controller.newSession();
   acp.openAcpDrawer();
   await nextFrame();
-  const model = () => document.querySelector('select[aria-label="Model"]');
-  const search = () => document.querySelector('input[type="search"]');
-  await waitFor(() => model()?.value === "balanced");
-  search().value = "model-12";
-  search().dispatchEvent(new Event("input"));
-  assert.deepEqual([...model().options].map(o => o.value), ["balanced", "fixture/model-12"]);
-  const select = model();
-  select.focus();
-  select.value = "fixture/model-12";
-  select.dispatchEvent(new Event("change"));
+  const picker = document.querySelector(".aui-composer__model > button");
+  picker.click();
+  const field = () => document.querySelector('button[data-field="model"]');
+  await waitFor(field);
+  field().click();
+  const search = () => document.querySelector('.aui-picker-search');
+  const choice = value => document.querySelector(`button[data-value="${value}"]`);
+  const filter = text => { search().value = text; search().dispatchEvent(new Event("input")); };
+  assert.equal(choice("balanced").getAttribute("aria-selected"), "true");
+  filter("model-12");
+  assert.deepEqual([...document.querySelectorAll('.aui-picker-choices button')].map(o => o.dataset.value), ["fixture/model-12"]);
+  choice("fixture/model-12").click();
   const alert = () => document.querySelector('.aui-banner[role="alert"]:not([hidden])');
   await waitFor(alert);
-  assert.equal(select.value, "balanced");
   const banner = alert();
-  search().value = "";
-  search().dispatchEvent(new Event("input"));
-  select.value = "fast";
-  select.dispatchEvent(new Event("change"));
-  await waitFor(() => model()?.value === "fast" && model()?.getAttribute("aria-disabled") === "false");
-  assert.equal(snapshot(controller).configOptions[0].currentValue, "fast");
-  assert.equal(model(), select);
-  assert.equal(document.activeElement, select);
+  filter("");
+  assert.equal(choice("balanced").getAttribute("aria-selected"), "true");
+  choice("fast").click();
+  await waitFor(() => snapshot(controller).configOptions[0].currentValue === "fast" && document.activeElement === picker);
   assert.equal(alert(), banner);
 });
 
@@ -437,18 +435,18 @@ test("an observed turn retains both timestamps and duration when revisited; star
   textarea.value = "Keep this turn";
   textarea.dispatchEvent(new Event("input"));
   host.querySelector(".aui-composer .aui-btn--primary").click();
-  await waitFor(() => host.querySelectorAll(".aui-msg time").length === 2);
-  const observed = () => [...host.querySelectorAll(".aui-msg time")].map(time => time.dateTime);
+  await waitFor(() => host.querySelectorAll(".aui-turn time").length === 2);
+  const observed = () => [...host.querySelectorAll(".aui-turn time")].map(time => time.dateTime);
   const times = observed();
   await controller.newSession();
   await waitFor(() => host.querySelectorAll(".aui-msg").length === 0);
   controller.selectSession(key);
   await waitFor(() => host.querySelectorAll(".aui-msg").length === 2);
   assert.deepEqual(observed(), times);
-  assert.match(host.querySelector(".acp-turn summary").textContent, /Completed in/);
+  assert.match(host.querySelector(".aui-turn .aui-msg__duration").textContent, /Completed in/);
   setDraft(controller, "Keep this draft");
   controller.store.setSessionPhase(key, "error");
-  const reset = [...host.querySelectorAll("button")].find(b => b.textContent === "Start fresh…");
+  const reset = [...host.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Start fresh…");
   await waitFor(() => !reset.hidden);
   const confirm = window.confirm;
   try {
@@ -465,6 +463,41 @@ test("an observed turn retains both timestamps and duration when revisited; star
   } finally { window.confirm = confirm; }
 });
 
+test("refreshing the Agent catalog keeps the socket and network recovery retires stale permissions", async context => {
+  const mounted = acp.acpState.mounted;
+  const { controller } = mounted;
+  const key = await controller.newSession();
+  await sendText(controller, "Keep the observed transcript");
+  const before = snapshot(controller).items;
+  setDraft(controller, "Keep this unsent draft");
+  const prior = calls.filter(path => path === "/api/acp/agents").length;
+  const count = SyntheticAcpSocket.instances.length;
+  workspaceRuntime.invalidateWorkspace("assistant-config");
+  await waitFor(() => calls.filter(path => path === "/api/acp/agents").length > prior);
+  assert.equal(SyntheticAcpSocket.instances.length, count);
+  const started = context.mock.method(window, "setInterval");
+  const cleared = context.mock.method(window, "clearInterval");
+  const pending = controller.store.registerInteraction({ sessionKey: key, interaction: {
+    id: "dropped-permission", sessionId: snapshot(controller).remoteSessionId, type:"permission", title:"Read fixture", options:[],
+    deadlineAtMs: Date.now() + 60_000,
+  }});
+  await waitFor(() => document.querySelector('[data-interaction-id="dropped-permission"] .aui-interaction__timer'));
+  const timer = started.mock.calls.find(call => call.arguments[1] === 500)?.result;
+  assert.ok(timer);
+  const sent = prompts.length;
+  SyntheticAcpSocket.instances.at(-1).close();
+  await waitFor(() => mounted.phase === "error");
+  await pending.resolution;
+  await waitFor(() => mounted.phase === "connected" && !acp.acpState.connecting);
+  assert.ok(cleared.mock.calls.some(call => call.arguments[0] === timer));
+  assert.equal(acp.acpState.mounted, mounted);
+  assert.equal(mounted.recoveryAttempt, 1);
+  assert.equal(currentKey(controller), key);
+  assert.equal(snapshot(controller).composer.text, "Keep this unsent draft");
+  assert.deepEqual(snapshot(controller).items, before);
+  assert.equal(prompts.length, sent);
+});
+
 test("vendored Retry updates the host connection button and releases its subscription", async () => {
   const mounted = acp.acpState.mounted;
   const controller = mounted.controller;
@@ -473,7 +506,7 @@ test("vendored Retry updates the host connection button and releases its subscri
   await waitFor(() => controller.store.getSnapshot().connectionPhase === "error");
   assert.equal(connect.textContent, "Reconnect");
   const chat = document.querySelector("[data-acp-chat]");
-  const retry = () => [...chat.querySelectorAll("button")].find(button => button.textContent === "Retry");
+  const retry = () => [...chat.querySelectorAll("button")].find(button => button.getAttribute("aria-label") === "Retry");
   await waitFor(retry);
   await waitFor(() => !retry().hidden);
   SyntheticAcpSocket.rejectConnection = true;
@@ -517,16 +550,13 @@ test("early final-chunk streaming=false still stamps completion time on settleme
       streaming: false,
     });
     await nextFrame();
-    const footerEarly = host.querySelector('.aui-msg[data-role="assistant"] footer');
-    assert.ok(footerEarly);
-    assert.equal(footerEarly.querySelector("time"), null);
-    // Release the RPC so turn.settled resolves; the footer must now receive its completion <time>.
+    assert.equal(host.querySelector(".aui-turn__tail"), null);
     releaseFinal();
-    await waitFor(() => footerEarly.querySelector("time") !== null);
+    await waitFor(() => host.querySelector(".aui-turn__tail time"));
     await nextFrame();
-    assert.match(host.querySelector(".acp-turn summary").textContent, /Completed in/);
+    assert.match(host.querySelector(".aui-turn .aui-msg__duration").textContent, /Completed in/);
 
-    // Exercise permission interaction card announcement, focus, neutral Deny, and focus return.
+    // Exercise permission interaction card announcement, focus, action styles, and focus return.
     controller.store.registerInteraction({
       sessionKey: realKey,
       interaction: {
@@ -546,17 +576,116 @@ test("early final-chunk streaming=false still stamps completion time on settleme
     assert.equal(document.activeElement, card);
     const allowBtn = [...card.querySelectorAll("button")].find(b => b.textContent === "Allow");
     const denyBtn = [...card.querySelectorAll("button")].find(b => b.textContent === "Deny");
-    assert.equal(allowBtn.classList.contains("aui-btn--danger"), true);
+    assert.equal(allowBtn.classList.contains("aui-btn--primary"), false);
     assert.equal(denyBtn.classList.contains("aui-btn--danger"), false);
     assert.equal(denyBtn.classList.contains("aui-btn--primary"), false);
     denyBtn.focus();
     denyBtn.click();
     await nextFrame();
     assert.equal(host.querySelector('section.aui-interaction[data-interaction-id="perm-1"]'), null);
+    assert.equal(host.querySelector(".aui-settled-qa__header .aui-badge").textContent, "Denied");
     assert.equal(document.activeElement, realTextarea);
   } finally {
     releaseFinal?.();
     earlyFinalGate = undefined;
     await acp.disconnectAcpAgent();
   }
+});
+
+test("settled permission choices preserve the Agent's option label", async () => {
+  const { createSettledInteractionCard } = await import("../../src/psycheval/assets/web/ui/interaction-card.js");
+  const card = createSettledInteractionCard({ record: {
+    title: "Review request", outcome: "selected", selectedOption: { id: "once", name: "Allow for this step" },
+  }});
+  assert.equal(card.querySelector(".aui-badge").textContent, "Allow for this step");
+});
+
+test("tool blocks append split ANSI output in place, reset on replacement, and show generic input without output", async () => {
+  const { createMutableToolRecord } = await import("../../src/psycheval/assets/web/vendor/pretty-aui/session/tools.js");
+  const { createRichToolBlock } = await import("../../src/psycheval/assets/web/ui/tool-blocks.js");
+  const tool = createMutableToolRecord("run", {
+    toolCallId: "run", presentation: { kind: "terminal", command: "print" },
+    outputText: "first\n\x1b[3",
+  });
+  const block = createRichToolBlock({ doc: document, item: tool.snapshot() });
+  const output = block.element.querySelector(".aui-tool-block__viewport");
+  const first = output.firstChild;
+  tool.applyUpdate({ toolCallId: "run", outputMode: "append", outputText: "2mok\x1b[0m" });
+  block.update(tool.snapshot());
+  assert.equal(output.firstChild, first);
+  assert.equal(output.textContent, "first\nok");
+  assert.equal(output.querySelector('[data-fg-slot="success"]').textContent, "ok");
+  tool.applyUpdate({ toolCallId: "run", outputMode: "replace", outputText: "replacement" });
+  block.update(tool.snapshot());
+  assert.equal(output.textContent, "replacement");
+  const generic = createMutableToolRecord("lookup", { toolCallId: "lookup", inputText: '{"term":"example"}' });
+  block.update(generic.snapshot());
+  assert.equal(output.textContent, '{"term":"example"}');
+  assert.equal(output.textContent, generic.snapshot().copyText);
+  generic.applyUpdate({ toolCallId: "lookup", outputText: "found" });
+  block.update(generic.snapshot());
+  assert.equal(output.textContent, "found");
+});
+
+test("a timed interaction updates in place and releases its timer on removal", async () => {
+  const { createInteractionCard } = await import("../../src/psycheval/assets/web/ui/interaction-card.js");
+  const originalSet = window.setInterval, originalClear = window.clearInterval;
+  const timers = new Set();
+  window.setInterval = callback => { timers.add(callback); return callback; };
+  window.clearInterval = handle => timers.delete(handle);
+  try {
+    const interaction = { id: "timed", type: "permission", title: "Permission", options: [], pausedRemainingMs: 5000 };
+    const card = createInteractionCard({ doc: document, interaction, onResolve() {} });
+    document.body.append(card.element);
+    assert.equal(timers.size, 1);
+    card.update({ ...interaction, pausedRemainingMs: 2000 });
+    assert.match(card.element.querySelector(".aui-interaction__timer").textContent, /2s/);
+    card.destroy();
+    assert.equal(timers.size, 0);
+    assert.equal(card.element.isConnected, false);
+  } finally { window.setInterval = originalSet; window.clearInterval = originalClear; }
+});
+
+test("composer suggests options without moving focus from the textarea", async () => {
+  const { mountComposer } = await import("../../src/psycheval/assets/web/ui/composer.js");
+  const host = document.body.appendChild(document.createElement("div"));
+  const draft = { text: "", attachments: [], queuedPrompts: [], pendingConfigIds: [] };
+  const store = { composer: { getSnapshot: () => draft, setText: (_key, text) => { draft.text = text; } } };
+  const slashCommands = () => ["alpha", "beta"].map(id => ({ id, label: id, insertText: id }));
+  const composer = mountComposer({ container: host, store, getSessionKey: () => "test", slashCommands, onSend() {} });
+  const input = composer.textarea;
+  try {
+    input.focus();
+    input.value = "/test";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await Promise.resolve();
+    const popup = document.getElementById(input.getAttribute("aria-controls"));
+    assert.equal(input.getAttribute("aria-expanded"), "true");
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      input.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+      assert.equal(document.activeElement, input);
+      assert.equal(input.getAttribute("aria-activedescendant"), popup.querySelector('[aria-selected="true"]').id);
+    }
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(input.getAttribute("aria-expanded"), "false");
+    assert.equal(input.hasAttribute("aria-activedescendant"), false);
+  } finally { composer.destroy(); host.remove(); }
+});
+
+test("Escape dismisses slash suggestions that are still loading", async () => {
+  const { mountComposer } = await import("../../src/psycheval/assets/web/ui/composer.js");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const draft = { text: "", attachments: [], queuedPrompts: [], pendingConfigIds: [] };
+  const store = { composer: { getSnapshot: () => draft, setText: (_key, text) => { draft.text = text; } } };
+  const { promise, resolve } = Promise.withResolvers();
+  const composer = mountComposer({ container: host, store, getSessionKey: () => "current", slashCommands: () => promise, onSend() {} });
+  try {
+    composer.textarea.value = "/a";
+    composer.textarea.dispatchEvent(new window.Event("input", { bubbles: true }));
+    composer.textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    resolve([{ id: "a", label: "Async action", insertText: "action" }]);
+    await promise;
+    assert.equal(host.querySelector(".aui-composer__popup").hidden, true);
+  } finally { composer.destroy(); host.remove(); }
 });

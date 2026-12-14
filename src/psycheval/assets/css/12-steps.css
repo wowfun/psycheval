@@ -277,7 +277,7 @@
 .block p {
   margin:0 0 8px;
 }
-pre {
+pre:where(:not(.aui-root *)) {
   margin:8px 0 0;
   max-height:280px;
   overflow:auto;

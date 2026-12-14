@@ -15,27 +15,34 @@ Python runtime code lives under `src/psycheval`; all Python behavior tests live
 under `tests` and use normal package imports. Browser modules live under
 `src/psycheval/assets/web`, ship as authored ESM, and are exercised by the Node
 tests under `web` without an application bundle. The exception is the checked-in
-ACP runtime under `src/psycheval/assets/web/vendor/pretty-aui` (vendored from
-`pretty-aui` `0.2.0` with `--packages acp`). Wheels and browser
-tests use those files directly. From the repository root, use the CLI from the
-selected `pretty-aui` tarball to export the runtime and review the copied recipes:
+Copilot UI and runtime from `pretty-aui`. Make shared changes in the upstream
+`web-dom` recipes or headless packages and rebuild the CLI. Use a trusted
+CLI from a tarball or a freshly built checkout. The synchronization command
+installs `chat-panel`, `session-organizer` and their dependencies in
+`src/psycheval/assets/web/{ui,styles}` and vendors the required browser
+entry points under `vendor/pretty-aui`. Both wheels and browser tests consume
+these files directly. Keep host customization in the workspace modules and CSS.
+The upstream checkout owns `DESIGN.md` and `scripts/compile-design.mjs`,
+which generate `tokens.css`. The sync script verifies the CLI version and
+SHA-256 digest of its packaged code and assets against `scripts/pretty-aui.lock.json`
+before executing it. After inspecting upstream changes, use
+`node scripts/vendor-pretty-aui.mjs /path/to/package/bin/pretty-aui.mjs --print-pin`
+to obtain the replacement JSON without executing the CLI. Sync stages all
+three generated directories before replacing changed ones. Only the dialog
+organizer is used, so the optional workbench layout stylesheet is omitted.
+Review recipe diffs before passing `--overwrite` to adopt upstream changes.
 
 ```console
-pnpm run vendor:pretty-aui /path/to/package/bin/pretty-aui.mjs
+pnpm run vendor:pretty-aui /path/to/package/bin/pretty-aui.mjs --overwrite
 pnpm run vendor:pretty-aui /path/to/package/bin/pretty-aui.mjs --check
-node /path/to/package/bin/pretty-aui.mjs diff session-panel menu
 ```
 
-The vendor command executes the selected CLI and updates only `vendor/pretty-aui`;
-use a trusted package. `ui/dom.js` and `ui/session-config.js` are Psycheval originals; the other
-modules in `ui/` (`code-block.js`, `composer.js`, `interaction-card.js`,
-`menu.js`, `session-panel.js`, `tool-card.js`) and `styles/` are host-owned copies
-adapted from `pretty-aui` `0.2.0`. Review `diff` before adopting registry changes:
-local adaptations are expected, and shared recipe styles can contain unused
-selectors. Run `pnpm run check` against the resulting assets.
-
 For stylesheet debugging the asset server also exposes the individual recipe
-files at `/assets/peval/styles/`. The workspace itself requests only the combined stylesheet.
+files at `/assets/peval/styles/`. The workspace requests one stylesheet. Its
+`workspace` layer precedes the upstream `aui` layers. The document root selects
+the light scheme so native scrollbars and form controls match the workspace
+even when the system prefers dark colors. Explicit Copilot overrides in
+`32-acp-client.css` stay outside the layers.
 
 Keep Harbor-specific adapters at the pinned public `0.24.0` seams under
 `psycheval.harbor`; package-wide CLI, trajectory, report, and workspace code

@@ -31,7 +31,7 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await expect(chat.getByText("开始对话", { exact: true })).toBeVisible();
   await expect(chat.getByText("消息、工具活动和计划会显示在这里。", { exact: true })).toBeVisible();
   await expect(chat.getByRole("button", { name: "新建会话" })).toBeVisible();
-  await expect(chat.getByRole("combobox", { name: "模式" })).toBeVisible();
+  await expect(chat.getByRole("button", { name: /^模式:/ })).toBeVisible();
   await chat.getByRole("button", { name: "提示词", exact:true }).click();
   await expect(chat.getByRole("menuitem").first()).toBeFocused();
   await expect(chat.getByRole("group", {name:"中文",exact:true}).getByRole("menuitem")).toHaveCount(4);
@@ -47,8 +47,9 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await chat.locator("textarea").fill("Show structured tools");
   await chat.getByRole("button",{name:"发送",exact:true}).click();
   await expect(chat.locator(".aui-tool")).toHaveCount(3);
-  await chat.locator(".acp-turn").filter({has: chat.page().locator(".aui-tool")})
-    .locator(":scope > details > summary").filter({hasText:/已完成/}).click();
+  const toolTurn = chat.locator(".aui-turn").filter({ has: page.locator(".aui-tool") });
+  await toolTurn.getByRole("button", { name: /已完成，用时 (?:\d+ 分 ?)?\d+ 秒/ }).click();
+  await toolTurn.locator(".aui-process-group > summary").filter({ hasText: "执行了命令" }).click();
   for (const tool of await chat.locator(".aui-tool").all()) {
     await tool.locator("summary").click();
   }
@@ -58,13 +59,13 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await read.getByRole("button", { name: "... 其余 2 行" }).click();
   await expect(read.getByRole("button", { name: "收起" })).toBeVisible();
 
-  await chat.getByRole("button", { name: "会话", exact: true }).click();
+  await chat.getByRole("button", { name: "会话历史", exact: true }).click();
   const dialog = chat.getByRole("dialog", { name: "会话" });
   await expect(
     dialog.getByRole("button", { name: "关闭会话" }),
   ).toHaveCount(0);
   const catalogSession = dialog
-    .locator(".acp-session-row")
+    .locator(".aui-organizer__row")
     .filter({ hasText: "Earlier session" });
   await expect(catalogSession.getByRole("button", {name:"Earlier session",exact:true})).toBeVisible();
   await catalogSession.hover();
@@ -93,8 +94,9 @@ test("permission defaults and form errors use the workspace language", async ({p
     const {acpState} = await import("/assets/peval/modules/acp-client.js");
     const {controller, activeKey:sessionKey} = acpState.mounted;
     const sessionId = controller.store.getSessionSnapshot(sessionKey).remoteSessionId;
+    controller.store.beginTurn({sessionKey, turnId:"permission-turn", userText:"确认"});
     controller.store.registerInteraction({sessionKey, interaction: {
-      sessionId, id:"review-permission", type:"permission", title:"读取笔记", options:[],
+      sessionId, turnId:"permission-turn", id:"review-permission", type:"permission", title:"读取笔记", options:[],
     }});
     controller.store.registerInteraction({sessionKey, interaction: {
       sessionId, id:"review form 2", type:"elicitation", mode:"form", message:"选择笔记",
@@ -108,6 +110,8 @@ test("permission defaults and form errors use the workspace language", async ({p
   const field = chat.locator('.aui-interaction input[aria-invalid="true"]');
   await expect(field).toBeFocused();
   await expect(field).toHaveAccessibleDescription("必填");
+  await permission.getByRole("button", {name:"拒绝", exact:true}).click();
+  await expect(chat.locator(".aui-settled-qa__header .aui-badge")).toHaveText("已拒绝");
 });
 
 test("unknown saved preference keys do not insert a draft or overwrite retained models", async ({ page }) => {

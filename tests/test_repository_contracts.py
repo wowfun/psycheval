@@ -51,8 +51,8 @@ def test_authored_code_files_stay_below_semantic_split_threshold() -> None:
 
 def test_semantic_split_scope_excludes_only_the_generated_web_vendor() -> None:
     assert not _is_authored_code(
-        ROOT / GENERATED_WEB_VENDOR / "pretty-aui/acp.js",
-        GENERATED_WEB_VENDOR / "pretty-aui/acp.js",
+        ROOT / GENERATED_WEB_VENDOR / "pretty-aui/acp/driver.js",
+        GENERATED_WEB_VENDOR / "pretty-aui/acp/driver.js",
     )
     assert _is_authored_code(
         ROOT / "src/psycheval/assets/web/modules/acp-client.js",

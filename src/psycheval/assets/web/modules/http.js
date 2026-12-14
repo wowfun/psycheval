@@ -75,10 +75,10 @@ async function serveApi(path, options = {}) {
     responseEtags.set(etagKey, responseEtag);
     if (payload && typeof payload === "object") representationEtags.set(payload, responseEtag);
   }
-  if (path === "/api/config" && payload.file_downloads && (method === "PATCH" || generation === policyGeneration)) {
+  if (path === "/api/config" && payload?.file_downloads && (method === "PATCH" || generation === policyGeneration)) {
     if (method === "PATCH") policyGeneration++;
     setDownloadAllowed(payload.file_downloads.admin);
-  } else if (generation === policyGeneration && typeof payload.can_download_files === "boolean") {
+  } else if (generation === policyGeneration && typeof payload?.can_download_files === "boolean") {
     setDownloadAllowed(payload.can_download_files);
   }
   publishInvalidations(response, path, method, options.body);

@@ -16,6 +16,8 @@ export interface TailBuffer {
     readonly length: number;
     readonly lifetimeChars: number;
     readonly droppedChars: number;
+    readonly epoch: number;
+    readonly streamOffset: number;
     readonly truncated: boolean;
     readonly lifetimeCapped: boolean;
     append(delta: string): number;

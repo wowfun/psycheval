@@ -1,0 +1,2024 @@
+// @ts-check
+/**
+ * @typedef {import("./chat-activity.js").ActivityLabels} ActivityLabels
+ * @typedef {import("../vendor/pretty-aui/core/scroll.js").StreamScrollerHandle} StreamScrollerHandle
+ * @typedef {import("./model-picker.js").ModelPickerField} ModelPickerField
+ * @typedef {import("../vendor/pretty-aui/core/dom.js").Destroyable} Destroyable
+ * @typedef {import("../vendor/pretty-aui/session/composer.js").SessionKey} SessionKey
+ * @typedef {import("../vendor/pretty-aui/session/process-groups.js").ProcessGroup} ProcessGroup
+ * @typedef {import("../vendor/pretty-aui/session/process-groups.js").ProjectedTurn} ProjectedTurn
+ * @typedef {import("../vendor/pretty-aui/session/process-groups.js").SessionTurnProjection} SessionTurnProjection
+ * @typedef {import("../vendor/pretty-aui/session/process-groups.js").TurnEntry} TurnEntry
+ * @typedef {import("../vendor/pretty-aui/session/store.js").ConnectionPhase} ConnectionPhase
+ * @typedef {import("../vendor/pretty-aui/session/store.js").ConversationStore} ConversationStore
+ * @typedef {import("../vendor/pretty-aui/session/store.js").SessionNoticeItem} SessionNoticeItem
+ * @typedef {import("../vendor/pretty-aui/session/store.js").SessionSnapshot} SessionSnapshot
+ * @typedef {import("../vendor/pretty-aui/session/store.js").SessionSummarySnapshot} SessionSummarySnapshot
+ * @typedef {import("../vendor/pretty-aui/session/store.js").TurnSubmission} TurnSubmission
+ * @typedef {import("./code-block.js").CodeBlockLabels} CodeBlockLabels
+ * @typedef {import("./code-block.js").MarkdownDomView} MarkdownDomView
+ * @typedef {import("./code-block.js").MarkdownRenderDelegates} MarkdownRenderDelegates
+ * @typedef {import("./composer.js").ComposerActionDescriptor} ComposerActionDescriptor
+ * @typedef {import("./composer.js").ComposerLabels} ComposerLabels
+ * @typedef {import("./composer.js").ComposerPopupItem} ComposerPopupItem
+ * @typedef {import("./interaction-card.js").MountedInteractionCard} MountedInteractionCard
+ * @typedef {import("./interaction-card.js").InteractionCardLabels} InteractionCardLabels
+ * @typedef {import("./icons.js").IconName} IconName
+ * @typedef {import("./text-shimmer.js").MountedTextShimmer} MountedTextShimmer
+ * @typedef {import("./tool-card.js").MountedToolCard} MountedToolCard
+ * @typedef {import("./tool-card.js").ToolCardLabels} ToolCardLabels
+ */
+import { activityIcons, groupLabel, lastReasoningHeading } from "./chat-activity.js";
+import { createStreamScroller } from "../vendor/pretty-aui/core/scroll.js";
+import { bindCopyFeedback } from "./button.js";
+import { isModelConfigOption, mountModelPicker } from "./model-picker.js";
+import { DisposeBag, getOwnerDocument, trackInputModality } from "../vendor/pretty-aui/core/dom.js";
+import { bindMenuBehavior } from "../vendor/pretty-aui/core/overlays.js";
+import { createProcessProjectionCache, projectSessionTurns, reasoningDisplayText } from "../vendor/pretty-aui/session/process-groups.js";
+import { createMarkdownDomView } from "./code-block.js";
+import { mountComposer } from "./composer.js";
+import { createInteractionCard, createSettledInteractionCard } from "./interaction-card.js";
+import { createIcon, setButtonIcon } from "./icons.js";
+import { mountStreamScroller } from "./stream-scroller.js";
+import { createTextShimmer } from "./text-shimmer.js";
+import { createToolCard } from "./tool-card.js";
+import { mountTurnNavigator } from "./turn-navigator.js";
+
+/**
+ * @typedef {{ readonly sessionIdentity?: HTMLElement | null; readonly beforeNewSession?: HTMLElement | null; readonly headerLeading?: HTMLElement | null; readonly headerTrailing?: HTMLElement | null; readonly composerWorkspace?: HTMLElement | null; readonly composerHeader?: HTMLElement | null; readonly composerAccessory?: HTMLElement | null; readonly composerLeading?: HTMLElement | null; readonly composerTrailing?: HTMLElement | null; }} ChatPanelSlots
+ */
+
+/**
+ * @typedef {ActivityLabels & CodeBlockLabels & ToolCardLabels & InteractionCardLabels & ComposerLabels & { readonly newSession?: string; readonly resetSession?: string; readonly reconnect?: string; readonly sessionOptionPrefix?: string; readonly historyOmitted?: string; readonly emptyHeroTitle?: string; readonly emptyHeroSubtitle?: string; readonly turnSteps?: string; readonly conversationTurns?: string; readonly turnLabel?: (index: number) => string; readonly turnStarted?: string; readonly turnCompleted?: string; readonly turnCancelled?: string; readonly turnFailed?: string; readonly reasoning?: string; readonly jumpToLatest?: string; readonly searchModels?: string; readonly modelSettings?: string; readonly noMatchingModels?: string; readonly earlierNotices?: (count: number) => string; readonly turnCompletedIn?: (seconds: number) => string; readonly imageUnavailable?: string; readonly configLabel?: (cfg: { readonly id: string; readonly name: string; readonly category?: string; }) => string; readonly phaseLabel?: (phase: string) => string; readonly connectionLabel?: (phase: string) => string; readonly loadMoreOutput?: string; readonly loadingOutput?: string; }} ChatPanelLabels
+ */
+
+/**
+ * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly theme?: "light" | "dark" | "system" | "host"; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly enablePromptQueue?: boolean; readonly slots?: ChatPanelSlots; readonly topbar?: HTMLElement | null; readonly actionsHost?: HTMLElement | null; readonly composerActions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly markdownDelegates?: MarkdownRenderDelegates; readonly labels?: ChatPanelLabels; readonly onSend: (sessionKey: SessionKey) => void | TurnSubmission; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly onLoadMoreTurnOutput?: ( sessionKey: SessionKey, turnId: string, afterByteOffset: number, ) => void | Promise<void>; readonly onNewSession?: () => void; readonly onResetSession?: (sessionKey: SessionKey) => void; readonly onReconnect?: () => void; readonly onSetConfigOption?: ( sessionKey: SessionKey, configId: string, value: string | boolean, ) => void | Promise<void>; }} MountChatPanelOptions
+ */
+
+/**
+ * @typedef {Destroyable & { readonly root: HTMLElement; readonly topbar: HTMLElement; readonly actionsHost: HTMLElement; flushNow(): void; focusComposer(): void; refreshPresentation(resetWork?: boolean): void; }} MountedChatPanel
+ */
+
+/** @type {Readonly<Record<string, string>>} */
+const DEFAULT_PHASE_LABELS = {
+  idle: "Idle",
+  starting: "Starting…",
+  running: "Running",
+  requires_action: "Action required",
+  cancelling: "Stopping…",
+  closing: "Closing…",
+  closed: "Closed",
+  failed: "Failed",
+  error: "Error",
+};
+
+/** @type {Readonly<Record<string, string>>} */
+const DEFAULT_CONNECTION_LABELS = {
+  connecting: "Connecting…",
+  connected: "Connected",
+  reconnecting: "Reconnecting…",
+  disconnected: "Disconnected",
+  error: "Connection error",
+};
+
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {Document} doc
+ * @param {K} tag
+ * @param {string} [className]
+ * @param {string} [text]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+function createElement(
+  doc,
+  tag,
+  className,
+  text,
+) {
+  const element = doc.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+/**
+ * @typedef {{ readonly details: HTMLDetailsElement; readonly icon: HTMLSpanElement; iconName?: IconName; readonly shimmer: MountedTextShimmer; readonly itemsHost: HTMLDivElement; scroller?: StreamScrollerHandle | undefined; pendingTitle?: string | undefined; titleTimer?: ReturnType<typeof setTimeout> | undefined; lastTitleAt: number; userToggled: boolean; }} MountedProcessGroupDom
+ */
+
+/**
+ * @typedef {{ readonly root: HTMLDivElement; processButton?: HTMLButtonElement; loadMoreButton?: HTMLButtonElement; tail?: HTMLElement; outcome?: HTMLElement; closingText?: string; tailLabel?: string; tailTimestamp?: number | undefined; }} MountedTurn
+ */
+/**
+ * @typedef {SessionSnapshot["configOptions"][number]} SessionConfigItem
+ */
+
+/**
+ * @typedef {{ readonly type: "select" | "boolean"; readonly readOnly: boolean; root: HTMLElement; readonly trigger: HTMLButtonElement | null; readonly labelEl: HTMLSpanElement | null; readonly menu: HTMLElement | null; readonly input: HTMLInputElement | null; readonly caption: Text | null; readonly dispose?: () => void; config: SessionConfigItem; lastRenderedValue: string | boolean; }} ConfigControlField
+ */
+
+/**
+ * @param {number} bytes
+ * @returns {string}
+ */
+function formatCompactAttachmentBytes(bytes) {
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+  if (bytes >= 1_024) return `${Math.max(1, Math.round(bytes / 1_024))} KB`;
+  return `${bytes} B`;
+}
+
+// Insert surrounding controls without detaching stable, focused descendants.
+/**
+ * @param {HTMLElement} parent
+ * @param {HTMLElement[]} children
+ * @returns {void}
+ */
+function reconcileChildren(parent, children) {
+  for (const [index, child] of children.entries()) {
+    const current = parent.children.item(index);
+    if (child !== current) parent.insertBefore(child, current);
+  }
+  while (parent.children.length > children.length)
+    parent.lastElementChild?.remove();
+}
+
+/**
+ * @param {SessionConfigItem} cfg
+ * @returns {boolean}
+ */
+function isEffortConfigOption(cfg) {
+  return [cfg.category, cfg.id, cfg.name].some((value) =>
+    /(?:effort|thought[ _-]?level|reasoning[ _-]?level)/i.test(value ?? ""),
+  );
+}
+
+/**
+ * @param {SessionConfigItem} cfg
+ * @returns {boolean}
+ */
+function isAgentConfigOption(cfg) {
+  return cfg.category === "agent" || cfg.id === "agent";
+}
+
+/**
+ * @param {SessionConfigItem} cfg
+ * @returns {boolean}
+ */
+function isModeConfigOption(cfg) {
+  return cfg.category === "mode" || cfg.id === "mode";
+}
+
+let nextProcessId = 0;
+
+/**
+ * @typedef {{ readonly control?: HTMLElement; readonly work: { readonly id: string; readonly hideDetails: boolean; readonly expandTools: boolean; readonly expandRunning: boolean; readonly foldReplies: boolean; }; update( stage: HTMLElement, session: SessionSnapshot | null, projection?: SessionTurnProjection, ): boolean; }} ChatPanelPresentation
+ */
+
+/**
+ * @param {MountChatPanelOptions} options
+ * @param {ChatPanelPresentation} [presentation]
+ * @returns {MountedChatPanel}
+ */
+export function mountChatPanel(
+  options,
+  presentation,
+) {
+  const { container, store } = options;
+  const doc = getOwnerDocument(container);
+  const bag = new DisposeBag();
+  const labels = options.labels;
+
+  bag.add(trackInputModality(doc));
+
+  /**
+   * @param {string} text
+   * @param {boolean} [hidden]
+   */
+  const createButton = (text, hidden = false) => {
+    const button = createElement(doc, "button", "aui-btn", text);
+    button.type = "button";
+    button.hidden = hidden;
+    return button;
+  };
+
+  container.classList.add("aui-root", "aui-session");
+  if (options.theme) {
+    container.dataset["auiTheme"] = options.theme;
+  }
+
+  const topbar =
+    options.topbar ?? createElement(doc, "header", "aui-session__topbar");
+  if (options.topbar) {
+    topbar.classList.add("aui-session__topbar");
+  }
+  const leftBar = createElement(doc, "div", "aui-session__controls");
+  if (options.slots?.headerLeading) {
+    leftBar.appendChild(options.slots.headerLeading);
+  }
+  const sessionSelect = createElement(doc, "select", "aui-select");
+  sessionSelect.setAttribute("aria-label", "Session");
+  const phaseBadge = createElement(doc, "span", "aui-badge");
+  if (options.slots?.sessionIdentity)
+    leftBar.append(options.slots.sessionIdentity);
+  else leftBar.append(sessionSelect, phaseBadge);
+
+  const rightBar =
+    options.actionsHost ?? createElement(doc, "div", "aui-session__controls");
+  const configHost = createElement(doc, "div", "aui-session__controls");
+
+  const resetBtn = createButton(labels?.resetSession ?? "Reset", true);
+  const reconnectBtn = createButton(labels?.reconnect ?? "Reconnect", true);
+  const newBtn = createButton(
+    labels?.newSession ?? "New",
+    !options.onNewSession,
+  );
+
+  newBtn.classList.add("aui-btn--ghost");
+  newBtn.dataset["auiNewSession"] = "true";
+  setButtonIcon(newBtn, "new-chat", /** @type {string} */ (newBtn.textContent));
+  setButtonIcon(resetBtn, "retry", /** @type {string} */ (resetBtn.textContent));
+  setButtonIcon(reconnectBtn, "retry", /** @type {string} */ (reconnectBtn.textContent));
+  rightBar.append(configHost);
+  if (presentation?.control) rightBar.appendChild(presentation.control);
+  rightBar.append(resetBtn, reconnectBtn);
+  if (options.slots?.beforeNewSession)
+    rightBar.append(options.slots.beforeNewSession);
+  rightBar.append(newBtn);
+  if (options.slots?.headerTrailing) {
+    rightBar.appendChild(options.slots.headerTrailing);
+  }
+  if (!options.actionsHost) {
+    topbar.append(leftBar, rightBar);
+  } else {
+    topbar.appendChild(leftBar);
+  }
+
+  const noticesHost = createElement(doc, "div", "aui-session__notices");
+  const stageEl = createElement(doc, "div", "aui-session__stage");
+  const streamEl = createElement(doc, "div", "aui-stream");
+  const streamColumn = createElement(doc, "div", "aui-stream__column");
+  const emptyHero = createElement(doc, "div", "aui-empty-hero");
+  emptyHero.append(
+    createElement(
+      doc,
+      "h2",
+      "aui-empty-hero__title",
+      labels?.emptyHeroTitle ?? "Ready when you are",
+    ),
+    createElement(
+      doc,
+      "p",
+      "aui-empty-hero__subtitle",
+      labels?.emptyHeroSubtitle ??
+        "Ask a question, inspect code, or review execution trajectories.",
+    ),
+  );
+  streamEl.append(emptyHero, streamColumn);
+
+  stageEl.append(streamEl);
+
+  const scroller = mountStreamScroller({
+    viewport: streamEl,
+    ...(labels?.jumpToLatest !== undefined
+      ? { labels: { jumpToLatest: labels.jumpToLatest } }
+      : {}),
+  });
+  bag.add(scroller);
+
+  const turnNavigator = mountTurnNavigator({
+    container: stageEl,
+    viewport: streamEl,
+    ...(labels?.conversationTurns
+      ? { ariaLabel: labels.conversationTurns }
+      : {}),
+    ...(labels?.turnLabel ? { turnLabel: labels.turnLabel } : {}),
+  });
+  bag.add(turnNavigator);
+
+  const liveStatus = createElement(doc, "div", "aui-sr-only");
+  liveStatus.setAttribute("role", "status");
+  liveStatus.setAttribute("aria-live", "polite");
+  liveStatus.setAttribute("aria-atomic", "true");
+  const interactionsHost = createElement(doc, "div", "aui-interactions-stack");
+  const composerHost = createElement(doc, "div");
+
+  /** @type {HTMLElement[]} */
+  const ownedChildren = [];
+  if (!options.topbar) ownedChildren.push(topbar);
+  ownedChildren.push(
+    noticesHost,
+    stageEl,
+    liveStatus,
+    interactionsHost,
+    composerHost,
+  );
+  container.replaceChildren(...ownedChildren);
+
+  /** @type {SessionKey | null} */
+  let currentSessionKey = null;
+  /** @type {SessionSnapshot | null} */
+  let latestSessionSnapshot = null;
+  /** @type {string | null} */
+  let lastAnnouncedInteractionId = null;
+  const timeFormat = new Intl.DateTimeFormat(
+    doc.documentElement.lang || undefined,
+    {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    },
+  );
+  /**
+   * @param {number} when
+   * @returns {HTMLTimeElement}
+   */
+  const createTimestampEl = (when) => {
+    const date = new Date(when);
+    const time = createElement(doc, "time", undefined, timeFormat.format(date));
+    time.dateTime = date.toISOString();
+    return time;
+  };
+
+  /**
+   * @param {number} ms
+   * @returns {string}
+   */
+  const formatTurnDurationLabel = (ms) => {
+    const secs = Math.max(1, Math.round(ms / 1000));
+    const duration =
+      secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}min ${secs % 60}s`;
+    return labels?.turnCompletedIn?.(secs) ?? `Completed in ${duration}`;
+  };
+
+  /** @type {Map<HTMLButtonElement, () => void>} */
+  const copyBindings = new Map();
+  /**
+   * @param {() => string} getText
+   * @returns {HTMLButtonElement}
+   */
+  const buildCopyButton = (getText) => {
+    const copyLabel = labels?.copy ?? "Copy";
+    const copiedLabel = labels?.copied ?? "Copied";
+    const btn = createElement(doc, "button", "aui-btn aui-btn--ghost");
+    btn.type = "button";
+    setButtonIcon(btn, "copy", copyLabel);
+    copyBindings.set(
+      btn,
+      bindCopyFeedback(btn, getText, false, labels, (copied) => {
+        if (!bag.isDestroyed) {
+          setButtonIcon(
+            btn,
+            copied ? "check" : "copy",
+            copied ? copiedLabel : copyLabel,
+          );
+        }
+      }),
+    );
+    return btn;
+  };
+
+  const projectionCache = createProcessProjectionCache();
+  /** @type {Map<string, { root: HTMLElement; reasonPreview?: HTMLSpanElement; body: HTMLElement; view: MarkdownDomView; }>} */
+  const mdViews = new Map();
+  /** @type {Map<string, MountedToolCard>} */
+  const toolViews = new Map();
+  /** @type {Map<string, HTMLElement>} */
+  const plainEls = new Map();
+  /** @type {Map<string, MountedTurn>} */
+  const turnEls = new Map();
+  /** @type {Map<string, MountedProcessGroupDom>} */
+  const groupDoms = new Map();
+  /** @type {Map<string, HTMLElement>} */
+  const settledEls = new Map();
+  /** @type {Map<string, MountedInteractionCard>} */
+  const interactionEls = new Map();
+  /** @type {Set<string>} */
+  const loadingMoreTurnIds = new Set();
+  let prevInteractionCount = 0;
+
+  const composerHeaderHost = createElement(doc, "div");
+  const modeHost = createElement(doc, "div", "aui-composer__mode");
+  const modelPicker = mountModelPicker(doc, labels, applyConfig);
+  bag.add(modelPicker);
+  /**
+   * @param {HTMLElement[]} [agentNodes]
+   * @returns {void}
+   */
+  const reconcileComposerHeader = (agentNodes = []) => {
+    /** @type {HTMLElement[]} */
+    const allHeaderNodes = [];
+    if (options.slots?.composerWorkspace) {
+      allHeaderNodes.push(options.slots.composerWorkspace);
+    }
+    allHeaderNodes.push(...agentNodes);
+    if (options.slots?.composerHeader) {
+      allHeaderNodes.push(options.slots.composerHeader);
+    }
+    reconcileChildren(composerHeaderHost, allHeaderNodes);
+  };
+  reconcileComposerHeader();
+  const composer = mountComposer({
+    container: composerHost,
+    heightVarTarget: container,
+    store,
+    getSessionKey: () => currentSessionKey,
+    onSend: options.onSend,
+    ...(options.onSteer !== undefined
+      ? {
+          onSteer: (sk, expectedTurnId) =>
+            /** @type {(sessionKey: SessionKey, expectedTurnId?: string) => void} */ (options.onSteer)(
+              sk,
+              expectedTurnId ??
+                latestSessionSnapshot?.activeTurnId ??
+                undefined,
+            ),
+        }
+      : {}),
+    ...(options.onInterrupt !== undefined
+      ? {
+          onInterrupt: (sk, expectedTurnId) =>
+            /** @type {(sessionKey: SessionKey, expectedTurnId?: string) => void} */ (options.onInterrupt)(
+              sk,
+              expectedTurnId ??
+                latestSessionSnapshot?.activeTurnId ??
+                undefined,
+            ),
+        }
+      : {}),
+    ...(options.composerActions !== undefined
+      ? { actions: options.composerActions }
+      : {}),
+    ...(options.slashCommands !== undefined
+      ? { slashCommands: options.slashCommands }
+      : {}),
+    ...(options.references !== undefined
+      ? { references: options.references }
+      : {}),
+    slots: {
+      header: composerHeaderHost,
+      ...(options.slots?.composerAccessory
+        ? { accessory: options.slots.composerAccessory }
+        : {}),
+      leading: modeHost,
+      trailing: modelPicker.element,
+    },
+    ...(options.enablePromptQueue !== undefined
+      ? { enablePromptQueue: options.enablePromptQueue }
+      : {}),
+    ...(options.allowImages !== undefined
+      ? { allowImages: options.allowImages }
+      : {}),
+    ...(options.allowFiles !== undefined
+      ? { allowFiles: options.allowFiles }
+      : {}),
+    ...(labels !== undefined ? { labels } : {}),
+  });
+  if (options.slots?.composerLeading)
+    modeHost.after(options.slots.composerLeading);
+  if (options.slots?.composerTrailing)
+    modelPicker.element.before(options.slots.composerTrailing);
+  bag.add(composer);
+
+  bag.listen(sessionSelect, "change", () => {
+    if (sessionSelect.value) store.selectSession(sessionSelect.value);
+  });
+  bag.listen(newBtn, "click", () => options.onNewSession?.());
+  bag.listen(resetBtn, "click", () => {
+    if (currentSessionKey) options.onResetSession?.(currentSessionKey);
+  });
+  bag.listen(reconnectBtn, "click", () => options.onReconnect?.());
+
+  /**
+   * @returns {void}
+   */
+  const clearRenderedMaps = () => {
+    for (const entry of mdViews.values()) entry.view.destroy();
+    for (const dispose of copyBindings.values()) dispose();
+    copyBindings.clear();
+    plainEls.clear();
+    mdViews.clear();
+    for (const card of toolViews.values()) card.destroy();
+    toolViews.clear();
+    turnEls.clear();
+    for (const group of groupDoms.values()) {
+      group.scroller?.destroy();
+      clearTimeout(group.titleTimer);
+    }
+    groupDoms.clear();
+    settledEls.clear();
+    for (const card of interactionEls.values()) card.destroy();
+    interactionEls.clear();
+    loadingMoreTurnIds.clear();
+  };
+
+  /** @type {readonly SessionSummarySnapshot[] | null} */
+  let lastRenderedSummaries = null;
+  /** @type {SessionKey | null | undefined} */
+  let lastRenderedActiveKey = undefined;
+
+  /**
+   * @param {readonly SessionSummarySnapshot[]} summaries
+   * @param {SessionKey | null} activeKey
+   * @returns {void}
+   */
+  const syncSessionDropdown = (
+    summaries,
+    activeKey,
+  ) => {
+    if (
+      summaries === lastRenderedSummaries &&
+      activeKey === lastRenderedActiveKey
+    ) {
+      return;
+    }
+    lastRenderedSummaries = summaries;
+    lastRenderedActiveKey = activeKey;
+    if (options.slots?.sessionIdentity) return;
+    sessionSelect.replaceChildren();
+    sessionSelect.hidden = summaries.length <= 1;
+    const prefix = labels?.sessionOptionPrefix ?? "Session";
+    summaries.forEach((s, idx) => {
+      const opt = doc.createElement("option");
+      opt.value = s.sessionKey;
+      const pendingBadge =
+        s.pendingInteractionCount > 0 ? ` (${s.pendingInteractionCount})` : "";
+      opt.textContent = `${s.title ?? `${prefix} ${idx + 1}`}${pendingBadge}`;
+      opt.selected = s.sessionKey === activeKey;
+      sessionSelect.appendChild(opt);
+    });
+  };
+
+  /** @type {Map<string, ConfigControlField>} */
+  const configControls = new Map();
+  /** @type {Set<string>} */
+  const pendingConfigSessions = new Set();
+  /** @type {SessionKey | null} */
+  let configSessionKey = null;
+  /** @type {readonly SessionConfigItem[]} */
+  let lastConfigOptions = [];
+  let lastConfigBusy = false;
+
+  /** @type {Map<string, string | boolean>} */
+  const renderedValues = new Map();
+
+  /**
+   * @param {string} id
+   * @param {string | boolean} value
+   * @returns {Promise<boolean>}
+   */
+  async function applyConfig(
+    id,
+    value,
+  ) {
+    const key = configSessionKey;
+    if (!key || pendingConfigSessions.has(key) || !options.onSetConfigOption)
+      return false;
+    pendingConfigSessions.add(key);
+    syncConfigControls(store.getSessionSnapshot(key));
+    try {
+      await options.onSetConfigOption(key, id, value);
+      return (
+        !bag.isDestroyed &&
+        configSessionKey === key &&
+        store
+          .getSessionSnapshot(key)
+          ?.configOptions.find((cfg) => cfg.id === id)?.currentValue === value
+      );
+    } catch {
+      return false;
+    } finally {
+      pendingConfigSessions.delete(key);
+      if (!bag.isDestroyed && configSessionKey === key)
+        syncConfigControls(store.getSessionSnapshot(key));
+    }
+  }
+
+  /**
+   * @returns {void}
+   */
+  const destroyConfigFields = () => {
+    for (const field of configControls.values()) {
+      field.dispose?.();
+      field.root.remove();
+    }
+    configControls.clear();
+  };
+  bag.add(destroyConfigFields);
+
+  /**
+   * @param {SessionKey | null} nextKey
+   * @returns {void}
+   */
+  const resetConfigUi = (nextKey) => {
+    modelPicker.close();
+    destroyConfigFields();
+    reconcileComposerHeader([]);
+    modeHost.replaceChildren();
+    modelPicker.update([], false);
+    renderedValues.clear();
+    configHost.replaceChildren();
+    configSessionKey = nextKey;
+  };
+
+  /**
+   * @param {SessionSnapshot | null} session
+   * @returns {void}
+   */
+  const syncConfigControls = (session) => {
+    const hasReadOnlyOptions = Boolean(
+      session?.configOptions.some((cfg) => cfg.readOnly === true),
+    );
+    if ((!options.onSetConfigOption && !hasReadOnlyOptions) || !session) {
+      resetConfigUi(null);
+      lastConfigOptions = [];
+      lastConfigBusy = false;
+      return;
+    }
+
+    const key = session.sessionKey;
+    const cfgList = session.configOptions;
+    const draft = session.composer;
+    const busy =
+      pendingConfigSessions.has(key) || draft.pendingConfigIds.length > 0;
+
+    if (
+      key === configSessionKey &&
+      busy === lastConfigBusy &&
+      cfgList.length === lastConfigOptions.length &&
+      cfgList.every((c, i) => {
+        const prev = lastConfigOptions[i];
+        const eff = draft.optimisticConfigValues[c.id] ?? c.currentValue;
+        return c === prev && renderedValues.get(c.id) === eff;
+      })
+    ) {
+      return;
+    }
+
+    const focused =
+      key === configSessionKey &&
+      (configHost.contains(doc.activeElement) ||
+        composerHeaderHost.contains(doc.activeElement) ||
+        modeHost.contains(doc.activeElement))
+        ? (/** @type {HTMLElement} */ (doc.activeElement))
+        : null;
+
+    if (configSessionKey !== key) resetConfigUi(key);
+    lastConfigOptions = cfgList;
+    lastConfigBusy = busy;
+    const busyAttr = String(busy);
+    configHost.setAttribute("aria-busy", busyAttr);
+
+    /**
+     * @param {SessionConfigItem} cfg
+     * @param {HTMLElement} parent
+     * @param {boolean} isReadOnly
+     * @returns {ConfigControlField}
+     */
+    const createField = (
+      cfg,
+      parent,
+      isReadOnly,
+    ) => {
+      if (isReadOnly) {
+        const pill = createElement(
+          doc,
+          "span",
+          "aui-badge aui-composer__readonly-pill",
+        );
+        pill.dataset["configId"] = cfg.id;
+        pill.dataset["readonly"] = "true";
+        return {
+          type: cfg.type,
+          readOnly: true,
+          root: pill,
+          trigger: null,
+          labelEl: null,
+          menu: null,
+          input: null,
+          caption: null,
+          config: cfg,
+          lastRenderedValue: cfg.currentValue,
+        };
+      }
+      if (cfg.type === "select") {
+        const root = createElement(doc, "div", "aui-composer__select");
+        root.dataset["configId"] = cfg.id;
+        const trigger = createElement(
+          doc,
+          "button",
+          "aui-btn aui-btn--ghost aui-composer__select-trigger",
+        );
+        trigger.type = "button";
+        const labelEl = createElement(
+          doc,
+          "span",
+          "aui-composer__select-label",
+        );
+        trigger.append(
+          labelEl,
+          createIcon({ name: "chevron-down", doc, size: 12 }),
+        );
+        root.appendChild(trigger);
+
+        const menu = createElement(doc, "div", "aui-root aui-menu");
+        menu.setAttribute("focusgroup", "menu nomemory");
+        menu.hidden = true;
+        menu.dataset["configMenu"] = cfg.id;
+        container.appendChild(menu);
+
+        /** @type {ConfigControlField | undefined} */
+        let fieldRef;
+        const menuBehavior = bindMenuBehavior({
+          trigger,
+          menu,
+          side: parent === configHost ? "bottom" : "top",
+          align: "start",
+          sheetOnCoarsePointer: false,
+          onSelect: (selectedEl) => {
+            if (
+              bag.isDestroyed ||
+              !trigger.isConnected ||
+              !fieldRef ||
+              configControls.get(cfg.id) !== fieldRef
+            ) {
+              return;
+            }
+            const nextVal = selectedEl.dataset["value"];
+            if (
+              nextVal === undefined ||
+              nextVal === String(fieldRef.lastRenderedValue)
+            ) {
+              return;
+            }
+            void applyConfig(cfg.id, nextVal);
+          },
+        });
+
+        /** @type {ConfigControlField} */
+        const field = {
+          type: "select",
+          readOnly: false,
+          root,
+          trigger,
+          labelEl,
+          menu,
+          input: null,
+          caption: null,
+          dispose: () => {
+            menuBehavior.destroy();
+            menu.remove();
+          },
+          config: cfg,
+          lastRenderedValue: cfg.currentValue,
+        };
+        fieldRef = field;
+        return field;
+      }
+
+      const input = createElement(doc, "input");
+      input.type = "checkbox";
+      const root = createElement(doc, "label", "aui-session__controls");
+      const caption = doc.createTextNode("");
+      root.append(input, caption);
+      /** @type {ConfigControlField} */
+      const field = {
+        type: "boolean",
+        readOnly: false,
+        root,
+        trigger: null,
+        labelEl: null,
+        menu: null,
+        input,
+        caption,
+        config: cfg,
+        lastRenderedValue: cfg.currentValue,
+      };
+      input.addEventListener("change", async () => {
+        if (
+          bag.isDestroyed ||
+          !input.isConnected ||
+          configControls.get(cfg.id) !== field
+        )
+          return;
+        const next = input.checked;
+        if (
+          !(await applyConfig(cfg.id, next)) &&
+          configControls.get(cfg.id) === field
+        ) {
+          input.checked = Boolean(field.lastRenderedValue);
+        }
+      });
+      return field;
+    };
+
+    /** @type {HTMLElement[]} */
+    const agentNodes = [];
+    /** @type {Map<HTMLElement, HTMLElement[]>} */
+    const fieldsByHost = new Map([
+      [composerHeaderHost, agentNodes],
+      [configHost, []],
+      [modeHost, []],
+    ]);
+    /** @type {ModelPickerField[]} */
+    const pickerFields = [];
+    renderedValues.clear();
+    /** @type {Set<string>} */
+    const liveIds = new Set();
+
+    for (const cfg of cfgList) {
+      if (
+        cfg.type !== "boolean" &&
+        !(cfg.type === "select" && cfg.options && cfg.options.length > 0)
+      ) {
+        continue;
+      }
+      const isReadOnly = Boolean(cfg.readOnly) || !options.onSetConfigOption;
+      if (!options.onSetConfigOption && !cfg.readOnly) {
+        continue;
+      }
+      const normalizedCfg =
+        isReadOnly && !cfg.readOnly ? { ...cfg, readOnly: true } : cfg;
+      const isModel = isModelConfigOption(normalizedCfg);
+      const inPicker =
+        normalizedCfg.type === "select" &&
+        (isModel || isEffortConfigOption(normalizedCfg));
+      const effectiveValue =
+        draft.optimisticConfigValues[normalizedCfg.id] ??
+        normalizedCfg.currentValue;
+      renderedValues.set(normalizedCfg.id, effectiveValue);
+      const label = labels?.configLabel?.(normalizedCfg) ?? normalizedCfg.name;
+      if (inPicker) {
+        pickerFields.push({
+          config: normalizedCfg,
+          isModel,
+          value: String(effectiveValue),
+          label,
+        });
+        continue;
+      }
+      const parent = isAgentConfigOption(normalizedCfg)
+        ? composerHeaderHost
+        : isModeConfigOption(normalizedCfg)
+          ? modeHost
+          : configHost;
+      const nodes = /** @type {HTMLElement[]} */ (fieldsByHost.get(parent));
+      let field = configControls.get(normalizedCfg.id);
+      const prevCfg = field?.config;
+      if (
+        !field ||
+        field.type !== normalizedCfg.type ||
+        field.readOnly !== isReadOnly ||
+        field.root.parentElement !== parent
+      ) {
+        field?.dispose?.();
+        field?.root.remove();
+        field = createField(normalizedCfg, parent, isReadOnly);
+        configControls.set(normalizedCfg.id, field);
+      }
+      liveIds.add(normalizedCfg.id);
+      const changed =
+        prevCfg !== normalizedCfg || field.lastRenderedValue !== effectiveValue;
+      field.config = normalizedCfg;
+      field.lastRenderedValue = effectiveValue;
+
+      if (changed) {
+        if (field.readOnly) {
+          const displayValue =
+            normalizedCfg.type === "select"
+              ? ((normalizedCfg.options ?? []).find(
+                  (c) => c.id === String(effectiveValue),
+                )?.name ?? String(effectiveValue))
+              : `${label}: ${effectiveValue ? "On" : "Off"}`;
+          field.root.textContent = displayValue;
+          field.root.title = `${label}: ${displayValue}`;
+          field.root.setAttribute("aria-label", field.root.title);
+        } else if (
+          normalizedCfg.type === "select" &&
+          field.trigger &&
+          field.labelEl &&
+          field.menu
+        ) {
+          const choices = normalizedCfg.options ?? [];
+          const selectedChoice = choices.find(
+            (c) => c.id === String(effectiveValue),
+          );
+          const displayValue = selectedChoice?.name ?? String(effectiveValue);
+          field.labelEl.textContent = displayValue;
+          field.trigger.setAttribute("aria-label", `${label}: ${displayValue}`);
+          field.trigger.title = selectedChoice?.description
+            ? `${displayValue} — ${selectedChoice.description}`
+            : `${label}: ${displayValue}`;
+          field.menu.setAttribute("aria-label", label);
+          field.menu.replaceChildren(
+            ...choices.map((choice) => {
+              const itemBtn = createElement(
+                doc,
+                "button",
+                "aui-menu__item",
+                choice.name,
+              );
+              itemBtn.type = "button";
+              itemBtn.dataset["value"] = choice.id;
+              itemBtn.setAttribute("role", "menuitemradio");
+              itemBtn.setAttribute(
+                "aria-checked",
+                String(choice.id === String(effectiveValue)),
+              );
+              if (choice.description) itemBtn.title = choice.description;
+              return itemBtn;
+            }),
+          );
+        } else if (field.input) {
+          field.input.setAttribute("aria-label", label);
+          if (field.caption) field.caption.data = label;
+          field.input.checked = Boolean(effectiveValue);
+        }
+      }
+      if (field.trigger) {
+        field.trigger.disabled = busy;
+        field.trigger.setAttribute("aria-disabled", busyAttr);
+      }
+      if (field.input) {
+        field.input.setAttribute("aria-disabled", busyAttr);
+      }
+      nodes.push(field.root);
+    }
+
+    for (const [id, field] of [...configControls]) {
+      if (!liveIds.has(id)) {
+        field.dispose?.();
+        field.root.remove();
+        configControls.delete(id);
+      }
+    }
+
+    reconcileComposerHeader(agentNodes);
+    reconcileChildren(configHost, /** @type {HTMLElement[]} */ (fieldsByHost.get(configHost)));
+    reconcileChildren(modeHost, /** @type {HTMLElement[]} */ (fieldsByHost.get(modeHost)));
+    modelPicker.update(pickerFields, busy);
+
+    if (focused && focused.isConnected && doc.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
+  };
+
+  /** @type {Map<string, HTMLElement>} */
+  const noticeBanners = new Map();
+  const earlierNoticesDetails = createElement(doc, "details");
+  const earlierNoticesSummary = createElement(doc, "summary");
+  const earlierNoticesList = createElement(doc, "ul");
+  earlierNoticesDetails.hidden = true;
+  earlierNoticesDetails.append(earlierNoticesSummary, earlierNoticesList);
+  noticesHost.appendChild(earlierNoticesDetails);
+  /** @type {readonly SessionNoticeItem[]} */
+  let earlierNoticesItems = [];
+  bag.listen(earlierNoticesDetails, "toggle", () => {
+    earlierNoticesList.replaceChildren(
+      ...(earlierNoticesDetails.open
+        ? earlierNoticesItems.map((n) =>
+            createElement(doc, "li", undefined, n.text),
+          )
+        : []),
+    );
+  });
+
+  /**
+   * @param {readonly SessionNoticeItem[]} rawNotices
+   * @param {boolean} hasTurns
+   * @returns {void}
+   */
+  const syncNotices = (
+    rawNotices,
+    hasTurns,
+  ) => {
+    const filtered = rawNotices.filter(
+      (n) => n.turnId === undefined && (!hasTurns || n.tone !== "info"),
+    );
+    const older = filtered.slice(0, -3);
+    if (
+      older.length !== earlierNoticesItems.length ||
+      older.some((n, idx) => n.id !== earlierNoticesItems[idx]?.id)
+    ) {
+      earlierNoticesItems = older;
+      earlierNoticesDetails.hidden = older.length === 0;
+      earlierNoticesSummary.textContent = labels?.earlierNotices
+        ? labels.earlierNotices(older.length)
+        : `Earlier notices (${older.length})`;
+      if (earlierNoticesDetails.open) {
+        earlierNoticesList.replaceChildren(
+          ...older.map((n) => createElement(doc, "li", undefined, n.text)),
+        );
+      }
+    }
+    const recent = filtered.slice(-3);
+    const keepIds = new Set(recent.map((n) => n.id));
+    for (const [id, el] of [...noticeBanners]) {
+      if (!keepIds.has(id)) {
+        el.remove();
+        noticeBanners.delete(id);
+      }
+    }
+    for (const notice of recent) {
+      let el = noticeBanners.get(notice.id);
+      if (!el) {
+        el = createElement(doc, "div", "aui-banner", notice.text);
+        noticeBanners.set(notice.id, el);
+        noticesHost.appendChild(el);
+      } else if (el.textContent !== notice.text) {
+        el.textContent = notice.text;
+      }
+      el.dataset["tone"] = notice.tone;
+      el.setAttribute("role", notice.tone === "error" ? "alert" : "status");
+    }
+  };
+
+  /**
+   * @param {HTMLElement} body
+   * @returns {MarkdownDomView}
+   */
+  const mountMdView = (body) =>
+    createMarkdownDomView({
+      container: body,
+      ...(options.markdownDelegates !== undefined
+        ? { delegates: options.markdownDelegates }
+        : {}),
+      ...(labels !== undefined ? { labels } : {}),
+    });
+
+  /**
+   * @param {string} id
+   * @param {readonly { readonly status: string; readonly content: string }[]} entries
+   * @param {boolean} dirty
+   * @returns {HTMLElement}
+   */
+  const renderPlanBanner = (
+    id,
+    entries,
+    dirty,
+  ) => {
+    let el = plainEls.get(id);
+    const isNew = !el;
+    if (!el) {
+      el = createElement(doc, "ul", "aui-banner");
+      plainEls.set(id, el);
+    }
+    if (isNew || dirty) {
+      el.replaceChildren(
+        ...entries.map((e) =>
+          createElement(doc, "li", undefined, `[${e.status}] ${e.content}`),
+        ),
+      );
+    }
+    return el;
+  };
+
+  /**
+   * @param {ProcessGroup} group
+   * @param {ReadonlySet<string> | undefined} dirtyItems
+   * @param {boolean} structureDirty
+   * @param {Set<string>} seenItemIds
+   * @param {boolean} flat
+   * @returns {HTMLElement}
+   */
+  const renderProcessGroup = (
+    group,
+    dirtyItems,
+    structureDirty,
+    seenItemIds,
+    flat,
+  ) => {
+    let gDom = groupDoms.get(group.key);
+    if (!gDom) {
+      const details = createElement(doc, "details", "aui-process-group");
+      details.dataset["groupKey"] = group.key;
+      const bar = createElement(doc, "summary", "aui-process-group__bar");
+      const leading = createElement(doc, "span", "aui-process-group__leading");
+      const icon = createElement(doc, "span", "aui-process-group__icon");
+      leading.append(icon, createIcon({ name: "chevron-down", doc }));
+      const shimmer = createTextShimmer({
+        doc,
+        text: groupLabel(group, labels, presentation?.work.hideDetails),
+        active: group.isStreaming,
+      });
+      bar.append(leading, shimmer.element);
+      details.id = `aui-process-${++nextProcessId}`;
+      const itemsHost = createElement(doc, "div", "aui-process-group__items");
+      const viewport = createElement(doc, "div", "aui-process-group__viewport");
+      viewport.append(itemsHost);
+      details.append(bar, viewport);
+
+      /** @type {MountedProcessGroupDom} */
+      const created = {
+        details,
+        icon,
+        shimmer,
+        itemsHost,
+        userToggled: false,
+        lastTitleAt: Date.now(),
+      };
+      bar.addEventListener("click", () => {
+        created.userToggled = true;
+      });
+      details.addEventListener("toggle", () => {
+        created.scroller?.destroy();
+        created.scroller = undefined;
+        if (
+          !details.open ||
+          !details.isConnected ||
+          details.dataset["flat"] === "true"
+        )
+          return;
+        const live = created.shimmer.element.dataset["active"] === "true";
+        if (!live) viewport.scrollTop = 0;
+        created.scroller = createStreamScroller({
+          viewport,
+          content: itemsHost,
+          initialPinned: live,
+          thresholdPx: 1,
+        });
+        created.scroller.notifyContentGrew();
+      });
+      gDom = created;
+      groupDoms.set(group.key, gDom);
+    }
+
+    const category = group.isStreaming
+      ? group.activeActivity?.category
+      : group.categoryCounts[0]?.category;
+    const iconName = category ? (activityIcons[category] ?? "list") : "think";
+    if (gDom.iconName !== iconName) {
+      gDom.icon.replaceChildren(createIcon({ name: iconName, doc }));
+      gDom.iconName = iconName;
+    }
+    const mode = presentation?.work.id ?? "standard";
+    if (gDom.details.dataset["mode"] !== mode)
+      gDom.details.dataset["mode"] = mode;
+    const title = groupLabel(group, labels, presentation?.work.hideDetails);
+    if (gDom.pendingTitle !== title || !group.isStreaming) {
+      clearTimeout(gDom.titleTimer);
+      gDom.pendingTitle = undefined;
+    }
+    if (
+      gDom.shimmer.element.textContent !== title &&
+      gDom.pendingTitle !== title
+    ) {
+      const mountedGroup = gDom;
+      const applyTitle = () => {
+        mountedGroup.pendingTitle = undefined;
+        mountedGroup.shimmer.setText(title);
+        mountedGroup.lastTitleAt = Date.now();
+      };
+      const delay = group.isStreaming
+        ? 150 - (Date.now() - gDom.lastTitleAt)
+        : 0;
+      if (delay > 0) {
+        gDom.pendingTitle = title;
+        gDom.titleTimer = setTimeout(applyTitle, delay);
+      } else applyTitle();
+    }
+    gDom.shimmer.setActive(group.isStreaming);
+    if (gDom.details.dataset["flat"] !== String(flat)) {
+      gDom.details.dataset["flat"] = String(flat);
+      gDom.userToggled = false;
+    }
+    if (!gDom.userToggled) gDom.details.open = flat || group.hasFailure;
+
+    for (const item of group.items) {
+      seenItemIds.add(item.id);
+      const itemDirty =
+        structureDirty || !dirtyItems || dirtyItems.has(item.id);
+      if (item.kind === "message") {
+        let entry = mdViews.get(item.id);
+        const isNew = !entry;
+        if (!entry) {
+          const root = createElement(
+            doc,
+            "details",
+            "aui-msg aui-msg--thought",
+          );
+          const summary = createElement(
+            doc,
+            "summary",
+            "aui-process-group__bar",
+          );
+          const leading = createElement(
+            doc,
+            "span",
+            "aui-process-group__leading",
+          );
+          const icon = createElement(doc, "span", "aui-process-group__icon");
+          icon.append(createIcon({ name: "think", doc }));
+          leading.append(icon, createIcon({ name: "chevron-down", doc }));
+          const title = createElement(
+            doc,
+            "span",
+            "aui-reasoning__title",
+            labels?.reasoning ?? "Think",
+          );
+          const reasonPreview = createElement(
+            doc,
+            "span",
+            "aui-reasoning__preview",
+          );
+          summary.append(leading, title, reasonPreview);
+          root.append(summary);
+          root.dataset["role"] = "thought";
+          const body = createElement(doc, "div", "aui-md--compact");
+          root.appendChild(body);
+          entry = { root, reasonPreview, body, view: mountMdView(body) };
+          mdViews.set(item.id, entry);
+        }
+        if (entry.root.parentElement !== gDom.itemsHost) {
+          gDom.itemsHost.appendChild(entry.root);
+        }
+        const running =
+          group.isStreaming && item === group.items.at(-1) && item.streaming;
+        const state = `${mode}:${running}`;
+        if (
+          isNew ||
+          itemDirty ||
+          entry.root.dataset["presentation"] !== state
+        ) {
+          const text = reasoningDisplayText(item.text);
+          entry.root.hidden = !text.trim();
+          const preview = running
+            ? lastReasoningHeading(text)
+            : (text.split("\n", 1)[0] ?? "");
+          /** @type {HTMLSpanElement} */ (entry.reasonPreview).textContent = preview
+            .replaceAll("**", "")
+            .trim();
+          /** @type {HTMLSpanElement} */ (entry.reasonPreview).hidden =
+            !preview || (!running && Boolean(presentation?.work.hideDetails));
+          entry.root.dataset["running"] = String(running);
+          entry.root.dataset["presentation"] = state;
+          entry.view.updateText(text, !running, item.contentRevision);
+        }
+      } else if (item.kind === "plan") {
+        const pEl = renderPlanBanner(item.id, item.entries, itemDirty);
+        if (pEl.parentElement !== gDom.itemsHost) {
+          gDom.itemsHost.appendChild(pEl);
+        }
+      } else {
+        let tc = toolViews.get(item.id);
+        if (!tc) {
+          tc = createToolCard({
+            doc,
+            item,
+            defaultOpen: Boolean(presentation?.work.expandTools),
+            ...(labels !== undefined ? { labels } : {}),
+          });
+          toolViews.set(item.id, tc);
+        } else if (itemDirty) {
+          tc.update(item);
+        }
+        if (tc.element.parentElement !== gDom.itemsHost) {
+          gDom.itemsHost.appendChild(tc.element);
+        }
+      }
+    }
+
+    return gDom.details;
+  };
+
+  /**
+   * @param {TurnEntry} entry
+   * @param {ProjectedTurn | null} turn
+   * @param {ReadonlySet<string> | undefined} dirtyItems
+   * @param {boolean} structureDirty
+   * @param {Set<string>} seenIds
+   * @param {Set<string>} seenGroupKeys
+   * @returns {HTMLElement}
+   */
+  const renderTurnEntry = (
+    entry,
+    turn,
+    dirtyItems,
+    structureDirty,
+    seenIds,
+    seenGroupKeys,
+  ) => {
+    if (entry.kind === "process-group") {
+      seenGroupKeys.add(entry.key);
+      return renderProcessGroup(
+        entry,
+        dirtyItems,
+        structureDirty,
+        seenIds,
+        Boolean(
+          presentation?.work.expandTools ||
+          (presentation?.work.expandRunning && turn?.status === "running"),
+        ),
+      );
+    }
+    if (entry.kind === "gap") {
+      const gap = entry.item;
+      seenIds.add(gap.id);
+      let el = plainEls.get(gap.id);
+      if (!el) {
+        el = createElement(doc, "div", "aui-banner");
+        plainEls.set(gap.id, el);
+      }
+      el.textContent = (
+        labels?.historyOmitted ?? "{count} earlier items omitted."
+      ).replace("{count}", String(gap.omittedItems || gap.omittedEvents));
+      return el;
+    }
+    if (entry.kind === "notice") {
+      const n = entry.item;
+      seenIds.add(n.id);
+      let el = plainEls.get(n.id);
+      if (!el) {
+        el = createElement(doc, "div", "aui-banner");
+        plainEls.set(n.id, el);
+      }
+      el.dataset["tone"] = n.tone;
+      el.setAttribute("role", n.tone === "error" ? "alert" : "status");
+      el.textContent = n.text;
+      return el;
+    }
+    if (entry.kind === "plan") {
+      const p = entry.item;
+      seenIds.add(p.id);
+      return renderPlanBanner(
+        p.id,
+        p.entries,
+        structureDirty || !dirtyItems || dirtyItems.has(p.id),
+      );
+    }
+    if (entry.kind === "user") {
+      const u = entry.item;
+      seenIds.add(u.id);
+      const itemDirty = structureDirty || !dirtyItems || dirtyItems.has(u.id);
+      let el = plainEls.get(u.id);
+      const isNew = !el;
+      if (!el) {
+        el = createElement(doc, "div", "aui-msg aui-msg--user");
+        el.dataset["role"] = "user";
+        plainEls.set(u.id, el);
+      }
+      if (isNew || itemDirty) {
+        el.replaceChildren();
+        if (u.attachments && u.attachments.length > 0) {
+          const strip = createElement(doc, "div", "aui-msg__attachments");
+          for (const att of u.attachments) {
+            if (att.previewUrl) {
+              const img = createElement(doc, "img", "aui-msg__thumb");
+              img.src = att.previewUrl;
+              img.alt = att.name;
+              strip.appendChild(img);
+            } else {
+              const chip = createElement(doc, "span", "aui-msg__file-chip");
+              chip.append(
+                createIcon({
+                  name: att.kind === "file" ? "file" : "image",
+                  doc,
+                  size: 14,
+                }),
+                createElement(doc, "span", "aui-msg__file-name", att.name),
+                createElement(
+                  doc,
+                  "span",
+                  "aui-msg__file-size",
+                  formatCompactAttachmentBytes(att.byteLength),
+                ),
+              );
+              strip.appendChild(chip);
+            }
+          }
+          if (strip.childElementCount > 0) el.appendChild(strip);
+        }
+        if (u.text.length > 0) {
+          el.appendChild(createElement(doc, "div", "aui-msg__bubble", u.text));
+          const footer = createElement(doc, "footer", "aui-msg__footer");
+          if (turn?.startedAt !== undefined) {
+            footer.appendChild(createTimestampEl(turn.startedAt));
+          }
+          footer.appendChild(buildCopyButton(() => u.text));
+          el.appendChild(footer);
+        }
+      }
+      return el;
+    }
+    const msg = entry.item;
+    seenIds.add(msg.id);
+    const itemDirty = structureDirty || !dirtyItems || dirtyItems.has(msg.id);
+    let mdEntry = mdViews.get(msg.id);
+    const isNew = !mdEntry;
+    if (!mdEntry) {
+      const root = createElement(doc, "div", "aui-msg aui-msg--assistant");
+      root.dataset["role"] = "assistant";
+      const body = createElement(doc, "div");
+      root.appendChild(body);
+      mdEntry = { root, body, view: mountMdView(body) };
+      mdViews.set(msg.id, mdEntry);
+    }
+    if (isNew || itemDirty) {
+      mdEntry.view.updateText(msg.text, !msg.streaming, msg.contentRevision);
+    }
+    return mdEntry.root;
+  };
+
+  /**
+   * @param {SessionSnapshot | null} session
+   * @param {ConnectionPhase} connPhase
+   * @param {readonly SessionSummarySnapshot[]} summaries
+   * @param {SessionKey | null} activeKey
+   * @param {ReadonlySet<string>} [dirtyItems]
+   * @param {boolean} [sessionChromeDirty]
+   * @returns {void}
+   */
+  const renderActiveSession = (
+    session,
+    connPhase,
+    summaries,
+    activeKey,
+    dirtyItems,
+    sessionChromeDirty = true,
+  ) => {
+    const switched = currentSessionKey !== (session?.sessionKey ?? null);
+    const previousTurn = latestSessionSnapshot?.turns.at(-1);
+    if (switched) {
+      liveStatus.textContent = "";
+      lastAnnouncedInteractionId = null;
+      clearRenderedMaps();
+      interactionsHost.replaceChildren();
+      prevInteractionCount = 0;
+    }
+    latestSessionSnapshot = session;
+    currentSessionKey = session?.sessionKey ?? null;
+    syncSessionDropdown(summaries, activeKey);
+
+    reconnectBtn.hidden = !(options.onReconnect && connPhase === "error");
+
+    if (!session) {
+      phaseBadge.textContent = labels?.connectionLabel
+        ? labels.connectionLabel(connPhase)
+        : connPhase;
+      phaseBadge.dataset["status"] = connPhase;
+      resetBtn.hidden = true;
+      clearRenderedMaps();
+      syncConfigControls(null);
+      for (const el of noticeBanners.values()) el.remove();
+      noticeBanners.clear();
+      earlierNoticesItems = [];
+      earlierNoticesDetails.hidden = true;
+      earlierNoticesDetails.open = false;
+      streamColumn.replaceChildren();
+      emptyHero.hidden = false;
+      liveStatus.textContent = "";
+      lastAnnouncedInteractionId = null;
+      interactionsHost.replaceChildren();
+      prevInteractionCount = 0;
+      turnNavigator.update([]);
+      presentation?.update(stageEl, null);
+      composer.sync(null, null);
+      return;
+    }
+
+    const connectionLost =
+      connPhase === "error" || connPhase === "reconnecting";
+    phaseBadge.textContent = connectionLost
+      ? (labels?.connectionLabel?.(connPhase) ??
+        DEFAULT_CONNECTION_LABELS[connPhase] ??
+        connPhase)
+      : (labels?.phaseLabel?.(session.phase) ??
+        DEFAULT_PHASE_LABELS[session.phase] ??
+        session.phase);
+    phaseBadge.dataset["status"] = connectionLost ? connPhase : session.phase;
+    resetBtn.hidden = !(
+      options.onResetSession &&
+      (session.phase === "cancelling" || session.phase === "error")
+    );
+
+    if (!dirtyItems || sessionChromeDirty) {
+      syncConfigControls(session);
+      syncNotices(session.notices, session.turns.length > 0);
+    }
+
+    const projection = projectSessionTurns(session, projectionCache);
+    emptyHero.hidden =
+      session.items.length > 0 || session.pendingInteractions.length > 0;
+
+    // Structural flushes also cover prompts and notices. Reconcile membership
+    // below, but only refresh the contents of changed transcript items.
+    const structureDirty = switched || !dirtyItems;
+    const latest = session.turns.at(-1);
+    const outcomes = {
+      completed: labels?.turnCompleted ?? "Turn completed",
+      failed: labels?.turnFailed ?? "Turn failed",
+      cancelled: labels?.turnCancelled ?? "Turn cancelled",
+    };
+    if (!structureDirty && latest) {
+      const started = latest.turnId !== previousTurn?.turnId;
+      if (latest.status === "running" || latest.status === "dispatched") {
+        if (started)
+          liveStatus.textContent = labels?.turnStarted ?? "Turn started";
+      } else if (started || latest.status !== previousTurn?.status) {
+        liveStatus.textContent = outcomes[latest.status];
+      }
+    }
+    /** @type {Set<string>} */
+    const seenIds = new Set();
+    /** @type {Set<string>} */
+    const seenTurnKeys = new Set();
+    /** @type {Set<string>} */
+    const seenGroupKeys = new Set();
+    /** @type {Set<string>} */
+    const seenSettledIds = new Set();
+    /** @type {HTMLElement[]} */
+    const topColumnNodes = [];
+
+    for (const lead of projection.leadingEntries) {
+      if (lead.kind === "notice") continue;
+      topColumnNodes.push(
+        renderTurnEntry(
+          lead,
+          null,
+          dirtyItems,
+          structureDirty,
+          seenIds,
+          seenGroupKeys,
+        ),
+      );
+    }
+
+    /** @type {Extract< (typeof session.items)[number], { readonly kind: "plan" } >["entries"]} */
+    let latestPlanEntries = [];
+    for (let idx = session.items.length - 1; idx >= 0; idx -= 1) {
+      const candidate = session.items[idx];
+      if (candidate?.kind === "plan") {
+        latestPlanEntries = candidate.entries;
+        break;
+      }
+    }
+
+    /** @type {Map<string, import("../vendor/pretty-aui/session/interaction.js").SettledInteractionItem[]>} */
+    const settledByTurn = new Map();
+    const lastTurnId = projection.turns.at(-1)?.turnId;
+    for (const rec of session.settledInteractions) {
+      const id = rec.turnId ?? lastTurnId;
+      if (id === undefined) continue;
+      const bucket = settledByTurn.get(id);
+      if (bucket) bucket.push(rec);
+      else settledByTurn.set(id, [rec]);
+    }
+    for (const turn of projection.turns) {
+      seenTurnKeys.add(turn.turnId);
+      let mounted = turnEls.get(turn.turnId);
+      if (!mounted) {
+        mounted = { root: createElement(doc, "div", "aui-turn") };
+        mounted.root.dataset["turnId"] = turn.turnId;
+        turnEls.set(turn.turnId, mounted);
+      }
+      const turnEl = mounted.root;
+      /** @type {HTMLElement[]} */
+      const orderedChildren = [];
+      /** @type {HTMLElement[]} */
+      const controlled = [];
+      /** @type {(typeof turn.assistantMessages)[number] | undefined} */
+      let closing;
+      for (let idx = turn.assistantMessages.length - 1; idx >= 0; idx -= 1) {
+        const reply = turn.assistantMessages[idx];
+        if (reply?.text.trim()) {
+          closing = reply;
+          break;
+        }
+      }
+      const settled =
+        turn.status === "completed" ||
+        turn.status === "cancelled" ||
+        turn.status === "failed";
+      turnEl.dataset["turnSettled"] = String(settled);
+      const fold =
+        turn.status === "completed" &&
+        !turn.hasPendingInteraction &&
+        turn.userMessages.length <= 1 &&
+        !turn.processGroups.some((group) => group.hasFailure) &&
+        !presentation?.work.expandTools;
+      const duration =
+        turn.status === "completed" && turn.durationMs !== undefined
+          ? formatTurnDurationLabel(turn.durationMs)
+          : "";
+      for (const entry of turn.entries) {
+        const node = renderTurnEntry(
+          entry,
+          turn,
+          dirtyItems,
+          structureDirty,
+          seenIds,
+          seenGroupKeys,
+        );
+        if (
+          fold &&
+          (entry.kind === "process-group" ||
+            (presentation?.work.foldReplies &&
+              entry.kind === "assistant" &&
+              entry.item !== closing))
+        ) {
+          if (!node.id) node.id = `aui-process-${++nextProcessId}`;
+          controlled.push(node);
+        } else {
+          node.hidden = false;
+        }
+        orderedChildren.push(node);
+      }
+      if (controlled.length) {
+        const button = (mounted.processButton ??= createElement(
+          doc,
+          "button",
+          "aui-turn__process",
+        ));
+        button.type = "button";
+        const expanded =
+          button.getAttribute("aria-expanded") === "true" ||
+          controlled.some((node) => {
+            const group = groupDoms.get(node.dataset["groupKey"] ?? "");
+            return (
+              node.contains(doc.activeElement) ||
+              (group?.userToggled && group.details.open)
+            );
+          });
+        button.setAttribute("aria-expanded", String(expanded));
+        button.setAttribute(
+          "aria-controls",
+          controlled.map((node) => node.id).join(" "),
+        );
+        const label = duration || labels?.turnSteps || "Work details";
+        button.ariaLabel = [labels?.turnSteps ?? "Work details", duration]
+          .filter(Boolean)
+          .join(" · ");
+        if (button.textContent !== label) button.textContent = label;
+        /**
+         * @param {boolean} open
+         */
+        const showWork = (open) => {
+          button.setAttribute("aria-expanded", String(open));
+          for (const node of controlled) {
+            node.hidden = !open;
+            if (!open && node.dataset["groupKey"]) {
+              const g = groupDoms.get(node.dataset["groupKey"]);
+              if (g) {
+                g.details.open = false;
+                g.userToggled = false;
+              }
+            }
+          }
+        };
+        showWork(expanded);
+        button.onclick = () => {
+          const open = button.getAttribute("aria-expanded") !== "true";
+          showWork(open);
+        };
+        orderedChildren.splice(
+          orderedChildren.indexOf(/** @type {HTMLElement} */ (controlled[0])),
+          0,
+          button,
+        );
+      }
+      for (const rec of settledByTurn.get(turn.turnId) ?? []) {
+        seenSettledIds.add(rec.id);
+        let sEl = settledEls.get(rec.id);
+        if (!sEl) {
+          sEl = createSettledInteractionCard({
+            doc,
+            record: rec,
+            ...(labels ? { labels } : {}),
+          });
+          settledEls.set(rec.id, sEl);
+        }
+        orderedChildren.push(sEl);
+      }
+
+      if (turn.status === "cancelled" || turn.status === "failed") {
+        const outcome = (mounted.outcome ??= createElement(
+          doc,
+          "p",
+          "aui-turn__outcome",
+        ));
+        const message = [
+          outcomes[turn.status],
+          turn.diagnostic || turn.stopReason,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (outcome.textContent !== message) outcome.textContent = message;
+        orderedChildren.push(outcome);
+      }
+      const truncInfo = session.truncatedTurnOutputs?.[turn.turnId];
+      if (truncInfo && options.onLoadMoreTurnOutput) {
+        const targetTurnId = turn.turnId;
+        const loadMoreBtn = (mounted.loadMoreButton ??= (() => {
+          const b = createElement(
+            doc,
+            "button",
+            "aui-btn aui-btn--ghost aui-turn__load-more",
+          );
+          b.type = "button";
+          b.addEventListener("click", () => {
+            if (bag.isDestroyed || loadingMoreTurnIds.has(targetTurnId)) return;
+            const latestSnap = latestSessionSnapshot;
+            const latestInfo = latestSnap?.truncatedTurnOutputs?.[targetTurnId];
+            if (!latestSnap || !latestInfo || !options.onLoadMoreTurnOutput)
+              return;
+            loadingMoreTurnIds.add(targetTurnId);
+            b.disabled = true;
+            b.textContent = labels?.loadingOutput ?? "Loading…";
+            const prependAnchor = scroller.capturePrependAnchor();
+            void Promise.resolve(
+              options.onLoadMoreTurnOutput(
+                latestSnap.sessionKey,
+                targetTurnId,
+                latestInfo.nextByteOffset,
+              ),
+            )
+              .then(() => {
+                if (!bag.isDestroyed) {
+                  viewHandle.flushNow();
+                  scroller.restorePrependAnchor(prependAnchor);
+                }
+              })
+              .finally(() => {
+                loadingMoreTurnIds.delete(targetTurnId);
+                if (!bag.isDestroyed && b.isConnected) {
+                  b.disabled = false;
+                  b.textContent = labels?.loadMoreOutput ?? "Load more";
+                }
+              });
+          });
+          return b;
+        })());
+        const isBusy = loadingMoreTurnIds.has(targetTurnId);
+        loadMoreBtn.disabled = isBusy;
+        loadMoreBtn.textContent = isBusy
+          ? (labels?.loadingOutput ?? "Loading…")
+          : (labels?.loadMoreOutput ?? "Load more");
+        orderedChildren.push(loadMoreBtn);
+      }
+
+      if (settled && closing) {
+        const tail = (mounted.tail ??= createElement(
+          doc,
+          "footer",
+          "aui-msg__footer aui-turn__tail",
+        ));
+        const label = controlled.length ? "" : duration;
+        if (
+          mounted.closingText !== closing.text ||
+          mounted.tailTimestamp !== turn.completedAt ||
+          mounted.tailLabel !== label
+        ) {
+          mounted.closingText = closing.text;
+          mounted.tailTimestamp = turn.completedAt;
+          mounted.tailLabel = label;
+          const text = closing.text;
+          tail.replaceChildren(buildCopyButton(() => text));
+          if (turn.completedAt !== undefined)
+            tail.append(createTimestampEl(turn.completedAt));
+          if (label)
+            tail.append(createElement(doc, "span", "aui-msg__duration", label));
+        }
+        orderedChildren.push(tail);
+      }
+      reconcileChildren(turnEl, orderedChildren);
+      topColumnNodes.push(turnEl);
+    }
+    reconcileChildren(streamColumn, topColumnNodes);
+    for (const [btn, dispose] of copyBindings) {
+      if (!streamColumn.contains(btn)) {
+        dispose();
+        copyBindings.delete(btn);
+      }
+    }
+
+    /**
+     * @template V
+     * @param {Map<string, V>} m
+     * @param {Set<string>} keep
+     * @param {(v: V) => void} rm
+     */
+    const pruneMap = (
+      m,
+      keep,
+      rm,
+    ) => {
+      for (const [id, v] of m) {
+        if (!keep.has(id)) {
+          rm(v);
+          m.delete(id);
+        }
+      }
+    };
+    pruneMap(plainEls, seenIds, (el) => el.remove());
+    pruneMap(mdViews, seenIds, (e) => {
+      e.view.destroy();
+      e.root.remove();
+    });
+    pruneMap(toolViews, seenIds, (tc) => tc.destroy());
+    pruneMap(groupDoms, seenGroupKeys, (g) => {
+      g.scroller?.destroy();
+      clearTimeout(g.titleTimer);
+      g.details.remove();
+    });
+    pruneMap(settledEls, seenSettledIds, (el) => el.remove());
+    pruneMap(turnEls, seenTurnKeys, (turn) => turn.root.remove());
+
+    streamEl.dataset["hasRail"] = String(projection.railItems.length > 1);
+    streamEl.hidden =
+      presentation?.update(stageEl, session, projection) ?? false;
+    turnNavigator.update(
+      streamEl.hidden ? [] : projection.railItems,
+      session.activeTurnId,
+    );
+
+    const hadFocusInInteractions = interactionsHost.contains(doc.activeElement);
+    /** @type {Set<string>} */
+    const seenInteractionIds = new Set();
+    /** @type {{ readonly el: HTMLElement; readonly type: string; readonly title: string; readonly timed: boolean; } | null} */
+    let newestInteraction = null;
+    for (const interaction of session.pendingInteractions) {
+      seenInteractionIds.add(interaction.id);
+      const existing = interactionEls.get(interaction.id);
+      if (existing) {
+        existing.update(interaction);
+        continue;
+      }
+      const targetSessionKey = session.sessionKey;
+      const targetInteractionId = interaction.id;
+      const card = createInteractionCard({
+        doc,
+        interaction,
+        ...(labels !== undefined ? { labels } : {}),
+        onPauseTimer: () =>
+          !bag.isDestroyed &&
+          store.pauseInteractionTimer(targetSessionKey, targetInteractionId),
+        onResumeTimer: () =>
+          !bag.isDestroyed &&
+          store.resumeInteractionTimer(targetSessionKey, targetInteractionId),
+        onHoldTimer: () =>
+          !bag.isDestroyed &&
+          store.holdInteractionTimer(targetSessionKey, targetInteractionId),
+        onResolve: (resolution) =>
+          !bag.isDestroyed &&
+          store.respondInteraction({
+            sessionKey: targetSessionKey,
+            interactionId: targetInteractionId,
+            resolution,
+          }),
+      });
+      interactionEls.set(interaction.id, card);
+      const el = card.element;
+      interactionsHost.appendChild(el);
+      newestInteraction = {
+        el,
+        type: interaction.type,
+        timed: interaction.deadlineAtMs !== undefined,
+        title:
+          interaction.type === "elicitation"
+            ? interaction.message
+            : interaction.title,
+      };
+    }
+    pruneMap(interactionEls, seenInteractionIds, (card) => card.destroy());
+
+    // Drain oldest queued prompt automatically when session returns to idle and composer is empty
+    if (
+      options.enablePromptQueue !== false &&
+      connPhase === "connected" &&
+      session.phase === "idle" &&
+      !session.composer.recoverableSubmission &&
+      !session.composer.pendingConfigIds.length &&
+      session.composer.queuedPrompts.length > 0 &&
+      !session.composer.locked &&
+      session.composer.text.length === 0 &&
+      session.composer.attachments.length === 0
+    ) {
+      const nextQueued = session.composer.queuedPrompts[0];
+      if (
+        nextQueued &&
+        store.composer.restoreQueuedPrompt(session.sessionKey, nextQueued.id)
+      ) {
+        composer.textarea.value = nextQueued.text;
+        options.onSend(session.sessionKey);
+        return;
+      }
+    }
+
+    composer.sync(session.composer, session.phase, {
+      canSend: !connectionLost,
+      canSteer: Boolean(session.canSteer),
+      activeTurnId: session.activeTurnId,
+      commands: session.commands,
+      planEntries: latestPlanEntries,
+      ...(session.usage !== undefined ? { usage: session.usage } : {}),
+      ...(session.contextOccupancy !== undefined
+        ? { contextOccupancy: session.contextOccupancy }
+        : {}),
+    });
+
+    const isPanelActiveForFocus = () =>
+      !container.closest("[hidden]") && !doc.querySelector("dialog[open]");
+    if (newestInteraction) {
+      const latestPendingId =
+        session.pendingInteractions[session.pendingInteractions.length - 1]
+          ?.id ?? null;
+      const isNewlyAnnounced = latestPendingId !== lastAnnouncedInteractionId;
+      if (isNewlyAnnounced) {
+        lastAnnouncedInteractionId = latestPendingId;
+        liveStatus.textContent =
+          newestInteraction.title.length > 160
+            ? newestInteraction.title.slice(0, 159) + "…"
+            : newestInteraction.title;
+      }
+      if (
+        (isNewlyAnnounced || prevInteractionCount === 0) &&
+        !newestInteraction.timed &&
+        isPanelActiveForFocus()
+      ) {
+        if (newestInteraction.type === "permission") {
+          newestInteraction.el.focus();
+        } else {
+          const firstField = /** @type {HTMLElement | null} */ (newestInteraction.el.querySelector(
+            "input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)",
+          ));
+          (firstField ?? newestInteraction.el).focus();
+        }
+      }
+    } else if (prevInteractionCount > 0 && seenInteractionIds.size === 0) {
+      lastAnnouncedInteractionId = null;
+      if (
+        (hadFocusInInteractions || doc.activeElement === doc.body) &&
+        isPanelActiveForFocus()
+      ) {
+        composer.textarea.focus();
+      }
+    }
+    prevInteractionCount = seenInteractionIds.size;
+    scroller.notifyContentGrew();
+  };
+
+  const refreshPresentation = (resetWork = false) => {
+    if (resetWork) {
+      for (const t of turnEls.values())
+        t.processButton?.setAttribute("aria-expanded", "false");
+      for (const g of groupDoms.values()) g.userToggled = false;
+    }
+    if (store.activeSessionKey) {
+      renderActiveSession(
+        store.getSessionSnapshot(store.activeSessionKey),
+        store.connectionPhase,
+        store.getSessionSummaries(),
+        store.activeSessionKey,
+      );
+    }
+  };
+
+  const viewHandle = store.attachView({
+    scope: { kind: "active-session" },
+    sink: {
+      onHydrate(session, storeHeader) {
+        const summaries = storeHeader.sessionSummaries;
+        clearRenderedMaps();
+        earlierNoticesDetails.open = false;
+        prevInteractionCount = 0;
+        streamColumn.replaceChildren();
+        interactionsHost.replaceChildren();
+        renderActiveSession(
+          session,
+          storeHeader.connectionPhase,
+          summaries,
+          storeHeader.activeSessionKey,
+        );
+        scroller.pinToBottom();
+      },
+      onFlush(batch) {
+        const switched = currentSessionKey !== batch.activeSessionKey;
+        renderActiveSession(
+          batch.session,
+          batch.connectionPhase,
+          batch.sessionSummaries,
+          batch.activeSessionKey,
+          batch.dirtyItems,
+          batch.sessionChromeDirty,
+        );
+        if (switched) scroller.pinToBottom();
+      },
+    },
+  });
+  bag.add(() => viewHandle.detach());
+
+  return {
+    root: container,
+    topbar,
+    actionsHost: composer.actionsHost,
+    flushNow: () => viewHandle.flushNow(),
+    focusComposer: () => composer.textarea.focus(),
+    refreshPresentation,
+    destroy: () => {
+      bag.destroy();
+      clearRenderedMaps();
+      configControls.clear();
+      noticeBanners.clear();
+      container.replaceChildren();
+    },
+  };
+}

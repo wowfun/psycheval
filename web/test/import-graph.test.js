@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -70,4 +73,32 @@ test("global-shell does not statically import the Copilot runtime", () => {
   const graph = staticGraph("modules/global-shell.js");
   assert.equal(graph.has("modules/acp-client.js"), false);
   assert.equal([...graph].some(path => path.startsWith("vendor/pretty-aui/")), false);
+});
+
+test("Copilot ships only its connected recipes and omits trajectory and HTTP dependencies", () => {
+  const graph = staticGraph("modules/acp-client.js");
+  assert.ok(graph.has("ui/chat-panel.js"));
+  for (const file of readdirSync(resolve(WEB_ROOT, "ui")).filter(file => file.endsWith(".js"))) {
+    assert.ok(graph.has(`ui/${file}`), file);
+  }
+  for (const path of ["styles/workbench.css", "styles/trajectory.css", "styles/segmented-control.css", "vendor/pretty-aui/session/trajectory.js", "vendor/pretty-aui/acp/http.js"]) {
+    assert.equal(existsSync(resolve(WEB_ROOT, path)), false, path);
+  }
+});
+
+test("vendor sync rejects a modified CLI before execution", t => {
+  const dir = mkdtempSync(resolve(tmpdir(), "peval-cli-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["bin", "dist"]) mkdirSync(resolve(dir, name));
+  const pin = JSON.parse(readFileSync(new URL("../../scripts/pretty-aui.lock.json", import.meta.url)));
+  assert.match(pin.sha256, /^[a-f0-9]{64}$/);
+  writeFileSync(resolve(dir, "package.json"), JSON.stringify({ name: "pretty-aui", version: pin.version }));
+  for (const name of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) writeFileSync(resolve(dir, name), "");
+  const cli = resolve(dir, "bin/pretty-aui.mjs");
+  writeFileSync(cli, 'throw new Error("CLI executed")');
+  const script = fileURLToPath(new URL("../../scripts/vendor-pretty-aui.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, cli, "--check"], {encoding: "utf8"});
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /SHA-256 mismatch/);
+  assert.doesNotMatch(result.stderr, /CLI executed/);
 });

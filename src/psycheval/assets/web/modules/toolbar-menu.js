@@ -3,6 +3,18 @@ const OPEN_SUBMENU_DETAILS_SELECTOR = SUBMENU_DETAILS_SELECTOR.split(",").map(se
 const boundDocuments = new WeakSet();
 const boundMenus = new WeakSet();
 
+function createToolbarMenu(label) {
+  const menu = document.createElement("details");
+  menu.className = "toolbar-menu";
+  const trigger = document.createElement("summary");
+  trigger.className = "action-button compact";
+  trigger.textContent = label;
+  const panel = document.createElement("div");
+  panel.className = "toolbar-menu-panel";
+  menu.append(trigger, panel);
+  return { menu, trigger, panel };
+}
+
 function positionToolbarMenu(menu) {
   const panel = menu.querySelector(".toolbar-menu-panel");
   if (!panel) return;
@@ -50,4 +62,4 @@ function bindToolbarMenus(root) {
   });
 }
 
-export { bindToolbarMenus, closeOpenSubmenus, SUBMENU_DETAILS_SELECTOR, OPEN_SUBMENU_DETAILS_SELECTOR };
+export { createToolbarMenu, bindToolbarMenus, closeOpenSubmenus, SUBMENU_DETAILS_SELECTOR, OPEN_SUBMENU_DETAILS_SELECTOR };

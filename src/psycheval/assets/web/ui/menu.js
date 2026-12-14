@@ -7,7 +7,7 @@ import { getOwnerDocument } from "../vendor/pretty-aui/core/dom.js";
 import { bindMenuBehavior } from "../vendor/pretty-aui/core/overlays.js";
 
 /**
- * @typedef {{ readonly id: string; readonly label: string; }} MenuEntryDescriptor
+ * @typedef {| { readonly kind?: "action"; readonly id: string; readonly label: string; readonly disabled?: boolean; readonly checked?: boolean; } | { readonly kind: "link"; readonly id: string; readonly label: string; readonly href: string; } | { readonly kind: "separator" }} MenuEntryDescriptor
  */
 
 /**
@@ -16,11 +16,35 @@ import { bindMenuBehavior } from "../vendor/pretty-aui/core/overlays.js";
  */
 export function mountMenu(options) {
   options.menu.classList.add("aui-root", "aui-menu");
-  return bindMenuBehavior(options);
+  if (options.backdrop || options.sheetOnCoarsePointer === false) {
+    return bindMenuBehavior(options);
+  }
+  const doc = getOwnerDocument(options.menu);
+  const backdrop = doc.createElement("div");
+  backdrop.className = "aui-root aui-sheet-backdrop";
+  backdrop.hidden = true;
+  if (options.menu.parentNode) {
+    options.menu.before(backdrop);
+  } else {
+    (options.trigger.closest("dialog") ?? doc.body).appendChild(backdrop);
+  }
+  const behavior = bindMenuBehavior({ ...options, backdrop });
+  return {
+    get isOpen() {
+      return behavior.isOpen;
+    },
+    open: behavior.open,
+    close: behavior.close,
+    toggle: behavior.toggle,
+    destroy() {
+      behavior.destroy();
+      backdrop.remove();
+    },
+  };
 }
 
 /**
- * @typedef {Omit<MenuBehaviorOptions, "menu" | "onSelect"> & { readonly items: readonly MenuEntryDescriptor[]; readonly onAction?: (id: string, element: HTMLElement) => void; }} CreateMenuOptions
+ * @typedef {Omit< MenuBehaviorOptions, "menu" | "onSelect" > & { readonly items: readonly MenuEntryDescriptor[]; readonly onAction?: (id: string, element: HTMLElement) => void; }} CreateMenuOptions
  */
 
 /**
@@ -39,18 +63,41 @@ export function createMenu(options) {
   menu.hidden = true;
 
   for (const item of options.items) {
+    if (item.kind === "separator") {
+      const hr = doc.createElement("hr");
+      hr.className = "aui-menu__separator";
+      hr.setAttribute("aria-hidden", "true");
+      menu.appendChild(hr);
+      continue;
+    }
+    if (item.kind === "link") {
+      const a = doc.createElement("a");
+      a.className = "aui-menu__item";
+      a.href = item.href;
+      a.dataset["menuId"] = item.id;
+      a.setAttribute("role", "menuitem");
+      a.textContent = item.label;
+      menu.appendChild(a);
+      continue;
+    }
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "aui-menu__item";
     btn.dataset["menuId"] = item.id;
-    btn.setAttribute("role", "menuitem");
     btn.textContent = item.label;
+    if (item.disabled) btn.disabled = true;
+    if (item.checked !== undefined) {
+      btn.setAttribute("role", "menuitemcheckbox");
+      btn.setAttribute("aria-checked", String(item.checked));
+    } else {
+      btn.setAttribute("role", "menuitem");
+    }
     menu.appendChild(btn);
   }
 
   const mountHost = options.trigger.closest("dialog") ?? doc.body;
   mountHost.appendChild(menu);
-  const behavior = bindMenuBehavior({
+  const behavior = mountMenu({
     ...options,
     menu,
     onSelect: (el) => {

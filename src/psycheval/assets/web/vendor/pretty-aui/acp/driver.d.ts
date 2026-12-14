@@ -1,5 +1,6 @@
 
-import { type ContentBlock, type ConversationStore, type ConversationStoreOptions, type SessionKey, type TurnSubmission } from "../session.js";
+import { type SessionKey } from "../session/composer.js";
+import { type ContentBlock, type ConversationStore, type ConversationStoreOptions, type TurnSubmission } from "../session/store.js";
 import { type AcpConnector, type AcpProtocolPolicy, type AcpProtocolVersion } from "./transport.js";
 export declare const DEFAULT_CANCEL_ACK_TIMEOUT_MS = 15000;
 export interface AcpClientInfo {
@@ -81,7 +82,9 @@ export interface AcpController {
     readonly capabilities: AcpCapabilities;
     readonly promptCapabilities: AcpPromptCapabilities;
     connect(): Promise<void>;
-    reconnect(): Promise<void>;
+    reconnect(options?: {
+        readonly preserveSessions?: boolean;
+    }): Promise<void>;
     newSession(options?: AcpSessionOptions, select?: boolean): Promise<SessionKey>;
     openSession(remoteSessionId: string, options?: AcpSessionOptions & {
         readonly history?: "all" | "none";

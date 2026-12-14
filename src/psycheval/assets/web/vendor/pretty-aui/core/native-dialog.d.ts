@@ -1,4 +1,4 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 import type { LayerDismissReason } from "./layers.js";
 /** @internal Shared template hydration + movable-content placeholder manager for dialog binders. */
 export declare function createDialogContentSlot(doc: Document, host: HTMLElement, template?: HTMLTemplateElement | null, movableContent?: HTMLElement | null): {
@@ -27,7 +27,7 @@ export interface NativeDialogBehaviorOptions {
 }
 /**
  * Lightweight native `<dialog>` binder leveraging browser top-layer modal focus trapping
- * while coordinating nested layer Escape, press+release backdrop dismissal, and movable content restoration.
- * Imports only `./dom.js` so native-dialog hosts do not pull in positioning, focus-trap, layer, or scroll-lock code.
+ * while coordinating nested layer Escape, press+release backdrop dismissal, portal theme mirroring, and movable content restoration.
+ * Imports only `./dom-base.js` and `./portal-theme.js` so native-dialog hosts do not pull in positioning, focus-trap, layer, or scroll-lock code.
  */
 export declare function bindNativeDialog(options: NativeDialogBehaviorOptions): DialogBehaviorHandle;

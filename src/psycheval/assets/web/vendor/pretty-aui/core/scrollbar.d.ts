@@ -1,4 +1,4 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 export interface ScrollbarCompensationOptions {
     scrollContainer: HTMLElement;
     target?: HTMLElement;

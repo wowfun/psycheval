@@ -68,6 +68,7 @@ function createSidebarController(options) {
     minWorkspaceWidth = 360,
     defaultWidth,
     resizeLabel,
+    shareActiveWidth = false,
     onRequestClose,
     onResize = () => {},
     document: documentRef = document,
@@ -143,14 +144,18 @@ function createSidebarController(options) {
     if (open && activeBySide.get(side) === controller) {
       documentRef.documentElement?.style?.setProperty(`--workspace-${side}-sidebar-width`, `${effective}px`);
     }
+    updateHandle(shareActiveWidth ? widthOwner().currentWidth() : effective);
+    onResize(effective);
+    return effective;
+  }
+
+  function updateHandle(effective) {
     const handle = getRoot()?.querySelector?.("[data-sidebar-resize]");
     if (handle) {
       handle.setAttribute("aria-valuemin", String(minWidth));
       handle.setAttribute("aria-valuemax", String(maximumWidth()));
       handle.setAttribute("aria-valuenow", String(effective));
     }
-    onResize(effective);
-    return effective;
   }
 
   function setWidth(width) {
@@ -158,6 +163,16 @@ function createSidebarController(options) {
     preferredWidth = next;
     saveWidth(next);
     return applyWidth(next);
+  }
+
+  function widthOwner() {
+    return (shareActiveWidth && activeBySide.get(side)) || controller;
+  }
+
+  function resizeTo(width) {
+    const owner = widthOwner();
+    const effective = owner.setWidth(width);
+    if (owner !== controller) updateHandle(effective);
   }
 
   function ensureHandle(target) {
@@ -197,11 +212,17 @@ function createSidebarController(options) {
     event.preventDefault();
     finishResize();
     const pointerId = event.pointerId;
+    const startWidth = widthOwner().currentWidth();
     const move = moveEvent => {
       if (pointerId !== undefined && moveEvent.pointerId !== undefined && moveEvent.pointerId !== pointerId) return;
       const clientX = Number(moveEvent.clientX);
       if (!Number.isFinite(clientX)) return;
-      setWidth(side === "left" ? clientX : viewportWidth(documentRef, windowRef) - clientX);
+      if (shareActiveWidth) {
+        const delta = clientX - event.clientX;
+        resizeTo(startWidth + (side === "left" ? delta : -delta));
+      } else {
+        setWidth(side === "left" ? clientX : viewportWidth(documentRef, windowRef) - clientX);
+      }
     };
     const finish = finishEvent => finishResize(finishEvent);
     resizing = { handle, pointerId, move, finish };
@@ -223,6 +244,12 @@ function createSidebarController(options) {
     startResize(event, handle);
   }
 
+  function onFocusIn(event) {
+    if (shareActiveWidth && event.target?.matches?.("[data-sidebar-resize]")) {
+      updateHandle(widthOwner().currentWidth());
+    }
+  }
+
   function onKeyDown(event) {
     const handle = event.target?.closest?.("[data-sidebar-resize]");
     if (!handle || !mountedRoot?.contains(handle)) return;
@@ -232,7 +259,7 @@ function createSidebarController(options) {
     if (!direction) return;
     event.preventDefault();
     const step = event.shiftKey ? SIDEBAR_KEYBOARD_STEP * 3 : SIDEBAR_KEYBOARD_STEP;
-    setWidth(currentWidth() + direction * step);
+    resizeTo(widthOwner().currentWidth() + direction * step);
   }
 
   function onClick(event) {
@@ -249,11 +276,13 @@ function createSidebarController(options) {
       if (mountedRoot) {
         mountedRoot.removeEventListener("pointerdown", onPointerDown);
         mountedRoot.removeEventListener("keydown", onKeyDown);
+        mountedRoot.removeEventListener("focusin", onFocusIn);
         mountedRoot.removeEventListener("click", onClick);
       }
       mountedRoot = target;
       mountedRoot.addEventListener("pointerdown", onPointerDown);
       mountedRoot.addEventListener("keydown", onKeyDown);
+      mountedRoot.addEventListener("focusin", onFocusIn);
       mountedRoot.addEventListener("click", onClick);
     }
     target.classList.add("resizable-sidebar");
@@ -340,6 +369,7 @@ function createSidebarController(options) {
     if (mountedRoot) {
       mountedRoot.removeEventListener("pointerdown", onPointerDown);
       mountedRoot.removeEventListener("keydown", onKeyDown);
+      mountedRoot.removeEventListener("focusin", onFocusIn);
       mountedRoot.removeEventListener("click", onClick);
     }
     unregisterResizeController(windowRef, controller);
@@ -347,6 +377,8 @@ function createSidebarController(options) {
   }
 
   const controller = {
+    currentWidth,
+    setWidth,
     close,
     destroy,
     open: show,

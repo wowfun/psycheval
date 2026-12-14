@@ -1,41 +1,104 @@
+import { type SessionErrorCode } from "./errors.js";
+export { SessionError, type SessionErrorCode, type SessionErrorOptions, } from "./errors.js";
 export type SessionKey = string;
-export type SessionErrorCode = "INVALID_CONFIGURATION" | "PROTOCOL_VIOLATION" | "PROTOCOL_VERSION_MISMATCH" | "INITIALIZE_REJECTED" | "CAPABILITY_REQUIRED" | "AUTH_REQUIRED" | "SESSION_REJECTED" | "SESSION_LIMIT_REACHED" | "SESSION_NOT_FOUND" | "SESSION_BUSY" | "SESSION_CANCELLING" | "SESSION_WEDGED" | "TURN_INTERRUPTED" | "CONNECTION_CLOSED" | "RECONNECT_BLOCKED" | "STALE_INTERACTION" | "COMPOSER_LOCKED" | "IMAGE_BUDGET_EXCEEDED" | "INVALID_ATTACHMENT" | "CONTROLLER_DESTROYED";
-export interface SessionErrorOptions {
-    readonly cause?: unknown;
-    readonly phase?: string;
-    readonly protocol?: 1 | 2;
-    readonly retryable?: boolean;
-    readonly accepted?: boolean;
-    readonly completionUnknown?: boolean;
-}
-export declare class SessionError extends Error {
-    readonly code: SessionErrorCode;
-    readonly phase?: string;
-    readonly protocol?: 1 | 2;
-    readonly retryable: boolean;
-    readonly accepted: boolean;
-    readonly completionUnknown: boolean;
-    constructor(code: SessionErrorCode, message: string, options?: SessionErrorOptions);
-}
 export declare const DEFAULT_MAX_SINGLE_IMAGE_BYTES = 8388608;
+export declare const DEFAULT_MAX_SINGLE_FILE_BYTES = 33554432;
 export declare const DEFAULT_MAX_ATTACHMENTS_PER_DRAFT = 8;
 export declare const DEFAULT_MAX_SENT_IMAGE_PREVIEWS = 32;
+export declare const MAX_QUEUED_PROMPTS = 5;
+export declare const MAX_PROMPT_HISTORY = 50;
+export declare const MAX_IMAGE_DIMENSION_PX = 8000;
+export declare const MAX_IMAGE_PIXELS = 16000000;
+export type ComposerAttachmentKind = "image" | "file";
+export declare function isAllowedImageMimeType(mimeType: string): boolean;
+export declare function inferImageMimeFromFilename(fileName: string): string | null;
+export interface ParsedImageHeader {
+    readonly mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+    readonly width: number;
+    readonly height: number;
+}
+export declare function parseImageHeaderDimensions(bytes: Uint8Array): ParsedImageHeader | null;
+export interface ValidateImageAttachmentParams {
+    readonly mimeType: string;
+    readonly byteLength: number;
+    readonly headerBytes?: Uint8Array;
+    readonly base64Length?: number;
+    readonly existingDraftBase64Chars?: number;
+    readonly draftTextChars?: number;
+    readonly maxSingleImageBytes?: number;
+    readonly maxTransportFrameChars?: number;
+}
+export type ImageValidationResult = {
+    readonly ok: true;
+    readonly normalizedMimeType: string;
+    readonly width?: number;
+    readonly height?: number;
+} | {
+    readonly ok: false;
+    readonly code: SessionErrorCode;
+    readonly message: string;
+};
+export declare function validateImageAttachment(params: ValidateImageAttachmentParams): ImageValidationResult;
+export interface ComposerTriggerMatch {
+    readonly kind: "slash" | "reference";
+    readonly query: string;
+    readonly replaceStart: number;
+    readonly replaceEnd: number;
+}
+export declare function scanComposerTrigger(text: string, caretOffset: number): ComposerTriggerMatch | null;
+export declare function applyComposerTriggerReplacement(text: string, trigger: Pick<ComposerTriggerMatch, "replaceStart" | "replaceEnd">, replacement: string): {
+    readonly text: string;
+    readonly caretOffset: number;
+};
+export interface GroupedConfigModelChoice {
+    readonly id: string;
+    readonly name: string;
+    readonly shortName: string;
+    readonly description?: string;
+}
+export interface ConfigModelProviderGroup {
+    readonly provider: string;
+    readonly items: readonly GroupedConfigModelChoice[];
+}
+export declare function isSearchableModelCatalog(count: number): boolean;
+export declare function groupSessionConfigModels(choices: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly description?: string;
+}[]): {
+    readonly searchable: boolean;
+    readonly groups: readonly ConfigModelProviderGroup[];
+};
 export interface ComposerAttachmentInput {
     readonly id?: string;
+    readonly kind?: ComposerAttachmentKind;
     readonly name: string;
     readonly mimeType: string;
     readonly byteLength: number;
+    readonly headerBytes?: Uint8Array;
     readonly dataBase64?: string;
     readonly previewUrl?: string;
+    readonly width?: number;
+    readonly height?: number;
     readonly revokePreview?: () => void;
 }
 export interface ComposerAttachment {
     readonly id: string;
+    readonly kind?: ComposerAttachmentKind;
     readonly name: string;
     readonly mimeType: string;
     readonly byteLength: number;
     readonly dataBase64?: string;
     readonly previewUrl?: string;
+    readonly width?: number;
+    readonly height?: number;
+}
+export interface QueuedPromptItem {
+    readonly id: string;
+    readonly text: string;
+    readonly attachments: readonly ComposerAttachment[];
+    readonly mode: "queue" | "steer";
+    readonly createdAt: number;
 }
 export interface RecoverableSubmission {
     readonly text: string;
@@ -47,10 +110,11 @@ export interface ComposerDraftSnapshot {
     readonly sessionKey: SessionKey;
     readonly text: string;
     readonly attachments: readonly ComposerAttachment[];
+    readonly queuedPrompts: readonly QueuedPromptItem[];
+    readonly pendingConfigIds: readonly string[];
+    readonly optimisticConfigValues: Readonly<Record<string, string | boolean>>;
     readonly draftEpoch: number;
-    readonly editRevision: number;
     readonly locked: boolean;
-    readonly pendingActionCount: number;
     readonly recoverableSubmission: RecoverableSubmission | null;
 }
 export type ComposerActionFn = (context: {
@@ -59,8 +123,10 @@ export type ComposerActionFn = (context: {
 }) => Promise<string | null | undefined>;
 export interface ComposerManagerOptions {
     maxSingleImageBytes?: number;
+    maxSingleFileBytes?: number;
     maxAttachmentsPerDraft?: number;
     maxSentImagePreviews?: number;
+    maxTransportFrameChars?: number;
     isSessionAlive?: (sessionKey: SessionKey) => boolean;
     onDraftChanged?: (sessionKey: SessionKey) => void;
     onSentImageEvicted?: (sessionKey: SessionKey, itemId: string, attachmentId: string) => void;
@@ -71,14 +137,21 @@ export interface ComposerManagerOptions {
 }
 export interface ComposerManager {
     readonly maxSingleImageBytes: number;
+    readonly maxSingleFileBytes: number;
     readonly maxAttachmentsPerDraft: number;
     readonly maxSentImagePreviews: number;
+    readonly maxTransportFrameChars: number | undefined;
+    setMaxTransportFrameChars(chars: number | undefined): void;
     ensureSession(sessionKey: SessionKey): void;
     getSnapshot(sessionKey: SessionKey): ComposerDraftSnapshot;
     setText(sessionKey: SessionKey, nextText: string): void;
+    recallHistory(sessionKey: SessionKey, direction: "previous" | "next"): string | null;
     canAcceptAttachment(sessionKey: SessionKey, meta: {
+        readonly kind?: ComposerAttachmentKind;
         readonly mimeType: string;
         readonly byteLength: number;
+        readonly headerBytes?: Uint8Array;
+        readonly base64Length?: number;
     }): {
         readonly ok: true;
     } | {
@@ -88,6 +161,12 @@ export interface ComposerManager {
     };
     addAttachment(sessionKey: SessionKey, input: ComposerAttachmentInput): ComposerAttachment;
     removeAttachment(sessionKey: SessionKey, attachmentId: string): boolean;
+    enqueueDraft(sessionKey: SessionKey, mode?: "queue" | "steer"): QueuedPromptItem;
+    restoreQueuedPrompt(sessionKey: SessionKey, queueId: string): boolean;
+    dequeueNextPrompt(sessionKey: SessionKey): QueuedPromptItem | null;
+    removeQueuedPrompt(sessionKey: SessionKey, queueId: string): boolean;
+    beginConfigOptionRequest(sessionKey: SessionKey, optionId: string, optimisticValue: string | boolean): number;
+    settleConfigOptionRequest(sessionKey: SessionKey, optionId: string, requestSeq: number): boolean;
     restoreRecoverable(sessionKey: SessionKey): boolean;
     discardRecoverable(sessionKey: SessionKey): void;
     runAction(sessionKey: SessionKey, action: ComposerActionFn): Promise<boolean>;

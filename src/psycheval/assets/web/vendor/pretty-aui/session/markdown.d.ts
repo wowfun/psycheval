@@ -11,6 +11,10 @@ export type MarkdownInlineToken = {
     readonly type: "code";
     readonly text: string;
 } | {
+    readonly type: "math-inline";
+    readonly tex: string;
+    readonly display?: boolean;
+} | {
     readonly type: "strong";
     readonly children: readonly MarkdownInlineToken[];
 } | {
@@ -44,6 +48,11 @@ export type MarkdownBlock = {
     readonly type: "code";
     readonly language: string;
     readonly code: string;
+    readonly closed: boolean;
+} | {
+    readonly id: string;
+    readonly type: "math-block";
+    readonly tex: string;
     readonly closed: boolean;
 } | {
     readonly id: string;
@@ -91,11 +100,15 @@ export type MarkdownPatch = {
 export interface StreamingMarkdownOptions {
     enableWikilinks?: boolean;
     enableFileLinks?: boolean;
+    enableMath?: boolean;
+    isWorkspacePath?: (candidate: string) => boolean;
     idPrefix?: string;
 }
 export interface InlineMarkdownOptions {
     readonly enableWikilinks?: boolean;
     readonly enableFileLinks?: boolean;
+    readonly enableMath?: boolean;
+    readonly isWorkspacePath?: (candidate: string) => boolean;
 }
 export declare function tokenizeInlineMarkdown(text: string, options?: InlineMarkdownOptions): readonly MarkdownInlineToken[];
 export interface StreamingMarkdownBuffer {

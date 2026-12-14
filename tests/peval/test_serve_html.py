@@ -93,12 +93,24 @@ class PevalServeHtmlTests(unittest.TestCase):
 
     def test_workspace_stylesheet_preserves_fragment_order(self) -> None:
         asset_root = Path(__file__).resolve().parents[2] / "src/psycheval/assets"
-        expected = "\n".join(
-            (asset_root / path).read_text(encoding="utf-8")
-            for path in WORKSPACE_STYLESHEET_PARTS
+        stylesheet = load_workspace_stylesheet()
+        offset = 0
+        for path in WORKSPACE_STYLESHEET_PARTS:
+            fragment = (asset_root / path).read_text(encoding="utf-8")
+            self.assertTrue(fragment.strip(), path)
+            offset = stylesheet.index(fragment, offset) + len(fragment)
+        self.assertTrue(stylesheet.startswith("@layer workspace {"))
+        self.assertIn(
+            "\n" + (asset_root / "css/32-acp-client.css").read_text(), stylesheet
         )
-
-        self.assertEqual(load_workspace_stylesheet(), expected)
+        self.assertEqual(
+            {path.name for path in (asset_root / "web/styles").glob("*.css")},
+            {
+                Path(path).name
+                for path in WORKSPACE_STYLESHEET_PARTS
+                if path.startswith("web/styles/")
+            },
+        )
         self.assertFalse((asset_root / "report.css").exists())
         self.assertFalse((asset_root / "report.html").exists())
         self.assertFalse((asset_root / "report_css").exists())
@@ -241,7 +253,7 @@ class PevalServeHtmlTests(unittest.TestCase):
 
     def test_locale_and_page_validation_are_deterministic(self) -> None:
         zh_html = render_serve_html(locale="zh-CN", serve_page="datasets")
-        self.assertIn('<html lang="zh-CN">', zh_html)
+        self.assertRegex(zh_html, r'<html\b[^>]*\blang="zh-CN"')
         self.assertIn("数据集", zh_html)
         with self.assertRaisesRegex(ValueError, "unsupported serve page"):
             render_serve_html(serve_page="snapshot")

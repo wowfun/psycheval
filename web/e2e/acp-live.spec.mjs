@@ -46,9 +46,10 @@ test("OpenCode plan reads external evidence through editable references and perm
   const chat = page.locator("[data-acp-chat]");
   const composer = chat.locator("textarea");
   await expect(composer).toBeEnabled({ timeout: 45_000 });
-  await expect(chat.getByRole("combobox", { name: "Mode", exact: true })).toContainText(/plan/i);
-  const model = chat.getByRole("combobox", {name:"Model",exact:true});
-  await expect(model).toBeVisible();
+  await expect(chat.getByRole("button", { name: /^Mode:/ })).toContainText(/plan/i);
+  await chat.getByRole("button", {name: /Model settings/}).click();
+  const settings = chat.getByRole("dialog", {name:/Model settings/});
+  await expect(settings).toBeVisible();
   const capabilities = await page.evaluate(async () => {
     const {acpState} = await import("/assets/peval/modules/acp-client.js");
     const {controller, activeKey} = acpState.mounted;
@@ -57,9 +58,16 @@ test("OpenCode plan reads external evidence through editable references and perm
   });
   await testInfo.attach("negotiated-controls", {body:JSON.stringify(capabilities), contentType:"application/json"});
   const selection = capabilities.options.find(o => o.category === "model" || o.id === "model");
-  await expect(model).toHaveValue(selection.selected);
+  await settings.locator("button[data-field]").filter({hasText:/model/i}).first().click();
+  await expect(settings.getByRole("option", {selected:true})).toHaveAttribute("data-value",selection.selected);
+  await page.keyboard.press("Escape");
   const effort = capabilities.options.find(o => o.category === "thought_level" || /effort/i.test(o.id));
-  if (effort) await expect(chat.getByRole("combobox", {name:/effort|thinking/i})).toHaveValue(effort.selected);
+  if (effort) {
+    await settings.locator("button[data-field]").filter({hasText:/effort|thinking|reasoning/i}).first().click();
+    await expect(settings.getByRole("option", {selected:true})).toHaveAttribute("data-value",effort.selected);
+    await page.keyboard.press("Escape");
+  }
+  await page.keyboard.press("Escape");
   await chat.getByRole("button", { name: "References", exact:true }).click();
   await page.locator(".acp-reference-picker").getByRole("button", { name: "Insert references" }).click();
   const reference = await composer.inputValue();
@@ -85,8 +93,8 @@ test("OpenCode plan reads external evidence through editable references and perm
   await summary.click();
   await expect(chat.locator(".aui-tool").first()).toBeVisible();
   await testInfo.attach("live-completed", {body: await page.screenshot(), contentType: "image/png"});
-  await chat.getByRole("button", {name:"Session", exact:true}).click();
-  const currentRow = chat.locator('.acp-session-row[aria-current="true"]');
+  await chat.getByRole("button", {name:"Session history", exact:true}).click();
+  const currentRow = chat.locator('.aui-organizer__row[aria-current="true"]');
   await currentRow.hover();
   await expect(currentRow.getByRole("button", {name:"Pin session"})).toBeVisible();
   await expect(currentRow.getByRole("button", {name:/Actions for/})).toBeVisible();

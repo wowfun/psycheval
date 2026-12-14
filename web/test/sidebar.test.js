@@ -68,6 +68,7 @@ function createController({
   workspaceId = "workspace-one",
   defaultWidth = () => 600,
   closeCalls = [],
+  shareActiveWidth = false,
 }) {
   let controller;
   controller = sidebar.createSidebarController({
@@ -80,6 +81,7 @@ function createController({
     minWidth: 360,
     minWorkspaceWidth: 360,
     defaultWidth,
+    shareActiveWidth,
     resizeLabel: `Resize ${id}`,
     onRequestClose: options => {
       closeCalls.push(options);
@@ -258,6 +260,24 @@ test("destroy requests business cleanup before detaching the controller", () => 
   assert.equal(closeCalls.length, 1);
   assert.equal(closeCalls[0].reason, "destroy");
   assert.equal(closeCalls[0].restoreFocus, false);
+});
+
+test("a drawer shares the active sidebar width and retains its independent home width", () => {
+  const detail = createController({ id: "detail", side: "right", root: "#trial-sidebar" });
+  const drawer = createController({ id: "drawer", side: "right", root: "#views-sidebar", shareActiveWidth: true });
+  drawer.sync();
+  const handle = document.querySelector("#views-sidebar [data-sidebar-resize]");
+  const widen = () => handle.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  widen();
+  detail.open();
+  widen();
+  widen();
+  assert.equal(document.documentElement.style.getPropertyValue("--workspace-right-sidebar-width"), "648px");
+  assert.equal(handle.getAttribute("aria-valuenow"), "648");
+  detail.close();
+  widen();
+  assert.equal(document.documentElement.style.getPropertyValue("--drawer-width"), "648px");
+  assert.equal(document.querySelector("#trial-sidebar").hidden, true);
 });
 
 test("Report owners hand off one physical sidebar after cleaning the previous owner", () => {

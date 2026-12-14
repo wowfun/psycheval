@@ -1,0 +1,597 @@
+// @ts-check
+/**
+ * @typedef {import("../vendor/pretty-aui/session/ansi.js").AnsiLine} AnsiLine
+ * @typedef {import("../vendor/pretty-aui/session/tools.js").SessionToolItem} SessionToolItem
+ * @typedef {import("../vendor/pretty-aui/session/tools.js").ToolPresentation} ToolPresentation
+ */
+import { bindCopyFeedback } from "./button.js";
+import { setCssVar } from "../vendor/pretty-aui/core/dom.js";
+import { createAnsiTerminalBuffer } from "../vendor/pretty-aui/session/ansi.js";
+
+/**
+ * @typedef {Extract<ToolPresentation, { kind: "diff" }>} ToolDiffPresentation
+ */
+
+/**
+ * @typedef {{ readonly copy?: string; readonly copied?: string; readonly truncated?: string; readonly terminalCommand?: string; readonly terminalOutput?: string; readonly statusLabel?: (status: string) => string; readonly showMoreLines?: (remaining: number) => string; readonly showLessLines?: string; }} ToolBlockLabels
+ */
+
+const INITIAL_ROW_LIMIT = 20;
+const MAX_ROWS = 500;
+/** @type {readonly number[]} */
+const ROW_LIMITS = [INITIAL_ROW_LIMIT, 40, 80];
+const MAX_TERMINAL_DOM_LINES = 2_000;
+
+/**
+ * @param {string} raw
+ * @param {number} limit
+ * @returns {{ readonly lines: readonly string[]; readonly totalLines: number }}
+ */
+function slicePrefixLines(
+  raw,
+  limit,
+) {
+  if (!raw) return { lines: [], totalLines: 0 };
+  /** @type {string[]} */
+  const lines = [];
+  let totalLines = 1;
+  let lineStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) === 10) {
+      if (lines.length < limit) {
+        lines.push(raw.slice(lineStart, i));
+      }
+      totalLines += 1;
+      lineStart = i + 1;
+    }
+  }
+  if (lines.length < limit) {
+    lines.push(raw.slice(lineStart));
+  }
+  return { lines, totalLines };
+}
+
+/**
+ * @param {string} raw
+ * @param {number} headCount
+ * @param {number} tailCount
+ * @returns {{ readonly entries: readonly { readonly index: number; readonly text: string; }[]; readonly totalLines: number; }}
+ */
+function sliceHeadAndTailLines(
+  raw,
+  headCount,
+  tailCount,
+) {
+  if (!raw) return { entries: [], totalLines: 0 };
+  let totalLines = 1;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) === 10) totalLines += 1;
+  }
+  if (totalLines <= headCount + tailCount) {
+    return {
+      entries: raw.split("\n").map((text, index) => ({ index, text })),
+      totalLines,
+    };
+  }
+  /** @type {{ readonly index: number; readonly text: string }[]} */
+  const head = [];
+  let start = 0;
+  for (let idx = 0; idx < headCount; idx += 1) {
+    const nl = raw.indexOf("\n", start);
+    head.push({
+      index: idx,
+      text: nl === -1 ? raw.slice(start) : raw.slice(start, nl),
+    });
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  /** @type {string[]} */
+  const tailRev = [];
+  let end = raw.length;
+  for (let k = 0; k < tailCount; k += 1) {
+    const nl = end > 0 ? raw.lastIndexOf("\n", end - 1) : -1;
+    tailRev.push(nl === -1 ? raw.slice(0, end) : raw.slice(nl + 1, end));
+    if (nl === -1) break;
+    end = nl;
+  }
+  tailRev.reverse();
+  const tailStartIdx = totalLines - tailRev.length;
+  const tail = tailRev.map((text, offset) => ({
+    index: tailStartIdx + offset,
+    text,
+  }));
+  return { entries: [...head, ...tail], totalLines };
+}
+
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {Document} doc
+ * @param {K} tag
+ * @param {string} [cls]
+ * @param {string} [txt]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+function el(
+  doc,
+  tag,
+  cls,
+  txt,
+) {
+  const n = doc.createElement(tag);
+  if (cls) n.className = cls;
+  if (txt !== undefined) n.textContent = txt;
+  return n;
+}
+
+/**
+ * @param {string} uri
+ * @param {Document} doc
+ * @returns {boolean}
+ */
+export function isAllowedToolUri(uri, doc) {
+  try {
+    return /^(https?:|mailto:)$/.test(
+      new URL(uri, doc.baseURI || "http://localhost/").protocol,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {ToolDiffPresentation} d
+ */
+function diffRows(d) {
+  const a = d.oldText ? d.oldText.split("\n") : [];
+  const b = d.newText ? d.newText.split("\n") : [];
+  let prefix = 0;
+  const m = Math.min(a.length, b.length);
+  while (prefix < m && a[prefix] === b[prefix]) prefix += 1;
+  let oldEnd = a.length - 1;
+  let newEnd = b.length - 1;
+  while (oldEnd >= prefix && newEnd >= prefix && a[oldEnd] === b[newEnd]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  /** @type {(readonly ["ctx" | "add" | "del", string])[]} */
+  const out = [];
+  for (let i = Math.max(0, prefix - 2); i < prefix; i += 1)
+    out.push(["ctx", a[i] ?? ""]);
+  for (let i = prefix; i <= oldEnd; i += 1) out.push(["del", a[i] ?? ""]);
+  for (let i = prefix; i <= newEnd; i += 1) out.push(["add", b[i] ?? ""]);
+  for (
+    let i = oldEnd + 1, rowLimit = Math.min(a.length, oldEnd + 3);
+    i < rowLimit;
+    i += 1
+  )
+    out.push(["ctx", a[i] ?? ""]);
+  return out;
+}
+
+/**
+ * @param {Document} doc
+ * @param {AnsiLine} line
+ * @param {boolean} committed
+ */
+function renderTerminalLine(doc, line, committed) {
+  const body = doc.createElement("span");
+  for (const { text, ...style } of line.spans) {
+    if (!Object.keys(style).length) {
+      body.append(text);
+      continue;
+    }
+    const span = el(doc, "span", "aui-terminal__span", text);
+    if (style.bold) span.dataset["bold"] = "true";
+    if (style.dim) span.dataset["dim"] = "true";
+    if (style.italic) span.dataset["italic"] = "true";
+    if (style.underline) span.dataset["underline"] = "true";
+    if (style.strikethrough) span.dataset["strike"] = "true";
+    if (style.fgSlot) span.dataset["fgSlot"] = style.fgSlot;
+    else if (style.fgColor || style.bgColor || style.inverse) {
+      span.dataset["customRgb"] = "true";
+      const foreground =
+        style.fgColor ??
+        (style.inverse ? "var(--aui-surface-base)" : undefined);
+      const background =
+        style.bgColor ?? (style.inverse ? "var(--aui-ink-primary)" : undefined);
+      if (foreground) setCssVar(span, "--aui-ansi-fg", foreground);
+      if (background) setCssVar(span, "--aui-ansi-bg", background);
+    }
+    body.append(span);
+  }
+  if (committed) body.append("\n");
+  return body;
+}
+
+/**
+ * @param {HTMLElement} viewport
+ */
+function mountTerminalOutput(viewport) {
+  const doc = viewport.ownerDocument;
+  const buffer = createAnsiTerminalBuffer({ maxLines: MAX_TERMINAL_DOM_LINES });
+  const linesHost = doc.createElement("span");
+  /** @type {HTMLSpanElement | undefined} */
+  let truncationNode;
+  let previousOutput = "";
+  /** @type {number | undefined} */
+  let prevEpoch;
+  /** @type {number | undefined} */
+  let prevOffset;
+  let renderedTotalCommitted = 0;
+  let renderedDropped = 0;
+  let renderedCommittedCount = 0;
+  /** @type {HTMLElement | undefined} */
+  let activeLine;
+
+  return (
+    /** @type {string} */ output,
+    /** @type {string} */ truncationMarker,
+    /** @type {number | undefined} */ epoch,
+    /** @type {number | undefined} */ offset,
+    /** @type {boolean} */ reset,
+  ) => {
+    if (!linesHost.parentElement) {
+      viewport.replaceChildren(linesHost);
+    }
+    if (truncationMarker) {
+      if (!truncationNode) {
+        truncationNode = doc.createElement("span");
+      }
+      if (truncationNode.textContent !== truncationMarker) {
+        truncationNode.textContent = truncationMarker;
+      }
+      if (viewport.firstChild !== truncationNode) {
+        viewport.insertBefore(truncationNode, linesHost);
+      }
+    } else if (truncationNode?.parentElement) {
+      truncationNode.remove();
+    }
+
+    const hasStreamCursor = epoch !== undefined && offset !== undefined;
+    /** @type {string} */
+    let delta;
+    let shouldReset = reset;
+    if (hasStreamCursor) {
+      const deltaLen =
+        prevEpoch === epoch && prevOffset !== undefined
+          ? offset - prevOffset
+          : -1;
+      if (!shouldReset && deltaLen >= 0 && deltaLen <= output.length) {
+        delta = deltaLen === 0 ? "" : output.slice(output.length - deltaLen);
+      } else {
+        shouldReset = true;
+        delta = output;
+      }
+      prevEpoch = epoch;
+      prevOffset = offset;
+    } else {
+      if (!shouldReset && output.startsWith(previousOutput)) {
+        delta = output.slice(previousOutput.length);
+      } else {
+        shouldReset = true;
+        delta = output;
+      }
+    }
+    previousOutput = output;
+
+    if (shouldReset) {
+      linesHost.replaceChildren();
+      buffer.clear();
+      renderedTotalCommitted = 0;
+      renderedDropped = 0;
+      renderedCommittedCount = 0;
+      activeLine = undefined;
+    }
+
+    if (!delta && !shouldReset) return;
+    buffer.append(delta);
+    activeLine?.remove();
+    activeLine = undefined;
+
+    if (buffer.droppedLines > renderedDropped) {
+      const toRemove = Math.min(
+        renderedCommittedCount,
+        buffer.droppedLines - renderedDropped,
+      );
+      for (let i = 0; i < toRemove; i += 1) {
+        linesHost.firstElementChild?.remove();
+      }
+      renderedCommittedCount -= toRemove;
+      renderedDropped = buffer.droppedLines;
+    }
+
+    const startIndex = Math.max(
+      0,
+      renderedTotalCommitted - buffer.droppedLines,
+    );
+    const unreadLines = buffer.readLines(startIndex);
+    const remainingCommitted = buffer.committedLineCount - startIndex;
+    const fragment = doc.createDocumentFragment();
+    for (let i = 0; i < unreadLines.length; i += 1) {
+      const committed = i < remainingCommitted;
+      const element = renderTerminalLine(doc, /** @type {AnsiLine} */ (unreadLines[i]), committed);
+      fragment.append(element);
+      if (committed) {
+        renderedTotalCommitted += 1;
+        renderedCommittedCount += 1;
+      } else {
+        activeLine = element;
+      }
+    }
+    linesHost.append(fragment);
+  };
+}
+
+/**
+ * @typedef {{ readonly element: HTMLElement; destroy(): void; update(item: SessionToolItem): void; }} MountedRichToolBlock
+ */
+
+/**
+ * @param {{ readonly doc: Document; readonly item: SessionToolItem; readonly labels?: ToolBlockLabels; }} options
+ * @returns {MountedRichToolBlock}
+ */
+export function createRichToolBlock(options) {
+  const { doc, labels } = options;
+  const root = el(doc, "div", "aui-tool-block");
+  const header = el(doc, "div", "aui-tool-block__header");
+  const titleEl = el(doc, "span", "aui-tool-block__title");
+  const right = el(doc, "div", "aui-tool__meta");
+  let copyText = "";
+  const copyLabel = labels?.copy ?? "Copy";
+  const copyBtn = el(doc, "button", "aui-btn aui-btn--ghost", copyLabel);
+  copyBtn.type = "button";
+  const destroy = bindCopyFeedback(copyBtn, () => copyText, true, labels);
+  right.append(copyBtn);
+  header.append(titleEl, right);
+
+  const viewport = el(doc, "div", "aui-tool-block__viewport");
+  /** @type {ReturnType<typeof mountTerminalOutput> | undefined} */
+  let updateTerminal;
+  const more = el(doc, "button", "aui-tool-block__more");
+  more.type = "button";
+  more.hidden = true;
+  root.append(header, viewport, more);
+
+  let rowLimit = INITIAL_ROW_LIMIT;
+  let expanded = false;
+  /** @type {SessionToolItem} */
+  let currentItem;
+
+  /**
+   * @param {number} n
+   */
+  const formatRemaining = (n) =>
+    labels?.showMoreLines ? labels.showMoreLines(n) : `... more ${n} lines`;
+
+  more.addEventListener("click", () => {
+    const k = currentItem.presentation.kind;
+    if (k === "read" || k === "diff") expanded = !expanded;
+    else if (more.dataset["collapseReady"] === "true")
+      rowLimit = INITIAL_ROW_LIMIT;
+    else rowLimit = ROW_LIMITS.find((s) => s > rowLimit) ?? MAX_ROWS;
+    render(currentItem);
+  });
+
+  /**
+   * @param {number} total
+   */
+  const updateRowLimitButton = (total) => {
+    const rem = total - rowLimit;
+    const col =
+      (rem <= 0 || rowLimit === MAX_ROWS) &&
+      rowLimit > INITIAL_ROW_LIMIT &&
+      total > INITIAL_ROW_LIMIT;
+    if (rem > 0 && col)
+      viewport.append(el(doc, "div", undefined, formatRemaining(rem)));
+    more.hidden = rem <= 0 && !col;
+    more.dataset["collapseReady"] = String(col);
+    if (more.hidden) more.removeAttribute("aria-expanded");
+    else {
+      more.setAttribute("aria-expanded", String(col));
+      more.textContent = col
+        ? (labels?.showLessLines ?? "Show less")
+        : formatRemaining(rem);
+    }
+  };
+
+  /**
+   * @param {number} omit
+   */
+  const updateFoldButton = (omit) => {
+    more.hidden = omit <= 0;
+    if (omit <= 0) return more.removeAttribute("aria-expanded");
+    more.setAttribute("aria-expanded", String(expanded));
+    more.textContent = expanded
+      ? (labels?.showLessLines ?? "Show less")
+      : formatRemaining(omit);
+  };
+
+  /**
+   * @param {SessionToolItem} item
+   */
+  const render = (item) => {
+    const previous = currentItem;
+    currentItem = item;
+    copyText = item.copyText;
+    copyBtn.hidden = !copyText;
+    const presentation = item.presentation;
+    const truncationMarker = item.outputTruncated
+      ? `${labels?.truncated ?? "[…truncated head…]"}\n`
+      : "";
+    const terminal = presentation.kind === "terminal";
+    viewport.hidden = terminal && !item.outputText && !truncationMarker;
+    if (previous?.presentation.kind !== presentation.kind) {
+      updateTerminal = terminal ? mountTerminalOutput(viewport) : undefined;
+      root.classList.toggle("aui-tool-block--terminal", terminal);
+      titleEl.role = viewport.role = terminal ? "group" : null;
+      titleEl.ariaLabel = terminal
+        ? (labels?.terminalCommand ?? "Command")
+        : null;
+      viewport.ariaLabel = terminal
+        ? (labels?.terminalOutput ?? "Command output")
+        : null;
+    }
+
+    if (presentation.kind === "diff") {
+      titleEl.textContent = presentation.path;
+      const rows = diffRows(presentation);
+      const omit = rows.length - 7;
+      const head = expanded ? MAX_ROWS / 2 : 3;
+      const tail = expanded ? MAX_ROWS / 2 : 4;
+      const omitted = rows.length - head - tail;
+      const sl =
+        omitted > 0 ? [...rows.slice(0, head), ...rows.slice(-tail)] : rows;
+      const box = el(doc, "div", "aui-diff__rows");
+      for (const [k, txt] of sl) {
+        if (omitted > 0 && box.childElementCount === head)
+          box.append(el(doc, "div", undefined, formatRemaining(omitted)));
+        const r = el(doc, "div", "aui-diff__line");
+        r.dataset["kind"] = k;
+        r.append(
+          el(doc, "span", "aui-diff__bar"),
+          el(
+            doc,
+            "span",
+            undefined,
+            `${k === "add" ? "+" : k === "del" ? "-" : " "} ${txt}`,
+          ),
+        );
+        box.append(r);
+      }
+      viewport.replaceChildren(box);
+      updateFoldButton(omit);
+    } else if (presentation.kind === "terminal") {
+      const command = `${presentation.command ? `$ ${presentation.command}` : item.title}${presentation.cwd ? ` (${presentation.cwd})` : ""}${presentation.exitCode != null ? ` (exit ${presentation.exitCode})` : ""}`;
+      if (titleEl.textContent !== command) titleEl.textContent = command;
+      if (
+        previous?.presentation.kind !== "terminal" ||
+        previous.outputText !== item.outputText ||
+        previous.outputEpoch !== item.outputEpoch ||
+        previous.outputOffset !== item.outputOffset ||
+        previous.outputTruncated !== item.outputTruncated
+      ) {
+        updateTerminal?.(
+          item.outputText,
+          truncationMarker,
+          item.outputEpoch,
+          item.outputOffset,
+          previous?.presentation.kind !== "terminal",
+        );
+      }
+      more.hidden = true;
+      more.removeAttribute("aria-expanded");
+    } else if (presentation.kind === "read") {
+      titleEl.textContent = `${presentation.path}${presentation.startLine !== undefined ? (presentation.endLine !== undefined ? `:${presentation.startLine}-${presentation.endLine}` : `:${presentation.startLine}`) : ""}`;
+      const st = presentation.startLine ?? 1;
+      const count = expanded ? MAX_ROWS / 2 : 4;
+      const sliced = sliceHeadAndTailLines(item.outputText, count, count);
+      const omit = sliced.totalLines - 8;
+      viewport.replaceChildren(
+        ...sliced.entries.map(({ index, text }) => {
+          const r = el(doc, "div", "aui-read__line");
+          r.append(
+            el(doc, "span", "aui-read__lineno", String(st + index)),
+            el(doc, "span", undefined, text),
+          );
+          return r;
+        }),
+      );
+      const gap = sliced.totalLines - 2 * count;
+      if (gap > 0)
+        viewport.insertBefore(
+          el(doc, "div", undefined, formatRemaining(gap)),
+          /** @type {Element} */ (viewport.children[count]),
+        );
+      updateFoldButton(omit);
+    } else if (
+      presentation.kind === "search" &&
+      presentation.fileGroups?.length
+    ) {
+      titleEl.textContent = presentation.glob
+        ? `${presentation.query} (${presentation.glob})`
+        : presentation.query;
+      /** @type {(readonly [string, string])[]} */
+      const rows = [];
+      let total = 0;
+      for (const fg of presentation.fileGroups) {
+        total += Math.max(1, fg.matches.length);
+        if (rows.length >= rowLimit) continue;
+        if (!fg.matches.length) rows.push([fg.path, ""]);
+        else
+          for (const m of fg.matches.slice(0, rowLimit - rows.length))
+            rows.push([
+              m.line !== undefined ? `${fg.path}:${m.line}` : fg.path,
+              m.preview,
+            ]);
+      }
+      const ul = el(doc, "ul", "aui-tool-list");
+      for (const [loc, pv] of rows) {
+        const li = el(doc, "li", "aui-tool-list__item");
+        li.append(el(doc, "span", "aui-tool-list__path", loc));
+        if (pv) li.append(el(doc, "span", undefined, pv));
+        ul.append(li);
+      }
+      viewport.replaceChildren(ul);
+      updateRowLimitButton(total);
+    } else if (presentation.kind === "web" && presentation.citations?.length) {
+      titleEl.textContent = `${presentation.mode}: ${presentation.queryOrUrl}`;
+      const ul = el(doc, "ul", "aui-tool-list");
+      for (const r of presentation.citations.slice(0, rowLimit)) {
+        const li = el(doc, "li", "aui-tool-list__item");
+        if (isAllowedToolUri(r.url, doc)) {
+          const a = el(doc, "a", undefined, r.title || r.url);
+          a.href = r.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          li.append(a);
+        } else li.append(el(doc, "span", undefined, r.title || r.url));
+        if (r.snippet) li.append(el(doc, "span", undefined, r.snippet));
+        ul.append(li);
+      }
+      viewport.replaceChildren(ul);
+      updateRowLimitButton(presentation.citations.length);
+    } else {
+      titleEl.textContent =
+        presentation.kind === "search"
+          ? presentation.glob
+            ? `${presentation.query} (${presentation.glob})`
+            : presentation.query
+          : presentation.kind === "web"
+            ? `${presentation.mode}: ${presentation.queryOrUrl}`
+            : presentation.kind === "code" && presentation.language
+              ? presentation.language
+              : (item.locations[0] ?? item.title);
+      const raw =
+        presentation.kind === "code"
+          ? presentation.code
+          : presentation.kind === "io"
+            ? [presentation.inputJson, presentation.outputJson]
+                .filter(Boolean)
+                .join("\n---\n") || item.outputText
+            : presentation.kind === "question"
+              ? presentation.questions
+                  .map(
+                    (q) =>
+                      `${q.question}: ${q.redacted ? "[REDACTED]" : (q.answerSummary ?? "")}`,
+                  )
+                  .join("\n")
+              : `${truncationMarker}${item.outputText || (presentation.kind === "generic" ? (item.inputText ?? "") : "")}`;
+      const { lines, totalLines } = slicePrefixLines(raw, rowLimit);
+      viewport.textContent = lines.join("\n");
+      updateRowLimitButton(totalLines);
+    }
+
+    root.hidden = !(
+      copyText ||
+      item.outputText ||
+      (terminal && presentation.command) ||
+      presentation.kind === "diff" ||
+      (presentation.kind === "search" && presentation.fileGroups?.length) ||
+      (presentation.kind === "web" && presentation.citations?.length) ||
+      (presentation.kind === "question" && presentation.questions.length > 0)
+    );
+  };
+
+  render(options.item);
+  return { element: root, update: render, destroy };
+}

@@ -443,7 +443,7 @@ class PevalServeStateHttpSourceTests(unittest.TestCase):
 
                 status, _, html = request_text(port, "/datasets")
                 self.assertEqual(status, 200)
-                self.assertIn('<html lang="zh-CN">', html)
+                self.assertRegex(html, r'<html\b[^>]*\blang="zh-CN"')
                 self.assertIn("<title>评测工作台</title>", html)
                 self.assertIn('aria-label="数据集"', html)
                 self.assertNotIn('id="harbor-workbench-title"', html)

@@ -1,4 +1,4 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 export type ChoiceMode = "single" | "multi" | "ranked";
 export interface ChoiceModelOptions {
     mode: ChoiceMode;

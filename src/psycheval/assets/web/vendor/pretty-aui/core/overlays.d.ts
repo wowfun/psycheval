@@ -1,9 +1,9 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 import { type FocusTabMode } from "./focus.js";
 import { type LayerHandle } from "./layers.js";
 import { bindNativeDialog, type DialogBehaviorHandle, type NativeDialogBehaviorOptions, type OverlayCloseReason } from "./native-dialog.js";
-import { type LogicalSide, type PlacementAlign } from "./position.js";
-export { bindNativeDialog, type DialogBehaviorHandle, type NativeDialogBehaviorOptions, type OverlayCloseReason, };
+import { createPointerCorridor, type LogicalSide, type PlacementAlign, type PointerCorridorHandle, type PointerCorridorOptions } from "./position.js";
+export { bindNativeDialog, createPointerCorridor, type DialogBehaviorHandle, type NativeDialogBehaviorOptions, type OverlayCloseReason, type PointerCorridorHandle, type PointerCorridorOptions, };
 export interface DialogBehaviorOptions {
     dialog: HTMLElement;
     backdrop?: HTMLElement | null;
@@ -29,6 +29,7 @@ export interface PopoverBehaviorOptions {
     align?: PlacementAlign;
     sideOffset?: number;
     collisionPadding?: number;
+    observeMutations?: boolean;
     focusMode?: FocusTabMode;
     initialFocus?: HTMLElement | (() => HTMLElement | null) | "none" | null;
     closeOnEscape?: boolean;
@@ -48,11 +49,15 @@ export declare function bindPopoverBehavior(options: PopoverBehaviorOptions): Po
 export interface MenuBehaviorOptions {
     trigger: HTMLElement;
     menu: HTMLElement;
+    backdrop?: HTMLElement | null;
     itemSelector?: string;
     side?: LogicalSide;
     align?: PlacementAlign;
     sideOffset?: number;
+    observeMutations?: boolean;
     closeOnSelect?: boolean;
+    sheetOnCoarsePointer?: boolean;
+    scrollContainer?: HTMLElement | null;
     onSelect?: (item: HTMLElement) => void;
     onOpenChange?: (open: boolean, reason?: OverlayCloseReason) => void;
 }

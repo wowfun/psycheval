@@ -1,119 +1,342 @@
 // @ts-check
 /**
- * @typedef {import("../vendor/pretty-aui/core/dom.js").DisposeBag} DisposeBag
+ * @typedef {import("../vendor/pretty-aui/core/dom.js").Destroyable} Destroyable
  * @typedef {import("../vendor/pretty-aui/session/markdown.js").MarkdownBlock} MarkdownBlock
  * @typedef {import("../vendor/pretty-aui/session/markdown.js").MarkdownInlineToken} MarkdownInlineToken
  * @typedef {import("../vendor/pretty-aui/session/markdown.js").MarkdownPatch} MarkdownPatch
  */
+import { bindCopyFeedback } from "./button.js";
 import { getOwnerDocument } from "../vendor/pretty-aui/core/dom.js";
 import { StreamingMarkdownBuffer } from "../vendor/pretty-aui/session/markdown.js";
-import { t } from "../modules/shared.js";
-import { bindCopyFeedback, createElement } from "./dom.js";
 
 /**
- * @typedef {{ readonly element: HTMLElement; readonly codeTextNode: Text; appendCode(delta: string): void; setCode(code: string): void; }} MountedCodeBlock
+ * @typedef {{ readonly copy?: string; readonly copied?: string; readonly wrap?: string; readonly unwrap?: string; readonly taskFallback?: string; readonly openFileLink?: (label: string) => string; }} CodeBlockLabels
  */
 
 /**
- * @param {{ readonly doc?: Document; readonly language?: string; readonly initialCode?: string; readonly bag?: DisposeBag; }} options
+ * @typedef {{ readonly doc: Document; readonly signal: AbortSignal; }} MarkdownDelegateContext
+ */
+
+/**
+ * @typedef {{ readonly highlightCode?: ( code: string, language: string, ctx: MarkdownDelegateContext, ) => Node | Promise<Node | null> | null; readonly renderMath?: ( tex: string, displayMode: boolean, ctx: MarkdownDelegateContext, ) => Node | Promise<Node | null> | null; readonly onOpenFile?: (uri: string) => void; readonly isWorkspacePath?: (candidate: string) => boolean; }} MarkdownRenderDelegates
+ */
+
+/**
+ * @typedef {{ destroy(): void; readonly element: HTMLElement; readonly codeElement: HTMLElement; readonly codeTextNode: Text; appendCode(delta: string): void; setCode(code: string): void; getRawCode(): string; }} MountedCodeBlock
+ */
+
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {Document} doc
+ * @param {K} tag
+ * @param {string} [cls]
+ * @param {string} [txt]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+function el(
+  doc,
+  tag,
+  cls,
+  txt,
+) {
+  const n = doc.createElement(tag);
+  if (cls) n.className = cls;
+  if (txt !== undefined) n.textContent = txt;
+  return n;
+}
+
+/**
+ * @param {{ readonly doc?: Document; readonly language?: string; readonly initialCode?: string; readonly allowWrapToggle?: boolean; readonly labels?: CodeBlockLabels; }} options
  * @returns {MountedCodeBlock}
  */
 export function createCodeBlock(options) {
   const doc = options.doc ?? document;
-  const wrapper = createElement(doc, "div", "aui-code-block");
-  const toolbar = createElement(doc, "div", "aui-code-block__toolbar");
-  const languageBadge = createElement(
+  const wrapper = el(doc, "div", "aui-code-block");
+  const toolbar = el(doc, "div", "aui-code-block__toolbar");
+  const lang = el(
     doc,
     "span",
-    "aui-badge",
+    "aui-code-block__lang",
     options.language || "text",
   );
-  languageBadge.hidden = !options.language;
+  lang.hidden = !options.language;
 
-  const copyButton = createElement(doc, "button", "aui-btn", t("acp_copy", "Copy"));
+  const actions = el(doc, "div", "aui-code-block__actions");
+  if (options.allowWrapToggle) {
+    const wl = options.labels?.wrap ?? "Wrap";
+    const ul = options.labels?.unwrap ?? "No wrap";
+    const wb = el(doc, "button", "aui-btn aui-btn--ghost", wl);
+    wb.type = "button";
+    wb.addEventListener("click", () => {
+      const next = wrapper.dataset["wrap"] !== "true";
+      wrapper.dataset["wrap"] = String(next);
+      wb.textContent = next ? ul : wl;
+    });
+    actions.append(wb);
+  }
+
+  const cl = options.labels?.copy ?? "Copy";
+  const copyButton = el(doc, "button", "aui-btn aui-btn--ghost", cl);
   copyButton.type = "button";
+  actions.append(copyButton);
 
-  const pre = createElement(doc, "pre");
-  const codeElement = createElement(
+  const pre = el(doc, "pre");
+  pre.tabIndex = 0;
+  pre.setAttribute("role", "region");
+  pre.setAttribute(
+    "aria-label",
+    options.language ? `${options.language} code` : "Code block",
+  );
+
+  const codeElement = el(
     doc,
     "code",
     options.language ? `language-${options.language}` : "",
   );
-  const codeTextNode = doc.createTextNode(options.initialCode ?? "");
+  let rawCode = options.initialCode ?? "";
+  const codeTextNode = doc.createTextNode(rawCode);
   codeElement.append(codeTextNode);
   pre.append(codeElement);
 
-  bindCopyFeedback(copyButton, () => codeTextNode.data, doc, options.bag);
+  const destroy = bindCopyFeedback(
+    copyButton,
+    () => rawCode,
+    false,
+    options.labels,
+  );
 
-  toolbar.append(languageBadge, copyButton);
+  toolbar.append(lang, actions);
   wrapper.append(toolbar, pre);
 
+  const syncPlain = () => {
+    if (
+      codeElement.firstChild !== codeTextNode ||
+      codeElement.childNodes.length !== 1
+    )
+      codeElement.replaceChildren(codeTextNode);
+  };
+
   return {
+    destroy,
     element: wrapper,
+    codeElement,
     codeTextNode,
-    appendCode: (delta) => codeTextNode.appendData(delta),
-    setCode: (code) => {
-      codeTextNode.data = code;
+    appendCode(d) {
+      rawCode += d;
+      if (codeElement.firstChild !== codeTextNode) {
+        codeTextNode.data = rawCode;
+        codeElement.replaceChildren(codeTextNode);
+      } else codeTextNode.appendData(d);
     },
+    setCode(c) {
+      rawCode = c;
+      codeTextNode.data = c;
+      syncPlain();
+    },
+    getRawCode: () => rawCode,
   };
 }
 
 /**
- * @typedef {{ readonly container: HTMLElement; readonly bag?: DisposeBag; }} MarkdownDomViewOptions
+ * @typedef {{ openExternalUrl?(url: string): unknown; openAuxFilePane?(uri: string): unknown; }} MarkdownHostBridge
  */
 
 /**
- * @typedef {{ updateText(fullText: string, finalized: boolean, contentRevision: number): void; }} MarkdownDomView
+ * @typedef {{ readonly container: HTMLElement; readonly host?: MarkdownHostBridge; readonly onOpenFile?: (uri: string) => void; readonly isWorkspacePath?: (candidate: string) => boolean; readonly labels?: CodeBlockLabels; readonly enableWikilinks?: boolean; readonly enableMath?: boolean; readonly delegates?: MarkdownRenderDelegates; readonly resolveWikilinkHref?: (target: string) => { readonly href: string; readonly noteId?: string; }; }} MarkdownDomViewOptions
  */
 
 /**
- * @typedef {{ element: HTMLElement; committed: boolean; codeBlock?: MountedCodeBlock; tableBody?: HTMLTableSectionElement; alignments?: readonly ("left" | "center" | "right" | null)[]; pendingRow?: HTMLTableRowElement | null; listOrdered?: boolean; listStart?: number; listItemCount?: number; }} BlockDomRecord
+ * @typedef {Destroyable & { updateText( fullText: string, finalized: boolean, contentRevision?: number, ): void; reset(): void; }} MarkdownDomView
+ */
+
+/**
+ * @typedef {{ el: HTMLElement; finalized: boolean; inlineTokens?: MarkdownInlineToken[]; codeBlock?: MountedCodeBlock; lang?: string; tableBody?: HTMLTableSectionElement; alignments?: readonly ("left" | "center" | "right" | null)[]; pendingRow?: HTMLTableRowElement | null; ordered?: boolean; start?: number; itemCount?: number; }} RenderedBlock
  */
 
 /**
  * @param {MarkdownDomViewOptions} options
  * @returns {MarkdownDomView}
  */
-export function createMarkdownDomView(options) {
-  const { container, bag } = options;
+export function createMarkdownDomView(
+  options,
+) {
+  const { container } = options;
   const doc = getOwnerDocument(container);
   container.classList.add("aui-md");
 
-  const createBuffer = () => new StreamingMarkdownBuffer({ enableWikilinks: false });
+  const onOpenFile =
+    options.delegates?.onOpenFile ??
+    options.onOpenFile ??
+    (options.host?.openAuxFilePane
+      ? (/** @type {string} */ uri) => void options.host?.openAuxFilePane?.(uri)
+      : undefined);
+  const isWorkspacePath =
+    options.delegates?.isWorkspacePath ?? options.isWorkspacePath;
+  const highlightCode = options.delegates?.highlightCode;
+  const renderMath = options.delegates?.renderMath;
+
+  const createBuffer = () =>
+    new StreamingMarkdownBuffer({
+      enableWikilinks: options.enableWikilinks ?? false,
+      enableFileLinks: onOpenFile !== undefined,
+      enableMath: options.enableMath ?? true,
+      ...(isWorkspacePath ? { isWorkspacePath: isWorkspacePath } : {}),
+    });
+
+  let abort = new AbortController();
   let buffer = createBuffer();
   let consumed = 0;
-  let finalizedDone = false;
+  let finished = false;
+  let previousText = "";
   /** @type {number | undefined} */
   let previousRevision;
-  /** @type {Map<string, BlockDomRecord>} */
+  /** @type {Map<string, RenderedBlock>} */
   const blocks = new Map();
+
+  /**
+   * @param {ClipboardEvent} ev
+   */
+  const onCopy = (ev) => {
+    const selection = doc.defaultView?.getSelection();
+    if (
+      !selection ||
+      !ev.clipboardData ||
+      !selection.rangeCount ||
+      selection.isCollapsed
+    )
+      return;
+    const range = selection.getRangeAt(0);
+    if (!container.contains(range.commonAncestorContainer)) return;
+    const frag = range.cloneContents();
+    const nodes = /** @type {NodeListOf<HTMLElement>} */ (frag.querySelectorAll("[data-tex]"));
+    if (!nodes.length) return;
+    for (const n of nodes) {
+      const t = n.dataset["tex"] ?? "";
+      n.textContent = n.dataset["display"] === "true" ? `$$${t}$$` : `$${t}$`;
+    }
+    ev.clipboardData.setData("text/plain", frag.textContent ?? "");
+    ev.preventDefault();
+  };
+  container.addEventListener("copy", onCopy);
+
+  /**
+   * @param {Node | Promise<Node | null> | null} res
+   * @param {AbortSignal} sig
+   * @param {(n: Node, async: boolean) => void} fn
+   */
+  const applyDelegateResult = (
+    res,
+    sig,
+    fn,
+  ) => {
+    if (!res) return;
+    if (res instanceof Promise) {
+      void res
+        .then((n) => {
+          if (!sig.aborted && n) fn(n, true);
+        })
+        .catch(() => undefined);
+    } else if (!sig.aborted) fn(res, false);
+  };
+
+  /**
+   * @param {HTMLElement} host
+   * @param {string} tex
+   * @param {boolean} disp
+   * @param {boolean} run
+   */
+  const setMath = (
+    host,
+    tex,
+    disp,
+    run,
+  ) => {
+    host.dataset["tex"] = tex;
+    host.dataset["display"] = String(disp);
+    host.textContent = tex;
+    if (run && renderMath) {
+      const signal = abort.signal;
+      applyDelegateResult(
+        renderMath(tex, disp, { doc, signal }),
+        signal,
+        (n, a) => {
+          if (!a || host.isConnected) host.replaceChildren(n);
+        },
+      );
+    }
+  };
+
+  /**
+   * @param {MountedCodeBlock} codeBlock
+   * @param {string} lang
+   */
+  const onCodeFinalized = (codeBlock, lang) => {
+    if (!highlightCode) return;
+    const signal = abort.signal;
+    const raw = codeBlock.getRawCode();
+    applyDelegateResult(
+      highlightCode(raw, lang, { doc, signal }),
+      signal,
+      (n, a) => {
+        if (
+          (!a || codeBlock.element.isConnected) &&
+          codeBlock.getRawCode() === raw
+        )
+          codeBlock.codeElement.replaceChildren(n);
+      },
+    );
+  };
 
   /**
    * @param {Element} parent
    * @param {readonly MarkdownInlineToken[]} tokens
    */
-  const renderInlines = (parent, tokens) => {
-    for (const token of tokens) {
-      if (token.type === "text") {
-        parent.append(token.text);
-      } else if (token.type === "code") {
-        parent.append(createElement(doc, "code", undefined, token.text));
-      } else if (token.type === "br") {
-        parent.append(createElement(doc, "br"));
-      } else if (
-        token.type === "strong" ||
-        token.type === "em" ||
-        token.type === "del"
-      ) {
-        const element = createElement(doc, token.type);
-        renderInlines(element, token.children);
-        parent.append(element);
-      } else if (token.type === "link") {
-        const anchor = createElement(doc, "a", undefined, token.label);
-        anchor.href = token.href;
-        anchor.target = "_blank";
-        anchor.rel = "noopener noreferrer";
-        parent.append(anchor);
+  const inlines = (parent, tokens) => {
+    for (const t of tokens) {
+      if (t.type === "text") parent.append(t.text);
+      else if (t.type === "file-link" && onOpenFile) {
+        const b = el(doc, "button", "aui-md__file-link", t.label);
+        b.type = "button";
+        b.setAttribute(
+          "aria-label",
+          options.labels?.openFileLink
+            ? options.labels.openFileLink(t.label)
+            : `Open ${t.label}`,
+        );
+        b.addEventListener("click", () => onOpenFile(t.uri));
+        parent.append(b);
+      } else if (t.type === "file-link") parent.append(t.label);
+      else if (t.type === "code")
+        parent.append(el(doc, "code", undefined, t.text));
+      else if (t.type === "math-inline") {
+        const disp = Boolean(t.display);
+        const m = el(doc, disp ? "div" : "span", "aui-md__math-inline");
+        setMath(m, t.tex, disp, true);
+        parent.append(m);
+      } else if (t.type === "br") parent.append(el(doc, "br"));
+      else if (t.type === "strong" || t.type === "em" || t.type === "del") {
+        const n = el(doc, t.type);
+        inlines(n, t.children);
+        parent.append(n);
+      } else if (t.type === "link") {
+        const a = el(doc, "a", undefined, t.label);
+        a.href = t.href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        if (options.host?.openExternalUrl) {
+          a.addEventListener("click", (e) => {
+            e.preventDefault();
+            void options.host?.openExternalUrl?.(t.href);
+          });
+        }
+        parent.append(a);
+      } else if (t.type === "wikilink") {
+        const r = options.resolveWikilinkHref?.(t.target);
+        const a = el(doc, "a", "website-link", t.display ?? t.target);
+        a.href = r?.href ?? `#${encodeURIComponent(t.target)}`;
+        a.dataset["wikilink"] = t.target;
+        if (r?.noteId) a.dataset["noteId"] = r.noteId;
+        parent.append(a);
       }
     }
   };
@@ -121,228 +344,279 @@ export function createMarkdownDomView(options) {
   /**
    * @param {readonly (readonly MarkdownInlineToken[])[]} cells
    * @param {readonly ("left" | "center" | "right" | null)[]} alignments
-   * @param {boolean} isHeader
-   * @returns {HTMLTableRowElement}
+   * @param {boolean} head
    */
-  const buildTableRow = (cells, alignments, isHeader) => {
-    const row = createElement(doc, "tr");
-    for (let col = 0; col < cells.length; col += 1) {
-      const cell = createElement(doc, isHeader ? "th" : "td");
-      if (isHeader) cell.setAttribute("scope", "col");
-      if (alignments[col]) {
-        cell.dataset["align"] = /** @type {"center" | "left" | "right"} */ (alignments[col]);
-      }
-      renderInlines(cell, cells[col] ?? []);
-      row.append(cell);
+  const createTableRow = (
+    cells,
+    alignments,
+    head,
+  ) => {
+    const tr = el(doc, "tr");
+    for (let c = 0; c < cells.length; c += 1) {
+      const td = el(doc, head ? "th" : "td");
+      if (head) td.setAttribute("scope", "col");
+      const align = alignments[c];
+      if (align) td.dataset["align"] = align;
+      inlines(td, cells[c] ?? []);
+      tr.append(td);
     }
-    return row;
+    return tr;
   };
 
   /**
-   * @param {{ readonly inlines: readonly MarkdownInlineToken[] }} item
-   * @returns {HTMLLIElement}
+   * @param {{ readonly inlines: readonly MarkdownInlineToken[]; }} it
    */
-  const buildListItem = (item) => {
-    const listItem = createElement(doc, "li");
-    const first = item.inlines[0];
-    const task = first?.type === "text" && /^\[([ xX])\](?:[ \t]+|$)/.exec(first.text);
-    if (task && first.type === "text") {
-      const check = doc.createElement("input");
-      check.type = "checkbox";
-      check.disabled = true;
-      check.checked = task[1].toLowerCase() === "x";
-      listItem.append(check, " ", first.text.slice(task[0].length));
-      renderInlines(listItem, item.inlines.slice(1));
-      check.setAttribute("aria-label", listItem.textContent.trim() || t("task", "Task"));
-    } else {
-      renderInlines(listItem, item.inlines);
-    }
-    return listItem;
+  const createListItem = (it) => {
+    const li = el(doc, "li");
+    const f = it.inlines[0];
+    const tm =
+      f?.type === "text" ? /^\[([ xX])\](?:[ \t]+|$)/.exec(f.text) : null;
+    if (tm && f?.type === "text") {
+      const checkbox = el(doc, "input");
+      checkbox.type = "checkbox";
+      checkbox.disabled = true;
+      checkbox.checked = (tm[1] ?? "").toLowerCase() === "x";
+      li.append(checkbox, " ", f.text.slice(tm[0].length));
+      inlines(li, it.inlines.slice(1));
+      checkbox.setAttribute(
+        "aria-label",
+        (li.textContent ?? "").trim() ||
+          (options.labels?.taskFallback ?? "Task"),
+      );
+    } else inlines(li, it.inlines);
+    return li;
   };
 
   /**
-   * @param {MarkdownBlock} block
-   * @returns {Omit<BlockDomRecord, "committed">}
+   * @param {MarkdownBlock} b
+   * @param {boolean} finalized
+   * @returns {Omit<RenderedBlock, "finalized">}
    */
-  const renderBlock = (block) => {
+  const renderBlock = (
+    b,
+    finalized,
+  ) => {
     if (
-      block.type === "heading" ||
-      block.type === "paragraph" ||
-      block.type === "blockquote"
+      b.type === "heading" ||
+      b.type === "paragraph" ||
+      b.type === "blockquote"
     ) {
-      const element = doc.createElement(
-        block.type === "heading"
-          ? `h${block.level}`
-          : block.type === "paragraph"
+      const node = doc.createElement(
+        b.type === "heading"
+          ? `h${b.level}`
+          : b.type === "paragraph"
             ? "p"
             : "blockquote",
       );
-      renderInlines(element, block.inlines);
-      return { element };
+      inlines(node, b.inlines);
+      return { el: node, inlineTokens: [...b.inlines] };
     }
-    if (block.type === "hr") return { element: createElement(doc, "hr") };
-    if (block.type === "list") {
-      const listElement = createElement(doc, block.ordered ? "ol" : "ul");
-      if (block.ordered && block.start !== 1) {
-        (/** @type {HTMLOListElement} */ (listElement)).start = block.start;
-      }
-      for (const item of block.items) {
-        listElement.append(buildListItem(item));
-      }
+    if (b.type === "hr") return { el: el(doc, "hr") };
+    if (b.type === "list") {
+      const list = el(doc, b.ordered ? "ol" : "ul");
+      if (b.ordered && b.start !== 1)
+        (/** @type {HTMLOListElement} */ (list)).start = b.start;
+      for (const it of b.items) list.append(createListItem(it));
       return {
-        element: listElement,
-        listOrdered: block.ordered,
-        ...(block.ordered ? { listStart: block.start } : {}),
-        listItemCount: block.items.length,
+        el: list,
+        ordered: b.ordered,
+        ...(b.ordered ? { start: b.start } : {}),
+        itemCount: b.items.length,
       };
     }
-    if (block.type === "code") {
+    if (b.type === "math-block") {
+      const mb = el(doc, "div", "aui-md__math-block");
+      setMath(mb, b.tex, true, finalized);
+      return { el: mb };
+    }
+    if (b.type === "code") {
       const codeBlock = createCodeBlock({
         doc,
-        language: block.language,
-        initialCode: block.code,
-        ...(bag ? { bag } : {}),
+        language: b.language,
+        initialCode: b.code,
+        ...(options.labels ? { labels: options.labels } : {}),
       });
-      return { element: codeBlock.element, codeBlock };
+      if (finalized) onCodeFinalized(codeBlock, b.language);
+      return { el: codeBlock.element, codeBlock, lang: b.language };
     }
-    const table = createElement(doc, "table");
-    const thead = createElement(doc, "thead");
-    thead.append(buildTableRow(block.headers, block.alignments, true));
-    const tableBody = createElement(doc, "tbody");
-    for (const rowCells of block.rows) {
-      tableBody.append(buildTableRow(rowCells, block.alignments, false));
-    }
-    const pendingRow = block.pendingRow
-      ? buildTableRow(block.pendingRow, block.alignments, false)
+    const wrap = el(doc, "div", "aui-md__table-wrap");
+    const tbl = el(doc, "table");
+    const thead = el(doc, "thead");
+    thead.append(createTableRow(b.headers, b.alignments, true));
+    const tableBody = el(doc, "tbody");
+    for (const r of b.rows)
+      tableBody.append(createTableRow(r, b.alignments, false));
+    const pendingRow = b.pendingRow
+      ? createTableRow(b.pendingRow, b.alignments, false)
       : null;
     if (pendingRow) tableBody.append(pendingRow);
-    table.append(thead, tableBody);
-    return {
-      element: table,
-      tableBody,
-      alignments: block.alignments,
-      pendingRow,
-    };
+    tbl.append(thead, tableBody);
+    wrap.append(tbl);
+    return { el: wrap, tableBody, alignments: b.alignments, pendingRow };
   };
 
   /**
-   * @param {BlockDomRecord} record
+   * @param {RenderedBlock} rec
    * @param {readonly (readonly MarkdownInlineToken[])[] | null | undefined} cells
    */
-  const updatePendingTableRow = (record, cells) => {
-    if (!record.tableBody) return;
-    record.pendingRow?.remove();
-    record.pendingRow = cells
-      ? buildTableRow(cells, record.alignments ?? [], false)
+  const setPendingRow = (
+    rec,
+    cells,
+  ) => {
+    if (!rec.tableBody) return;
+    rec.pendingRow?.remove();
+    rec.pendingRow = cells
+      ? createTableRow(cells, rec.alignments ?? [], false)
       : null;
-    if (record.pendingRow) record.tableBody.append(record.pendingRow);
+    if (rec.pendingRow) rec.tableBody.append(rec.pendingRow);
   };
 
   /**
    * @param {readonly MarkdownPatch[]} patches
    */
-  const applyPatches = (patches) => {
-    for (let i = 0; i < patches.length; i++) {
-      const patch = patches[i];
-      const next = patches[i + 1];
-      // Consecutive snapshots supersede one another. Delta operations must still
-      // see their initial code/table node and be applied in original order.
+  const apply = (patches) => {
+    for (let i = 0; i < patches.length; i += 1) {
+      const p = patches[i];
+      if (!p) continue;
+      const nx = patches[i + 1];
       if (
-        patch.op === "upsert-block" &&
-        (next?.op === "upsert-block" || next?.op === "commit-block") &&
-        patch.block.id === next.block.id
-      ) {
+        p.op === "upsert-block" &&
+        (nx?.op === "upsert-block" || nx?.op === "commit-block") &&
+        p.block.id === nx.block.id
+      )
         continue;
-      }
-      if (patch.op === "append-code") {
-        blocks.get(patch.blockId)?.codeBlock?.appendCode(patch.textDelta);
-      } else if (patch.op === "append-table-row") {
-        const record = blocks.get(patch.blockId);
-        if (record?.tableBody) {
-          updatePendingTableRow(record, null);
-          record.tableBody.append(
-            buildTableRow(patch.cells, record.alignments ?? [], false),
+      if (p.op === "append-code")
+        blocks.get(p.blockId)?.codeBlock?.appendCode(p.textDelta);
+      else if (p.op === "append-table-row") {
+        const rec = blocks.get(p.blockId);
+        if (rec?.tableBody) {
+          setPendingRow(rec, null);
+          rec.tableBody.append(
+            createTableRow(p.cells, rec.alignments ?? [], false),
           );
         }
-      } else if (patch.op === "set-table-pending-row") {
-        const record = blocks.get(patch.blockId);
-        if (record) updatePendingTableRow(record, patch.cells);
+      } else if (p.op === "set-table-pending-row") {
+        const rec = blocks.get(p.blockId);
+        if (rec) setPendingRow(rec, p.cells);
       } else {
-        const blockId =
-          patch.op === "commit-block" ? patch.blockId : patch.block.id;
-        const isCommit = patch.op === "commit-block";
-        const existing = blocks.get(blockId);
-        if (existing?.committed) continue;
+        const id = p.op === "commit-block" ? p.blockId : p.block.id;
+        const finalized = p.op === "commit-block";
+        const ex = blocks.get(id);
+        if (ex?.finalized) continue;
         if (
-          existing &&
-          ((patch.block.type === "code" && existing.codeBlock) ||
-            (patch.block.type === "table" && existing.tableBody))
+          ex &&
+          ((p.block.type === "code" && ex.codeBlock) ||
+            (p.block.type === "table" && ex.tableBody))
         ) {
-          if (patch.block.type === "table") {
-            updatePendingTableRow(
-              existing,
-              !isCommit ? patch.block.pendingRow : null,
-            );
-          }
-          if (isCommit) existing.committed = true;
+          if (p.block.type === "table")
+            setPendingRow(ex, !finalized ? p.block.pendingRow : null);
+          else if (p.block.type === "code" && finalized && ex.codeBlock)
+            onCodeFinalized(ex.codeBlock, ex.lang ?? p.block.language);
+          if (finalized) ex.finalized = true;
           continue;
         }
         if (
-          existing &&
-          patch.block.type === "list" &&
-          existing.listOrdered === patch.block.ordered &&
-          (!patch.block.ordered || existing.listStart === patch.block.start) &&
-          typeof existing.listItemCount === "number" &&
-          patch.block.items.length >= existing.listItemCount
+          ex &&
+          p.block.type === "list" &&
+          ex.ordered === p.block.ordered &&
+          (!p.block.ordered || ex.start === p.block.start) &&
+          typeof ex.itemCount === "number" &&
+          p.block.items.length >= ex.itemCount
         ) {
-          const prevCount = existing.listItemCount;
-          if (prevCount > 0 && existing.element.lastElementChild) {
-            const lastItem = patch.block.items[prevCount - 1];
-            if (lastItem) {
-              existing.element.lastElementChild.replaceWith(buildListItem(lastItem));
+          if (ex.itemCount > 0 && ex.el.lastElementChild) {
+            const last = p.block.items[ex.itemCount - 1];
+            if (last) ex.el.lastElementChild.replaceWith(createListItem(last));
+          }
+          for (let j = ex.itemCount; j < p.block.items.length; j += 1) {
+            const item = p.block.items[j];
+            if (item) ex.el.append(createListItem(item));
+          }
+          ex.itemCount = p.block.items.length;
+          if (finalized) ex.finalized = true;
+          continue;
+        }
+        const block = p.block;
+        if (
+          ex?.inlineTokens &&
+          (block.type === "paragraph" ||
+            block.type === "heading" ||
+            block.type === "blockquote")
+        ) {
+          const tag =
+            block.type === "heading"
+              ? `h${block.level}`
+              : block.type === "paragraph"
+                ? "p"
+                : "blockquote";
+          if (ex.el.localName === tag) {
+            const tokens = ex.inlineTokens;
+            let prefix = 0;
+            while (
+              prefix < tokens.length &&
+              tokens[prefix] === block.inlines[prefix]
+            )
+              prefix++;
+            while (tokens.length > prefix) {
+              ex.el.lastChild?.remove();
+              tokens.pop();
             }
+            const suffix = block.inlines.slice(prefix);
+            inlines(ex.el, suffix);
+            for (const token of suffix) tokens.push(token);
+            ex.finalized = finalized;
+            continue;
           }
-          for (let j = prevCount; j < patch.block.items.length; j += 1) {
-            existing.element.append(buildListItem(patch.block.items[j]));
-          }
-          existing.listItemCount = patch.block.items.length;
-          if (isCommit) existing.committed = true;
-          continue;
         }
-        const built = renderBlock(patch.block);
-        if (existing) existing.element.replaceWith(built.element);
-        else container.append(built.element);
-        blocks.set(blockId, { ...built, committed: isCommit });
+        const built = renderBlock(p.block, finalized);
+        ex?.codeBlock?.destroy();
+        ex ? ex.el.replaceWith(built.el) : container.append(built.el);
+        blocks.set(id, { ...built, finalized });
       }
     }
   };
 
   const reset = () => {
+    abort.abort();
+    abort = new AbortController();
     buffer = createBuffer();
     consumed = 0;
-    finalizedDone = false;
+    finished = false;
+    previousText = "";
     previousRevision = undefined;
+    for (const rec of blocks.values()) rec.codeBlock?.destroy();
     blocks.clear();
     container.replaceChildren();
   };
 
   return {
-    updateText(text, finalized, contentRevision) {
+    reset,
+    destroy() {
+      abort.abort();
+      container.removeEventListener("copy", onCopy);
+      for (const rec of blocks.values()) rec.codeBlock?.destroy();
+      blocks.clear();
+      container.replaceChildren();
+    },
+    updateText(text, finalized, rev) {
       if (
-        (previousRevision !== undefined && contentRevision !== previousRevision) ||
+        (rev !== previousRevision &&
+          (previousRevision !== undefined ||
+            (rev !== undefined && consumed > 0))) ||
+        (rev === undefined && consumed > 0 && !text.startsWith(previousText)) ||
         text.length < consumed ||
-        (finalizedDone && (!finalized || text.length !== consumed))
-      ) {
+        (finished && (!finalized || text.length !== consumed))
+      )
         reset();
-      }
-      previousRevision = contentRevision;
-      let patches = text.length > consumed ? buffer.append(text.slice(consumed)) : [];
+      previousRevision = rev;
+      if (rev === undefined) previousText = text;
+      let patches =
+        text.length > consumed ? buffer.append(text.slice(consumed)) : [];
       consumed = text.length;
-      if (finalized && !finalizedDone) {
-        finalizedDone = true;
+      if (finalized && !finished) {
+        finished = true;
         patches = patches.concat(buffer.finish());
       }
-      applyPatches(patches);
+      if (patches.length) apply(patches);
     },
   };
 }

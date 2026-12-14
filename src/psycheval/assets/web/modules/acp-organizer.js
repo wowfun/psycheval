@@ -1,293 +1,428 @@
 // @ts-check
+import { mountSessionOrganizer as mountOrganizerRecipe } from "../ui/session-organizer.js";
 import { serveApi } from "./http.js";
 import { formatMessage, t } from "./shared.js";
-import { createMenu } from "../ui/menu.js";
 
-function button(label, onClick) {
-  const el = document.createElement("button");
-  el.type = "button";
-  el.className = "aui-btn";
-  el.textContent = label;
-  el.addEventListener("click", onClick);
-  return el;
-}
+/**
+ * @typedef {{
+ *   readonly sessionId: string;
+ *   readonly title?: string;
+ *   readonly updatedAt?: string;
+ *   readonly alias?: string;
+ *   readonly pinned?: boolean;
+ *   readonly archived?: boolean;
+ * }} StoredSessionDecoration
+ */
 
-export function mountSessionOrganizer(host, topbar, controller, agentId, cwd, activeKey) {
+/**
+ * @param {HTMLElement} host
+ * @param {HTMLElement} identity
+ * @param {HTMLButtonElement} trigger
+ * @param {import("../vendor/pretty-aui/acp/driver.js").AcpController} controller
+ * @param {string} agentId
+ * @param {string} cwd
+ * @param {{
+ *   readonly reportError: (message: string) => void;
+ *   savedTitle?: { readonly sessionId?: string; readonly title?: string };
+ *   readonly saveTitle: (hint: { readonly sessionId: string; readonly title: string }) => void;
+ * }} options
+ */
+export function mountSessionOrganizer(
+  host,
+  identity,
+  trigger,
+  controller,
+  agentId,
+  cwd,
+  { reportError, savedTitle, saveTitle },
+) {
   const path = `/api/acp/agents/${encodeURIComponent(agentId)}/organization`;
-  const title = t("acp_session", "Session");
-  const dialog = document.createElement("dialog");
-  dialog.className = "aui-root acp-sessions";
-  dialog.setAttribute("aria-label", title);
-  const header = document.createElement("header");
-  const heading = document.createElement("strong");
-  heading.textContent = title;
-  const rows = document.createElement("div");
-  rows.className = "acp-session-list";
-  const notice = document.createElement("p");
-  notice.setAttribute("role", "alert");
-  notice.hidden = true;
+  /** @type {Map<string, { readonly sessionId: string; readonly title?: string; readonly updatedAt?: string }>} */
   const sessions = new Map();
+  /** @type {Map<string, number>} */
   const createdAt = new Map();
+  /** @type {Map<string, StoredSessionDecoration>} */
   let decorations = new Map();
+  /** @type {string | undefined} */
   let cursor;
-  let archived = false;
-  let generation = 0;
-  let busy = false;
-  let menu;
-  /** @type {string | null} */
-  let menuRowId = null;
-  /** @type {(() => void) | null} */
-  let cancelRename = null;
-  const trigger = button(title, open);
-  trigger.setAttribute("aria-haspopup", "dialog");
-  const toggle = button(t("acp_archived", "Archived"), () => { archived = !archived; render(); });
-  const more = button(t("acp_load_more", "Load more"), () => act(loadPage, () => {
-    (more.hidden ? rows.lastElementChild?.querySelector("button") : more)?.focus();
-  }));
-  const close = button(t("close", "Close"), () => dialog.close());
-  close.autofocus = true;
-  header.append(heading, toggle, close);
-  dialog.append(header, notice, rows, more);
-  topbar.prepend(trigger);
-  host.append(dialog);
+  let openTicket = 0;
+  let revision = 0;
+  let disposed = false;
+  /** @type {{ readonly sessionId: string; readonly title?: string } | null} */
+  let selected = null;
 
-  function closeRowMenu() {
-    menu?.destroy();
-    menu = undefined;
-    menuRowId = null;
+  function currentSession() {
+    if (!selected) return null;
+    const id = selected.sessionId;
+    const agentTitle =
+      selected.title || sessions.get(id)?.title || decorations.get(id)?.title;
+    const remembered =
+      savedTitle?.sessionId === id && typeof savedTitle.title === "string"
+        ? savedTitle.title
+        : undefined;
+    return {
+      ...sessions.get(id),
+      sessionId: id,
+      title: agentTitle || remembered,
+    };
   }
 
-  async function act(operation, restoreFocus = null) {
-    if (busy) return;
-    const ticket = generation;
-    busy = true;
-    rows.inert = true;
-    rows.setAttribute("aria-busy", "true");
-    more.disabled = toggle.disabled = true;
-    notice.textContent = "";
-    notice.hidden = true;
-    try { await operation(ticket); }
-    catch (error) {
-      if (ticket === generation) {
-        notice.hidden = false;
-        notice.textContent = formatMessage(
-          "acp_session_action_failed",
-          "Session request failed: {detail}",
-          { detail: error.message },
-        );
-      }
-    } finally {
-      if (ticket === generation) {
-        busy = false;
-        rows.inert = false;
-        rows.removeAttribute("aria-busy");
-        more.disabled = toggle.disabled = false;
-        if (dialog.open) restoreFocus?.();
-      }
+  /**
+   * @param {string} id
+   * @param {readonly import("../vendor/pretty-aui/session/store.js").SessionSummarySnapshot[]} [summaries]
+   */
+  function rawSessionForPatch(id, summaries = controller.store.getSessionSummaries()) {
+    const remote = sessions.get(id);
+    const local = summaries.find((s) => s.remoteSessionId === id);
+    const stored = decorations.get(id);
+    const remembered =
+      savedTitle?.sessionId === id && typeof savedTitle.title === "string"
+        ? savedTitle.title
+        : undefined;
+    return {
+      sessionId: id,
+      title:
+        remote?.title ||
+        local?.title ||
+        (selected?.sessionId === id ? selected.title : undefined) ||
+        stored?.title ||
+        remembered,
+      updatedAt: remote?.updatedAt ?? stored?.updatedAt,
+    };
+  }
+
+  /**
+   * @param {readonly import("../vendor/pretty-aui/session/store.js").SessionSummarySnapshot[]} [summaries]
+   * @returns {import("../ui/session-organizer.js").SessionOrganizerData}
+   */
+  function buildData(summaries = controller.store.getSessionSummaries()) {
+    const current = currentSession();
+    if (
+      current?.title &&
+      (savedTitle?.sessionId !== current.sessionId ||
+        savedTitle.title !== current.title)
+    ) {
+      const nextSaved = { sessionId: current.sessionId, title: current.title };
+      savedTitle = nextSaved;
+      saveTitle(nextSaved);
     }
-  }
-  async function loadPage(ticket) {
-    const page = await controller.listSessions(cwd, cursor);
-    if (ticket !== generation) return;
-    for (const session of page.sessions) sessions.set(session.sessionId, session);
-    cursor = page.nextCursor;
-    render();
-  }
-  function open() {
-    ++generation;
-    busy = false;
-    archived = false;
-    render();
-    dialog.showModal();
-    act(async ticket => {
-      const [stored, first] = await Promise.all([
-        serveApi(path),
-        controller.capabilities.listSessions ? controller.listSessions(cwd) : null,
-      ]);
-      if (ticket !== generation) return;
-      decorations = new Map(stored.map(row => [row.sessionId, row]));
-      const summaries = controller.store.getSessionSummaries();
-      if (first) {
-        // Keep off-page display hints only for histories that are still open locally.
-        const loadedIds = new Set(summaries.map(s => s.remoteSessionId));
-        for (const id of sessions.keys()) if (!loadedIds.has(id)) sessions.delete(id);
-        for (const row of first.sessions) sessions.set(row.sessionId, row);
-        cursor = first.nextCursor;
-      }
-      render(summaries);
-    });
-  }
-  dialog.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-    if (menu?.behavior.isOpen) {
-      event.preventDefault();
-      event.stopPropagation();
-      menu.behavior.close({ restoreFocus: true });
-      return;
-    }
-    if (cancelRename) {
-      event.preventDefault();
-      event.stopPropagation();
-      const cancel = cancelRename;
-      cancelRename = null;
-      cancel();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    dialog.close();
-  });
-  dialog.addEventListener("close", () => {
-    if (dialog.open) return;
-    generation++;
-    busy = false;
-    cancelRename = null;
-    closeRowMenu();
-    if (trigger.isConnected) trigger.focus();
-  });
-  async function patch(session, changes, ticket) {
-    const { sessionId, title, updatedAt } = session;
-    const row = await serveApi(path, { method: "PATCH", body: { sessionId, title, updatedAt, ...changes } });
-    if (ticket !== generation) return;
-    if (row) decorations.set(sessionId, row);
-    else decorations.delete(sessionId);
-    render();
-  }
-  function focusRow(id) {
-    const row = Array.from(rows.children).find(el => el.getAttribute("data-session-id") === id);
-    const target = row?.querySelector("form input") ?? row?.querySelector('[aria-haspopup="menu"]') ?? rows.querySelector(".acp-session-name");
-    (target instanceof HTMLElement ? target : toggle).focus();
-  }
-  function render(summaries = controller.store.getSessionSummaries()) {
+
+    /** @type {Map<string, { readonly sessionId: string; readonly title?: string; readonly updatedAt?: string }>} */
     const all = new Map(decorations);
     for (const [id, row] of sessions) all.set(id, row);
-    const loaded = new Map(summaries.map(s => [s.remoteSessionId, s]));
-    for (const [id, s] of loaded) if (!all.has(id)) all.set(id, { sessionId: id, title: s.title });
-    toggle.setAttribute("aria-pressed", String(archived));
-    more.hidden = !cursor || archived;
-    cancelRename = null;
-    closeRowMenu();
-    rows.replaceChildren();
-    const timeOf = s => {
-      const reported = Date.parse(s.updatedAt);
-      return Number.isFinite(reported) ? reported : createdAt.get(loaded.get(s.sessionId)?.sessionKey);
-    };
-    const sorted = [...all.values()]
-      .filter(s => Boolean(decorations.get(s.sessionId)?.archived) === archived)
-      .map(session => ({ session, pref: decorations.get(session.sessionId) ?? {}, timestamp: timeOf(session) }))
-      .sort((a, b) => Number(Boolean(b.pref.pinned)) - Number(Boolean(a.pref.pinned))
-        || (b.timestamp ?? -Number.MAX_VALUE) - (a.timestamp ?? -Number.MAX_VALUE));
-    for (const { session, pref, timestamp } of sorted) {
-      const id = session.sessionId;
-      const label = pref.alias || session.title || id;
-      const row = document.createElement("div");
-      row.className = "acp-session-row";
-      row.dataset.sessionId = id;
-      if (loaded.get(id)?.sessionKey === activeKey()) row.setAttribute("aria-current", "true");
-      const select = button(label, () => act(async ticket => {
-        const local = loaded.get(id);
-        if (local) controller.selectSession(local.sessionKey);
-        else await controller.openSession(id);
-        if (ticket === generation) dialog.close();
-      }));
-      row.append(select);
-      select.classList.add("acp-session-name");
-      select.title = label;
-      if (timestamp !== undefined) {
-        const time = document.createElement("time");
-        time.dateTime = new Date(timestamp).toISOString();
-        const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
-        if (!minutes) time.textContent = t("acp_session_age_now", "now");
-        else if (minutes < 60) time.textContent = formatMessage("acp_session_age_minute", "{count}min", { count: minutes });
-        else if (minutes < 1440) time.textContent = formatMessage("acp_session_age_hour", "{count}h", { count: Math.floor(minutes / 60) });
-        else {
-          const days = Math.floor(minutes / 1440);
-          if (days < 7) time.textContent = formatMessage("acp_session_age_day", "{count}d", { count: days });
-          else if (days < 30) time.textContent = formatMessage("acp_session_age_week", "{count}w", { count: Math.floor(days / 7) });
-          else if (days < 365) time.textContent = formatMessage("acp_session_age_month", "{count}m", { count: Math.floor(days / 30) });
-          else time.textContent = formatMessage("acp_session_age_year", "{count}y", { count: Math.floor(days / 365) });
-        }
-        time.title = new Date(timestamp).toLocaleString();
-        row.append(time);
-      }
-      const pending = loaded.get(id)?.pendingInteractionCount;
-      if (pending) {
-        const badge = document.createElement("span");
-        badge.className = "aui-badge";
-        badge.textContent = pending === 1
-          ? t("acp_one_pending_interaction", "1 pending interaction")
-          : formatMessage("acp_pending_interactions", "{count} pending interactions", { count: pending });
-        row.append(badge);
-      }
-      const edit = changes => act(ticket => patch(session, changes, ticket), () => focusRow(id));
-      const togglePin = () => edit({ pinned: !pref.pinned });
-      const toggleArchive = () => edit({ archived: !archived });
-      const pin = button(pref.pinned ? t("acp_unpin", "Unpin session") : t("acp_pin", "Pin session"), togglePin);
-      const archive = button(archived ? t("acp_restore", "Restore session") : t("acp_archive", "Archive session"), toggleArchive);
-      pin.setAttribute("aria-pressed", String(Boolean(pref.pinned)));
-      const renameLabel = t("acp_rename", "Rename session");
-      function rename() {
-        const form = document.createElement("form");
-        const input = document.createElement("input");
-        input.setAttribute("aria-label", renameLabel);
-        input.maxLength = 256;
-        input.value = pref.alias || session.title || "";
-        const save = document.createElement("button");
-        save.textContent = t("save", "Save");
-        const restoreRow = () => { render(); focusRow(id); };
-        cancelRename = restoreRow;
-        form.onsubmit = event => { event.preventDefault(); cancelRename = null; edit({ alias: input.value.trim() }); };
-        form.append(input, save, button(t("cancel", "Cancel"), restoreRow));
-        row.replaceChildren(form);
-        input.focus();
-        input.select();
-      }
-      function remove() {
-        if (!window.confirm(formatMessage("acp_confirm_delete_session", "Delete “{title}”?", { title: label }))) return;
-        act(async ticket => {
-          await controller.deleteSession(id);
-          sessions.delete(id);
-          if (decorations.has(id)) await patch(session, { pinned: false, archived: false, alias: "" }, ticket);
-          else if (ticket === generation) render();
-        }, () => focusRow(id));
-      }
-      const items = [
-        { id: "pin", label: pin.textContent, run: togglePin },
-        { id: "archive", label: archive.textContent, run: toggleArchive },
-        { id: "rename", label: renameLabel, run: rename },
-      ];
-      if (controller.capabilities.deleteSession) items.push({ id: "delete", label: t("acp_delete_session", "Delete session"), run: remove });
-      const actions = button("⋯", openMenu);
-      actions.setAttribute("aria-haspopup", "menu");
-      actions.setAttribute("aria-label", formatMessage("acp_session_actions", "Actions for {title}", { title: label }));
-      function openMenu() {
-        if (menu?.behavior.isOpen && menuRowId === id) return;
-        closeRowMenu();
-        menuRowId = id;
-        menu = createMenu({
-          trigger: actions,
-          items,
-          onAction: action => {
-            // Let the menu restore focus before the inline rename field takes it.
-            queueMicrotask(() => items.find(item => item.id === action)?.run());
-          },
+    const loaded = new Map(summaries.map((s) => [s.remoteSessionId, s]));
+    for (const [id, s] of loaded) {
+      if (!all.has(id)) {
+        all.set(id, {
+          sessionId: id,
+          ...(s.title !== undefined ? { title: s.title } : {}),
         });
-        menu.behavior.open();
       }
-      row.oncontextmenu = event => { event.preventDefault(); openMenu(); };
-      pin.classList.add("acp-quick");
-      archive.classList.add("acp-quick");
-      row.append(archive, pin, actions);
-      rows.append(row);
     }
-    if (!sorted.length) rows.textContent = t("acp_no_session", "No session yet");
+    if (current && !all.has(current.sessionId)) {
+      all.set(current.sessionId, {
+        sessionId: current.sessionId,
+        ...(current.title !== undefined ? { title: current.title } : {}),
+      });
+    }
+
+    const activeSessionKey = controller.store.activeSessionKey;
+    const canDelete = Boolean(controller.capabilities.deleteSession);
+    /** @type {import("../ui/session-organizer.js").SessionOrganizerRow[]} */
+    const rows = [];
+    for (const session of all.values()) {
+      const id = session.sessionId;
+      const pref = decorations.get(id);
+      const local = loaded.get(id);
+      const reported = session.updatedAt ? Date.parse(session.updatedAt) : NaN;
+      const updatedAt = Number.isFinite(reported)
+        ? reported
+        : local
+          ? createdAt.get(local.sessionKey)
+          : undefined;
+      const title =
+        pref?.alias ||
+        local?.title ||
+        session.title ||
+        (current?.sessionId === id ? current.title : undefined);
+      rows.push({
+        id,
+        ...(title ? { title } : {}),
+        ...(local ? { phase: local.phase } : {}),
+        ...(local
+          ? { pendingInteractionCount: local.pendingInteractionCount }
+          : {}),
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
+        pinned: Boolean(pref?.pinned),
+        archived: Boolean(pref?.archived),
+        active: Boolean(local && local.sessionKey === activeSessionKey),
+        deletable: canDelete,
+        renamable: true,
+      });
+    }
+
+    const activeTitle =
+      (current &&
+        (decorations.get(current.sessionId)?.alias || current.title)) ||
+      undefined;
+
+    return {
+      activeId: current?.sessionId ?? null,
+      ...(activeTitle ? { activeTitle } : {}),
+      rows,
+      hasMore: Boolean(cursor),
+    };
   }
-  return {
-    rememberCreation(key) {
-      const living = new Set(controller.store.getSessionSummaries().map(s => s.sessionKey));
-      for (const id of createdAt.keys()) if (!living.has(id)) createdAt.delete(id);
-      if (living.has(key)) createdAt.set(key, Date.now());
+
+  /**
+   * @param {readonly import("../vendor/pretty-aui/session/store.js").SessionSummarySnapshot[]} [summaries]
+   */
+  function sync(summaries) {
+    if (!disposed) ui.update(buildData(summaries));
+  }
+
+  /**
+   * @param {string} id
+   * @param {{ readonly alias?: string; readonly pinned?: boolean; readonly archived?: boolean }} changes
+   */
+  async function writeChanges(id, changes) {
+    const base = rawSessionForPatch(id);
+    const row = /** @type {StoredSessionDecoration | null} */ (
+      await serveApi(path, {
+        method: "PATCH",
+        body: {
+          sessionId: base.sessionId,
+          title: base.title,
+          updatedAt: base.updatedAt,
+          ...changes,
+        },
+      })
+    );
+    if (disposed) return;
+    revision += 1;
+    if (row) decorations.set(id, row);
+    else decorations.delete(id);
+    sync();
+  }
+
+  const ui = mountOrganizerRecipe({
+    doc: host.ownerDocument,
+    dialogHost: host,
+    identityHost: identity,
+    triggerHost: trigger,
+    initialData: { rows: [] },
+    labels: {
+      dialogTitle: t("acp_session", "Session"),
+      historyButton: t("acp_history", "Session history"),
+      archivedToggle: t("acp_archived", "Archived"),
+      closeDialog: t("close", "Close"),
+      untitledSession: t("acp_untitled", "Untitled session"),
+      renameSession: t("acp_rename", "Rename session"),
+      renameTitleAria: (title) =>
+        formatMessage("acp_rename_title", "Rename {title}", { title }),
+      renameHintTitle: (title) =>
+        formatMessage(
+          "acp_title_rename_hint",
+          "{title} — double-click to rename",
+          { title },
+        ),
+      save: t("save", "Save"),
+      cancel: t("cancel", "Cancel"),
+      pinSession: t("acp_pin", "Pin session"),
+      unpinSession: t("acp_unpin", "Unpin session"),
+      pinnedBadge: t("acp_pinned", "Pinned"),
+      archiveSession: t("acp_archive", "Archive session"),
+      restoreSession: t("acp_restore", "Restore session"),
+      deleteSession: t("acp_delete_session", "Delete session"),
+      confirmDelete: (title) =>
+        formatMessage("acp_confirm_delete_session", "Delete “{title}”?", {
+          title,
+        }),
+      rowActionsAria: (title) =>
+        formatMessage("acp_session_actions", "Actions for {title}", { title }),
+      loadMore: t("acp_load_more", "Load more"),
+      emptyActive: t("acp_no_session", "No session yet"),
+      emptyArchived: t("acp_no_session", "No session yet"),
+      awaitingUser: t("acp_phase_awaiting_user", "Awaiting user"),
+      pendingInteractions: (count) =>
+        formatMessage(
+          "acp_pending_interactions",
+          "{count} pending interactions",
+          { count },
+        ),
+      phaseLabel: (phase) =>
+        t(
+          `acp_phase_${phase === "requires_action" ? "awaiting_user" : phase}`,
+          phase,
+        ),
+      ageNow: t("acp_session_age_now", "now"),
+      ageMinute: (count) =>
+        formatMessage("acp_session_age_minute", "{count}min", { count }),
+      ageHour: (count) =>
+        formatMessage("acp_session_age_hour", "{count}h", { count }),
+      ageDay: (count) =>
+        formatMessage("acp_session_age_day", "{count}d", { count }),
+      ageMonth: (count) =>
+        formatMessage("acp_session_age_month", "{count}mo", { count }),
+      ageYear: (count) =>
+        formatMessage("acp_session_age_year", "{count}y", { count }),
+      actionFailed: (detail) =>
+        formatMessage(
+          "acp_session_action_failed",
+          "Session request failed: {detail}",
+          { detail },
+        ),
     },
-    destroy() { generation++; cancelRename = null; closeRowMenu(); dialog.remove(); trigger.remove(); },
+    onReportError: reportError,
+    async onOpen() {
+      const ticket = ++openTicket;
+      const startRevision = revision;
+      const [stored, first] = await Promise.all([
+        serveApi(path),
+        controller.capabilities.listSessions
+          ? controller.listSessions(cwd)
+          : null,
+      ]);
+      if (disposed || ticket !== openTicket) return;
+      if (revision === startRevision) {
+        decorations = new Map(
+          stored.map((/** @type {StoredSessionDecoration} */ row) => [
+            row.sessionId,
+            row,
+          ]),
+        );
+      }
+      const summaries = controller.store.getSessionSummaries();
+      if (first) {
+        const loadedIds = new Set(summaries.map((s) => s.remoteSessionId));
+        for (const id of sessions.keys()) {
+          if (!loadedIds.has(id)) sessions.delete(id);
+        }
+        for (const row of first.sessions) sessions.set(row.sessionId, row);
+        cursor = first.nextCursor ?? undefined;
+      }
+      sync(summaries);
+    },
+    async onLoadMore() {
+      const ticket = openTicket;
+      const page = await controller.listSessions(cwd, cursor);
+      if (disposed || ticket !== openTicket) return;
+      for (const session of page.sessions) {
+        sessions.set(session.sessionId, session);
+      }
+      cursor = page.nextCursor ?? undefined;
+      sync();
+      if (!cursor && ui.dialog.open) {
+        const fallback = /** @type {HTMLElement | null} */ (
+          ui.dialog.querySelector(
+            ".aui-organizer__list > :last-child .aui-organizer__row-select",
+          )
+        );
+        fallback?.focus({ preventScroll: true });
+      }
+    },
+    async onSelect(id) {
+      const local = controller.store
+        .getSessionSummaries()
+        .find((s) => s.remoteSessionId === id);
+      if (local) controller.selectSession(local.sessionKey);
+      else await controller.openSession(id);
+    },
+    async onRename(id, alias) {
+      await writeChanges(id, { alias });
+    },
+    async onTogglePin(id, pinned) {
+      await writeChanges(id, { pinned });
+    },
+    async onToggleArchive(id, archived) {
+      await writeChanges(id, { archived });
+    },
+    async onDelete(id) {
+      await controller.deleteSession(id);
+      sessions.delete(id);
+      if (decorations.has(id)) {
+        await writeChanges(id, { pinned: false, archived: false, alias: "" });
+      } else {
+        sync();
+      }
+    },
+  });
+
+  /**
+   * @param {import("../vendor/pretty-aui/session/store.js").SessionSnapshot | null} session
+   */
+  function updateSelection(session) {
+    if (
+      session?.remoteSessionId === selected?.sessionId &&
+      session?.title === selected?.title
+    ) {
+      return;
+    }
+    selected = session
+      ? {
+          sessionId: session.remoteSessionId,
+          ...(session.title !== undefined ? { title: session.title } : {}),
+        }
+      : null;
+    sync();
+  }
+
+  const titleView = controller.store.attachView({
+    scope: { kind: "active-session" },
+    sink: {
+      onHydrate: updateSelection,
+      onFlush: (batch) => updateSelection(batch.session),
+    },
+  });
+
+  const initialRevision = revision;
+  serveApi(path)
+    .then((stored) => {
+      if (disposed || openTicket !== 0 || revision !== initialRevision) return;
+      decorations = new Map(
+        stored.map((/** @type {StoredSessionDecoration} */ row) => [
+          row.sessionId,
+          row,
+        ]),
+      );
+      sync();
+    })
+    .catch((error) => {
+      if (!disposed) reportError(error.message);
+    });
+
+  const stopStatusUpdates = controller.store.onLifecycle((event) => {
+    if (
+      !ui.getState().dialogOpen ||
+      ![
+        "phase_changed",
+        "interaction_added",
+        "interaction_resolved",
+        "session_selected",
+      ].includes(event.type)
+    ) {
+      return;
+    }
+    sync();
+  });
+
+  return {
+    /** @param {string} key */
+    rememberCreation(key) {
+      const summaries = controller.store.getSessionSummaries();
+      const living = new Set(summaries.map((s) => s.sessionKey));
+      for (const id of createdAt.keys()) {
+        if (!living.has(id)) createdAt.delete(id);
+      }
+      if (living.has(key)) createdAt.set(key, Date.now());
+      if (ui.getState().dialogOpen) sync(summaries);
+    },
+    destroy() {
+      disposed = true;
+      openTicket += 1;
+      titleView.detach();
+      stopStatusUpdates();
+      ui.destroy();
+    },
   };
 }

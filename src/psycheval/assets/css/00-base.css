@@ -1,6 +1,5 @@
 :root {
   scrollbar-gutter:stable;
-  color-scheme:light;
   --canvas:#f5f3ee;
   --surface:#fffdf8;
   --surface-2:#ece7dd;
@@ -45,12 +44,12 @@ body {
   letter-spacing:.08em;
   text-transform:uppercase;
 }
-h1 {
+h1:where(:not(.aui-root *)) {
   margin:0;
   font-size:38px;
   line-height:1.05;
 }
-h2,h3 {
+h2:where(:not(.aui-root *)),h3:where(:not(.aui-root *)) {
   margin:0;
 }
 .copy {

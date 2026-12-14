@@ -1,0 +1,2 @@
+var c=class extends Error{code;phase;protocol;retryable;accepted;completionUnknown;constructor(a,r,e={}){super(r,e.cause!==void 0?{cause:e.cause}:void 0),this.name="SessionError",this.code=a,e.phase!==void 0&&(this.phase=e.phase),e.protocol!==void 0&&(this.protocol=e.protocol),this.retryable=e.retryable??!1,this.accepted=e.accepted??!1,this.completionUnknown=e.completionUnknown??!1}};export{c as a};
+//# sourceMappingURL=chunk-AKTNYSGM.js.map

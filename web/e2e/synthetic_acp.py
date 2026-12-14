@@ -69,6 +69,37 @@ def complete_prompt(request_id: object, session_id: str, ordinal: int) -> None:
     result(request_id, {"stopReason": "end_turn"})
 
 
+def composer_config(values: dict[str, str]) -> list[dict[str, object]]:
+    return [
+        {
+            "id": key,
+            "category": key,
+            "name": label,
+            "type": "select",
+            "currentValue": values[key],
+            "options": [
+                {
+                    "value": value,
+                    "name": "OpenCode / Hy4 flash Free"
+                    if value == "opencode/hy4"
+                    else value.title(),
+                }
+                for value in choices
+            ],
+        }
+        for key, label, choices in [
+            (
+                "model",
+                "Model",
+                ("swift", "balanced", "large", "fast", "small", "opencode/hy4"),
+            ),
+            ("thought_level", "Effort", ("low", "high")),
+            ("mode", "Mode", ("build", "plan")),
+        ]
+    ]
+
+
+session_configs: dict[str, dict[str, str]] = {}
 session_number = 0
 prompt_number = 0
 catalog_sessions = {
@@ -110,6 +141,14 @@ for line in sys.stdin:
         )
     elif method == "session/new":
         session_number += 1
+        if os.environ.get("PEVAL_E2E_MODEL_OPTIONS") == "1":
+            sid = f"visual-session-{session_number}"
+            values = {"model": "balanced", "thought_level": "low", "mode": "build"}
+            session_configs[sid] = values
+            result(
+                request_id, {"sessionId": sid, "configOptions": composer_config(values)}
+            )
+            continue
         result(
             request_id,
             {
@@ -123,6 +162,10 @@ for line in sys.stdin:
                 },
             },
         )
+    elif method == "session/set_config_option":
+        values = session_configs[params["sessionId"]]
+        values[params["configId"]] = params["value"]
+        result(request_id, {"configOptions": composer_config(values)})
     elif method == "session/set_mode":
         result(request_id, {})
     elif method == "session/list":
@@ -221,6 +264,9 @@ for line in sys.stdin:
             timer.start()
             continue
         if "Show structured tools" in prompt_text:
+            records = [
+                f"record {index:02}: {'abcdefgh' * 14}" for index in range(1, 33)
+            ]
             send(
                 {
                     "jsonrpc": "2.0",
@@ -234,7 +280,8 @@ for line in sys.stdin:
                             "kind": "execute",
                             "status": "in_progress",
                             "rawInput": {
-                                "command": "printf 'alpha\\nbeta\\n'",
+                                "command": "printf '%s\\n' "
+                                + " ".join(f"'{record}'" for record in records),
                                 "cwd": "/workspace",
                             },
                         },
@@ -256,7 +303,7 @@ for line in sys.stdin:
                                     "type": "content",
                                     "content": {
                                         "type": "text",
-                                        "text": "alpha\nbeta\n",
+                                        "text": "\n".join(records) + "\n",
                                     },
                                 }
                             ],

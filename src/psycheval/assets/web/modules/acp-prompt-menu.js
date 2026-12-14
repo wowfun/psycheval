@@ -1,7 +1,20 @@
 // @ts-check
 import { mountMenu } from "../ui/menu.js";
-import { nextDocId } from "../ui/dom.js";
 import { t } from "./shared.js";
+
+/** @type {WeakMap<Document, number>} */
+const docIdCounters = new WeakMap();
+
+/**
+ * @param {Document} doc
+ * @param {string} prefix
+ * @returns {string}
+ */
+function nextDocId(doc, prefix) {
+  const next = (docIdCounters.get(doc) ?? 0) + 1;
+  docIdCounters.set(doc, next);
+  return `${prefix}-${next}`;
+}
 
 /**
  * @typedef {{ readonly id: string; readonly label: string; readonly description: string; readonly run: () => string; }} PromptItem
@@ -20,17 +33,17 @@ export function mountPromptMenu(host, toolbar, store, activeKey, sources, report
   const doc = host.ownerDocument;
   const reference = doc.createElement("button");
   const trigger = doc.createElement("button");
-  for (const button of [reference, trigger]) {
+  for (const button of [trigger, reference]) {
     button.type = "button";
-    button.className = "aui-btn";
+    button.className = "aui-btn aui-btn--ghost";
   }
-  reference.textContent = t("acp_references", "References");
   trigger.textContent = t("acp_prompts", "Prompts");
+  reference.textContent = t("acp_references", "References");
   const menu = doc.createElement("div");
   menu.className = "aui-root aui-menu acp-prompts";
   menu.setAttribute("aria-label", trigger.textContent);
   menu.hidden = true;
-  toolbar.prepend(reference, trigger);
+  toolbar.append(trigger, reference);
   host.append(menu);
 
   let selection = new AbortController();

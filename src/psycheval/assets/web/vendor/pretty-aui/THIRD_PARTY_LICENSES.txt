@@ -4,7 +4,9 @@ Third-Party Notices for Vendored pretty-aui Browser Runtime
 
 ## Donor Code Attribution
 
-Portions of `@pretty-aui/wikilink` (OFM syntax rules, preview allowlist sanitization, relationship graph interaction rules, and heading outline tracking) and the corresponding `pretty-aui` registry recipes are adapted from `jekyll-obsidian`:
+### `jekyll-obsidian`
+
+Portions of `@pretty-aui/wikilink` (OFM syntax rules, preview allowlist sanitization, relationship graph interaction rules, and heading outline tracking) and the corresponding `pretty-aui` knowledge registry recipes are adapted from `jekyll-obsidian`:
 
 ```text
 MIT License
@@ -30,10 +32,23 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### DeepSeek Harness
+
+The new-chat and thinking icon artwork in the web DOM icons recipe is adapted from DeepSeek Harness. The MIT license above applies to this artwork with the following copyright notice.
+
+Copyright (c) 2026 DeepSeek
+
+### `psycheval`
+
+The session organizer modal dialog, inline session title editor, and archive/pin/rename row interaction flow in the web DOM `session-organizer` recipe are adapted from `psycheval` (`acp-organizer.js`). The MIT license above applies to this code with the following copyright notice.
+
+Copyright (c) 2026 Psycheval contributors
+
 ## Runtime Package Dependencies
 
-- `@pretty-aui/core`, `@pretty-aui/wikilink`, `@pretty-aui/session`, and `pretty-aui` (CLI) ship zero external runtime dependencies.
-- `@pretty-aui/acp` depends on `@agentclientprotocol/sdk` (Apache-2.0 / MIT) and `zod` (MIT). `pretty-aui` ships `THIRD_PARTY_NOTICES.md` and `dist/vendor/THIRD_PARTY_LICENSES.txt`, and `pretty-aui vendor` writes `LICENSE` and `THIRD_PARTY_LICENSES.txt` (including donor and bundled runtime notices) into the target directory.
+- `@pretty-aui/design`, `@pretty-aui/core`, `@pretty-aui/wikilink`, `@pretty-aui/session`, and `pretty-aui` (CLI) ship zero external runtime dependencies.
+- `@pretty-aui/acp` depends on `@agentclientprotocol/sdk` (Apache-2.0 / MIT) and `zod` (MIT).
+- Every published package includes `THIRD_PARTY_NOTICES.md`; `pretty-aui vendor` writes `LICENSE` and `THIRD_PARTY_LICENSES.txt` into the target vendor directory; and `pretty-aui add` writes `THIRD_PARTY_NOTICES.md` into the target `uiDir` whenever donor-attributed recipes are installed.
 
 === @agentclientprotocol/sdk@1.4.0 (Apache-2.0) ===
 

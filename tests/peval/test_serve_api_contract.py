@@ -81,6 +81,7 @@ class ServeApiContractTests(unittest.TestCase):
                 "mounts",
                 "timezone",
                 "effective_timezone",
+                "file_downloads",
                 "judge",
             },
         )
@@ -198,7 +199,10 @@ class ServeApiContractTests(unittest.TestCase):
             self.assertEqual(headers["referrer-policy"], "no-referrer")
             self.assertEqual(headers["x-content-type-options"], "nosniff")
 
-        _config, headers = self.config()
+        config, headers = self.config()
+        self.assertEqual(
+            config["file_downloads"], {"admin": True, "annotator": True, "guest": False}
+        )
         self.assertRegex(headers["etag"], r'^"[0-9a-f]{64}"$')
         self.assertEqual(headers["cache-control"], "no-store")
         self.assertEqual(headers["x-content-type-options"], "nosniff")

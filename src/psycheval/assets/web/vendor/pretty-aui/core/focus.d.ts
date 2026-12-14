@@ -1,4 +1,4 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 export declare function getTabbableElements(root: ParentNode, excludeSubtree?: HTMLElement | null): HTMLElement[];
 export type FocusTabMode = "trap" | "flow" | "native";
 export interface FocusControllerOptions {

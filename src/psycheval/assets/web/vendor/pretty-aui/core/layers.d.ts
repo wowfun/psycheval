@@ -1,4 +1,4 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 export type LayerDismissReason = "escape" | "backdrop" | "outside-press" | "programmatic";
 export interface LayerOptions {
     surface: HTMLElement;

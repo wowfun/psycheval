@@ -1,9 +1,11 @@
 // @ts-check
 
-import { createAcpController, createWebSocketConnector } from "../vendor/pretty-aui/acp.js";
+import { createAcpController } from "../vendor/pretty-aui/acp/driver.js";
+import { createWebSocketConnector } from "../vendor/pretty-aui/acp/transport.js";
 import { measureScrollbarCompensation } from "../vendor/pretty-aui/core/scrollbar.js";
-import { isModelConfig } from "../ui/dom.js";
-import { mountSessionPanel } from "../ui/session-panel.js";
+import { formatSettledOutcome } from "../ui/interaction-outcome.js";
+import { isModelConfigOption } from "../ui/model-picker.js";
+import { mountChatPanel } from "../ui/chat-panel.js";
 import { mountSessionOrganizer } from "./acp-organizer.js";
 import { mountPromptMenu } from "./acp-prompt-menu.js";
 import {
@@ -12,8 +14,9 @@ import {
   subscribeWorkspaceInvalidation,
 } from "../app/workspace-runtime.js";
 import { chooseReferences } from "./acp-references.js";
+import { createSidebarController } from "./sidebar.js";
 import { serveApi } from "./http.js";
-import { RENDER_OPTIONS, adminMode, listValue, t } from "./shared.js";
+import { RENDER_OPTIONS, adminMode, formatMessage, listValue, t } from "./shared.js";
 
 const MAX_MODEL_PREFERENCE_LENGTH = 16 * 1024;
 const MAX_PLACEHOLDER_NOTICE_CHARS = 16 * 1024;
@@ -22,6 +25,7 @@ const acpState = {
   initialized: false,
   unsubscribeInvalidation: null,
   scrollbarObserver: null,
+  sidebar: null,
   agents: [],
   cwd: "",
   agentId: "",
@@ -128,10 +132,12 @@ async function refreshPromptCatalog() {
 
 async function refreshAcpConfiguration() {
   if (!acpState.initialized) return;
-  await disconnectAcpAgent({ persist: false });
+  const selected = acpState.agentId;
   try {
     await loadCatalogs();
-    persistUiState({ auto_connect: false });
+    if (selected !== acpState.agentId && (acpState.mounted || acpState.connectingSession)) {
+      await disconnectAcpAgent();
+    }
   } catch (error) {
     showNotice(errorMessage(error), true);
   }
@@ -176,6 +182,19 @@ function bindControls() {
 function openAcpDrawer(opener = null) {
   const panel = drawer();
   if (!panel || !adminMode()) return false;
+  acpState.sidebar ??= createSidebarController({
+    id: "copilot",
+    side: "right",
+    root: drawer,
+    bodyClass: "acp-drawer-open",
+    cssVariable: "--acp-preferred-width",
+    workspaceId: RENDER_OPTIONS?.workspace_id || "default",
+    defaultWidth: width => Math.min(760, Math.max(620, width * 0.44)),
+    resizeLabel: t("acp_sidebar_resize", "Resize Copilot sidebar"),
+    shareActiveWidth: true,
+    onRequestClose: closeAcpDrawer,
+  });
+  acpState.sidebar.sync();
   acpState.opener = opener || document.activeElement;
   panel.hidden = false;
   const backdrop = /** @type {HTMLElement | null} */ (
@@ -194,12 +213,11 @@ function openAcpDrawer(opener = null) {
 function closeAcpDrawer(options = {}) {
   const panel = drawer();
   if (!panel || panel.hidden) return false;
-  panel.hidden = true;
+  acpState.sidebar.close({ restoreFocus: false });
   const backdrop = /** @type {HTMLElement | null} */ (
     document.querySelector("[data-acp-backdrop]")
   );
   if (backdrop) backdrop.hidden = true;
-  document.body.classList.remove("acp-drawer-open");
   stopScrollbarCompensation();
   document.querySelector("[data-acp-open]")?.setAttribute("aria-expanded", "false");
   persistUiState({ open: false });
@@ -262,7 +280,12 @@ async function connectAcpAgent(options = {}) {
     } else if (event.type === "turn_settled") {
       void refreshWorkspace("catalog").catch(error => console.error("peval: workspace refresh after ACP turn failed", error));
     } else if (event.type === "error") {
-      if (showNotice(errorMessage(event.error), true, event.sessionKey)) reported.add(event.error);
+      const mounted = acpState.mounted;
+      if (mounted?.controller === controller && event.error.phase === "transport" && event.error.retryable) {
+        scheduleRecovery(mounted);
+      } else if (!mounted?.recovering && showNotice(errorMessage(event.error), true, event.sessionKey)) {
+        reported.add(event.error);
+      }
     }
   });
   renderControls();
@@ -278,11 +301,104 @@ async function connectAcpAgent(options = {}) {
         showNotice(errorMessage(error), true, key);
       });
     };
-    const panel = mountSessionPanel({
+    const contextActions = document.createElement("div");
+    contextActions.className = "acp-context-actions";
+    const sessionIdentity = document.createElement("div");
+    const history = document.createElement("button");
+    const panel = mountChatPanel({
+      slots: {composerHeader: contextActions, sessionIdentity, beforeNewSession: history},
       container: host,
       store: controller.store,
       theme: "light",
       allowImages: controller.promptCapabilities.image,
+      enablePromptQueue: true,
+      labels: {
+        add: t("acp_add", "Add"),
+        modelSettings: t("acp_model_settings", "Model settings"),
+        placeholder: t("acp_prompt_placeholder", "Ask about this evaluation…"),
+        send: t("acp_send", "Send"),
+        queue: t("acp_queue", "Queue"),
+        recallQueued: t("acp_recall_queued", "Edit"),
+        removeQueued: t("acp_remove_queued", "Remove queued prompt"),
+        queuedAttachments: count => formatMessage("acp_queued_images", "{count} images", { count }),
+        stop: t("acp_stop", "Stop"),
+        attachImage: t("acp_images", "Images"),
+        restoreDraft: t("acp_recover_draft", "Append undelivered draft"),
+        removeAttachment: t("acp_remove_image", "Remove image"),
+        imagesUnsupported: t("acp_images_unsupported", "This Agent does not accept images. Your draft is unchanged."),
+        imageErrorType: t("acp_image_error_type", "Image signature and MIME must match PNG, JPEG, WebP or GIF."),
+        imageErrorDecode: t("acp_image_error_decode", "The image could not be read or decoded."),
+        imageErrorDimensions: t("acp_image_error_dimensions", "Images must fit 8,000 pixels per edge and 16 million pixels total."),
+        imageErrorBudget: t("acp_image_error_budget", "Images exceed the remaining 8 MiB base64 budget."),
+        imageErrorCount: t("acp_image_error_count", "A message allows at most four images."),
+        imageUnavailable: t("acp_image_unavailable", "Image unavailable"),
+        newSession: t("acp_new_session", "New session"),
+        resetSession: t("acp_reset_session", "Start fresh…"),
+        reconnect: t("acp_retry", "Retry"),
+        sessionOptionPrefix: t("acp_session", "Session"),
+        historyOmitted: t("acp_history_gap", "{count} earlier items omitted."),
+        emptyHeroTitle: t("acp_empty_title", "Start a conversation"),
+        emptyHeroSubtitle: t("acp_empty_description", "Messages, tool activity, and plans will appear here."),
+        copy: t("acp_copy", "Copy"),
+        copied: t("acp_copied", "Copied"),
+        conversationTurns: t("acp_conversation_turns", "Conversation turns"),
+        turnStarted: t("acp_turn_started", "Turn started"),
+        turnCompleted: t("acp_turn_completed", "Turn completed"),
+        turnCancelled: t("acp_turn_cancelled", "Turn cancelled"),
+        turnFailed: t("acp_turn_failed", "Turn failed"),
+        takeTime: t("acp_take_time", "Take time"),
+        timerPaused: t("acp_timer_paused", "Paused"),
+        approvePlan: t("acp_approve_plan", "Approve plan"),
+        previousQuestion: t("acp_previous_question", "Previous"),
+        nextQuestion: t("acp_next_question", "Next"),
+        recommended: t("acp_recommended", "Recommended"),
+        selectPlaceholder: t("acp_select_placeholder", "Select an option..."),
+        requestPlanChanges: t("acp_request_plan_changes", "Request changes"),
+        planFeedbackPlaceholder: t("acp_plan_feedback_placeholder", "Describe the changes..."),
+        rememberForSession: t("acp_remember_for_session", "Remember for session"),
+        inspectDetails: t("acp_inspect_details", "Inspect details"),
+        settledOutcome: record => record.selectedOption?.name ?? t(`acp_outcome_${record.outcome}`, formatSettledOutcome(record)),
+        turnLabel: count => formatMessage("acp_turn_label", "Turn {count}", { count }),
+        allow: t("allow", "Allow"),
+        deny: t("acp_deny", "Deny"),
+        cancel: t("cancel", "Cancel"),
+        submit: t("acp_continue", "Continue"),
+        decline: t("acp_decline", "Decline"),
+        openUrl: t("acp_open_link", "Open link"),
+        required: t("required", "Required"),
+        invalid: t("acp_invalid_value", "Invalid value"),
+        searchModels: t("acp_search_models", "Search models"),
+        noMatchingModels: t("acp_no_matching_models", "No matching models"),
+        jumpToLatest: t("acp_scroll_latest", "Scroll to latest message"),
+        earlierNotices: count => formatMessage("acp_earlier_notices", "Earlier notices ({count})", { count }),
+        showMoreLines: count => formatMessage("acp_tool_expand_lines", "... more {count} lines", { count }),
+        showLessLines: t("acp_tool_collapse_lines", "Show less"),
+        terminalCommand: t("acp_terminal_command", "Command"),
+        terminalOutput: t("acp_terminal_output", "Command output"),
+        statusLabel: status => t(`acp_status_${status}`, status),
+        configLabel: cfg => isModelConfigOption(cfg) ? t("model", "Model") : cfg.id === "mode" ? t("acp_mode", "Mode") : cfg.name,
+        phaseLabel: p => t(`acp_phase_${p === "requires_action" ? "awaiting_user" : p}`, p),
+        connectionLabel: p => t(`acp_connection_${p}`, p),
+        turnSteps: t("acp_turn_steps", "Work details"),
+        reasoning: t("acp_reasoning", "Think"),
+        processActivity: (category, state, fallback) => t(`acp_process_${state}_${category}`, fallback),
+        thinkingNext: title => formatMessage("acp_thinking_next", "{title}, thinking about the next step", { title }),
+        processList: (parts, more) => {
+          if (parts.length === 2) {
+            const [first, second] = parts;
+            return formatMessage("acp_join_two", "{first} and {second}", { first, second });
+          }
+          const title = parts.join(t("acp_comma", ", "));
+          return more ? formatMessage("acp_more", "{title}, etc.", { title }) : title;
+        },
+        turnCompletedIn: seconds => {
+          const minutes = Math.floor(seconds / 60);
+          const parts = [];
+          if (minutes) parts.push(formatMessage("acp_duration_minutes", "{count}min", { count: minutes }));
+          if (!minutes || seconds % 60) parts.push(formatMessage("acp_duration_seconds", "{count}s", { count: seconds % 60 }));
+          return formatMessage("acp_turn_duration", "Completed in {duration}", { duration: parts.join(" ") });
+        },
+      },
       onSend: key => controller.send(key),
       onNewSession: () => attempt(controller.newSession().then(key => organizer.rememberCreation(key))),
       onInterrupt: key => attempt(controller.interrupt(key), key),
@@ -295,18 +411,22 @@ async function connectAcpAgent(options = {}) {
       onSetConfigOption: (key, id, value) => {
         const option = controller.store.getSessionSnapshot(key)?.configOptions.find(item => item.id === id);
         return attempt(controller.setConfigOption(key, id, value).then(() => {
-          if (isCurrent() && isModelConfig(option ?? { id })) {
+          if (isCurrent() && isModelConfigOption(option ?? { id })) {
             const accepted = controller.store.getSessionSnapshot(key)?.configOptions.find(item => item.id === id);
             if (accepted) saveModel(agentId, accepted.currentValue);
           }
         }), key);
       },
     });
-    const organizer = mountSessionOrganizer(host, panel.topbar, controller, agentId, acpState.cwd, () => activeKey);
+    const organizer = mountSessionOrganizer(host, sessionIdentity, history, controller, agentId, acpState.cwd, {
+      reportError: message => showNotice(message, true),
+      savedTitle: readSavedUi().sessionTitles?.[agentId],
+      saveTitle: hint => persistUiState({ sessionTitles: {...readSavedUi().sessionTitles, [agentId]: hint} }),
+    });
     if (!savedSessionId) organizer.rememberCreation(initialKey);
     const actions = mountPromptMenu(
       host,
-      panel.actionsHost,
+      contextActions,
       controller.store,
       () => activeKey,
       { hasReference: () => Boolean(currentReference()), loadReference: loadWorkbenchReference, getPromptGroups },
@@ -322,6 +442,10 @@ async function connectAcpAgent(options = {}) {
       phase,
       activeKey,
       reported,
+      recoveryTimer: null,
+      recoveryAttempt: 0,
+      recoveredAt: 0,
+      recovering: false,
     };
     acpState.connecting = false;
     persistUiState({ auto_connect: true });
@@ -352,18 +476,46 @@ async function connectAcpAgent(options = {}) {
   }
 }
 
-async function reconnectAcpAgent() {
+const recoveryDelays = [1000, 2000, 4000];
+
+function scheduleRecovery(mounted) {
+  if (acpState.mounted !== mounted || mounted.recoveryTimer !== null || mounted.recovering) return;
+  if (mounted.recoveredAt && Date.now() - mounted.recoveredAt >= 30_000) mounted.recoveryAttempt = 0;
+  mounted.recoveredAt = 0;
+  const delay = recoveryDelays[mounted.recoveryAttempt];
+  if (delay === undefined) return;
+  mounted.recoveryTimer = window.setTimeout(() => {
+    mounted.recoveryTimer = null;
+    if (acpState.mounted !== mounted || mounted.phase !== "error") return;
+    mounted.recoveryAttempt++;
+    void reconnectAcpAgent(true);
+  }, delay);
+}
+
+async function reconnectAcpAgent(automatic = false) {
   const mounted = acpState.mounted;
   if (!mounted || acpState.connecting) return false;
   acpState.connecting = true;
   renderControls();
-  try { await mounted.controller.reconnect(); return true; }
+  window.clearTimeout(mounted.recoveryTimer);
+  mounted.recoveryTimer = null;
+  mounted.recovering = automatic;
+  try {
+    await mounted.controller.reconnect({preserveSessions: automatic});
+    if (!automatic) mounted.recoveryAttempt = 0;
+    mounted.recoveredAt = Date.now();
+    return true;
+  }
   catch (error) {
-    if (acpState.mounted === mounted && !mounted.reported.has(error)) showNotice(errorMessage(error), true);
+    if (acpState.mounted === mounted && (!automatic || mounted.recoveryAttempt >= recoveryDelays.length) && !mounted.reported.has(error)) {
+      showNotice(errorMessage(error), true);
+    }
     return false;
   } finally {
     if (acpState.mounted === mounted) {
+      mounted.recovering = false;
       acpState.connecting = false;
+      if (automatic && mounted.phase === "error") scheduleRecovery(mounted);
       renderControls();
     }
   }
@@ -387,6 +539,7 @@ async function disconnectAcpAgent(options = {}) {
 }
 
 async function releaseMounted(mounted) {
+  window.clearTimeout(mounted.recoveryTimer);
   mounted.unsubscribe();
   mounted.actions.destroy();
   mounted.organizer.destroy();

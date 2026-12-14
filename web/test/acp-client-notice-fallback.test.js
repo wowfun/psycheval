@@ -27,7 +27,7 @@ const browser = installBrowserDom(
           agents: [{ id: "broken", title: "Broken Agent" }],
         });
       }
-      if (String(path) === "/api/prompts") return response([]);
+      if (String(path) === "/api/prompts" || String(path).endsWith("/organization")) return response([]);
       throw new Error(`unexpected request: ${path}`);
     },
   },

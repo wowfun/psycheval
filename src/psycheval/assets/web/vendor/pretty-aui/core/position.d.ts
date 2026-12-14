@@ -1,4 +1,4 @@
-import { type Destroyable } from "./dom.js";
+import { type Destroyable } from "./dom-base.js";
 export type LogicalSide = "top" | "bottom" | "left" | "right" | "inline-start" | "inline-end";
 export type PhysicalSide = "top" | "bottom" | "left" | "right";
 export type PlacementAlign = "start" | "center" | "end";
@@ -51,3 +51,19 @@ export interface PositionTracker extends Destroyable {
     wake(): void;
 }
 export declare function trackPosition(options: TrackPositionOptions): PositionTracker;
+export interface PointerCorridorOptions {
+    readonly anchor: HTMLElement;
+    readonly floating: HTMLElement;
+    readonly graceMs?: number;
+    readonly paddingPx?: number;
+    readonly onExit: () => void;
+}
+export interface PointerCorridorHandle extends Destroyable {
+    cancel(): void;
+}
+/**
+ * Diagonal safe-triangle pointer corridor between an anchor/rail and a floating surface.
+ * Attaches a `pointermove` listener ONLY during the active handoff window after leaving `anchor`,
+ * detaching immediately once the pointer enters `floating` or leaves the corridor.
+ */
+export declare function createPointerCorridor(options: PointerCorridorOptions): PointerCorridorHandle;

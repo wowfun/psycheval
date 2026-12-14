@@ -22,7 +22,7 @@ const browser = installBrowserDom(`
     if (String(path) === "/api/acp/agents") {
       return response({ cwd: "/workspace", agents: [{ id: "opencode", title: "OpenCode" }] });
     }
-    if (String(path) === "/api/prompts") return response([]);
+    if (String(path) === "/api/prompts" || String(path).endsWith("/organization")) return response([]);
     throw new Error(`unexpected request: ${path}`);
   },
 });

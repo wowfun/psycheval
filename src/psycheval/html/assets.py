@@ -25,8 +25,12 @@ WORKSPACE_STYLESHEET_PARTS = (
     "web/styles/base.css",
     "web/styles/controls.css",
     "web/styles/overlays.css",
-    "web/styles/session.css",
+    "web/styles/dialog.css",
+    "web/styles/markdown.css",
+    "web/styles/tool-blocks.css",
     "web/styles/composer.css",
+    "web/styles/interactions.css",
+    "web/styles/session.css",
     "css/32-acp-client.css",
     "css/34-jobs.css",
 )
@@ -37,7 +41,13 @@ def load_asset_text(name: str) -> str:
 
 
 def load_workspace_stylesheet() -> str:
-    return "\n".join(load_asset_text(part) for part in WORKSPACE_STYLESHEET_PARTS)
+    parts = []
+    for name in WORKSPACE_STYLESHEET_PARTS:
+        css = load_asset_text(name)
+        if name.startswith("css/") and name != "css/32-acp-client.css":
+            css = f"@layer workspace {{\n{css}\n}}"
+        parts.append(css)
+    return "\n".join(parts)
 
 
 def replace_template_tokens(template: str, values: dict[str, str]) -> str:
