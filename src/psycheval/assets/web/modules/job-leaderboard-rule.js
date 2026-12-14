@@ -18,7 +18,7 @@ export function createJobRuleEditor(panel, onSave) {
       const search = field === "task" ? `<input type="search" data-task-option-search aria-label="${esc(t("jobs_search_tasks", "Search Tasks"))}" placeholder="${esc(t("jobs_search_tasks", "Search Tasks"))}">` : "";
       return `<div>${search}<label>${esc(label)}<select multiple data-rule-field="${field}">${options.map(v => `<option value="${esc(v)}" ${selected.includes(v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label></div>`;
     });
-    body.innerHTML = `<select aria-label="${esc(title)}" data-mode><option value="include">${esc(t("job_rule_include", "Include matching Trials"))}</option><option value="exclude">${esc(t("job_rule_exclude", "Exclude matching Trials"))}</option></select><div class="job-rule-fields">${labels.join("")}<div>${esc(t("score", "Score"))}${numericEditor("", null, t("score", "Score"))}</div></div><output role="status"></output><div class="jobs-actions"><button type="button" class="action-button" data-cancel>${esc(t("cancel", "Cancel"))}</button>${adminMode() ? `<button type="button" class="action-button primary" data-save>${esc(t("save", "Save"))}</button><button type="button" class="action-button" data-remove>${esc(t("job_rule_remove", "Remove rule"))}</button>` : ""}</div>`;
+    body.innerHTML = `<select aria-label="${esc(title)}" data-mode><option value="include">${esc(t("job_rule_include", "Include matching Trials"))}</option><option value="exclude">${esc(t("job_rule_exclude", "Exclude matching Trials"))}</option></select><div class="job-rule-fields">${labels.join("")}<div>${esc(t("score", "Score"))}${numericEditor("job-score", t("score", "Score"))}</div></div><output role="status"></output><div class="jobs-actions"><button type="button" class="action-button" data-cancel>${esc(t("cancel", "Cancel"))}</button>${adminMode() ? `<button type="button" class="action-button primary" data-save>${esc(t("save", "Save"))}</button><button type="button" class="action-button" data-remove>${esc(t("job_rule_remove", "Remove rule"))}</button>` : ""}</div>`;
     body.querySelector("[data-mode]").value = saved?.mode || "include";
     setNumericEditor(body.querySelector("[data-numeric-editor]"), saved?.conditions.score);
     showCount(snapshot);
@@ -60,7 +60,7 @@ export function createJobRuleEditor(panel, onSave) {
     clearTimeout(timer);
     buttons(dirty);
     const output = body.querySelector("output");
-    output.textContent = rule === undefined ? t("numeric_invalid", "Enter valid bounds") : t("loading", "Loading…");
+    output.textContent = rule === undefined ? "" : t("loading", "Loading…");
     if (rule === undefined) return;
     timer = setTimeout(async () => {
       try {

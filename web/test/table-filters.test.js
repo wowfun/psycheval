@@ -4,7 +4,7 @@ import { installBrowserDom } from "./support/browser.js";
 
 const browser = installBrowserDom(`<div id="root"></div>`);
 const tables = await import("../../src/psycheval/assets/web/modules/data-tables.js");
-const { setNumericEditor, readNumericEditor } = await import("../../src/psycheval/assets/web/modules/numeric-filter.js");
+const { setNumericEditor, readNumericEditor, parseNumericExpression, formatNumericExpression } = await import("../../src/psycheval/assets/web/modules/numeric-filter.js");
 test.after(() => browser.cleanup());
 
 test("numeric headers compare raw values using displayed units and distinguish zero from missing", () => {
@@ -17,25 +17,57 @@ test("numeric headers compare raw values using displayed units and distinguish z
     tables.bindDataTableControls(root, { tableId: id, onChange: render });
   };
   render();
-  assert.match(root.querySelector('[data-numeric-op]').getAttribute('aria-label'), /Rate/);
-  assert.equal(tables.filterActive({ condition: { op: 'missing' }, values: [] }), true);
+  const expression = () => root.querySelector("[data-numeric-expression]");
+  assert.match(expression().getAttribute("aria-label"), /Rate/);
+  assert.equal(tables.filterActive({ condition: { op: "missing" }, values: [] }), true);
   assert.equal(tables.filterActive({ values: [] }), false);
-  function apply(op, value, max) {
-    const editor = root.querySelector("[data-numeric-editor]");
-    editor.querySelector("select").value = op;
-    editor.querySelector("[data-numeric-value]").value = value ?? "";
-    editor.querySelector("[data-numeric-max]").value = max ?? "";
-    editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  function type(text) {
+    expression().value = text;
+    expression().dispatchEvent(new window.Event("input", { bubbles: true }));
+  }
+  function apply(text) {
+    type(text);
     root.querySelector("[data-filter-apply]").click();
     return tables.applyDataTableFilters(id, source, columns);
   }
-  assert.deepEqual(apply("eq", "57"), [0.57]);
-  assert.deepEqual(apply("between", "0", "57"), [0, 0.57]);
-  assert.deepEqual(apply("missing"), [null]);
+  assert.deepEqual(apply("x=57"), [0.57]);
+  assert.deepEqual(apply("0 <= x <= 57"), [0, 0.57]);
+  assert.deepEqual(apply("0<x<=57"), [0.57]);
+  assert.deepEqual(apply("x=null"), [null]);
+  assert.deepEqual(apply("x!=null"), source.slice(0, 3));
   const editor = root.querySelector("[data-numeric-editor]");
   setNumericEditor(editor, { op: "lt", value: 0.57 });
-  assert.equal(editor.querySelector("input").value, "57");
+  assert.equal(expression().value, "x<57");
   assert.deepEqual(readNumericEditor(editor), { op: "lt", value: 0.57 });
+  type("x>");
+  assert.equal(root.querySelector("[data-filter-apply]").disabled, true);
+  expression().dispatchEvent(new window.Event("blur"));
+  assert.equal(expression().getAttribute("aria-invalid"), "true");
+  assert.equal(editor.querySelector("[data-numeric-error]").hidden, false);
+  assert.deepEqual(tables.applyDataTableFilters(id, source, columns), source.slice(0, 3));
+  assert.deepEqual(apply(""), source);
+});
+
+test("numeric expressions round trip all boundaries, displayed units and missing values", () => {
+  for (const [text, expected, power = 0] of [
+    ["x>9.3", { op: "gt", value: 9.3 }],
+    ["x != -2e-3", { op: "ne", value: -0.002 }],
+    ["  +.5 < x <= 1 ", { op: "between", value: 0.5, max: 1, bounds: "(]" }],
+    ["0<=x<1", { op: "between", value: 0, max: 1, bounds: "[)" }],
+    ["-1<x<0", { op: "between", value: -1, max: 0, bounds: "()" }],
+    ["1<=x<=1", { op: "between", value: 1, max: 1 }],
+    ["x=null", { op: "missing" }],
+    ["x!=null", { op: "present" }],
+    ["0.00057<x<=1.5", { op: "between", value: 0.57, max: 1500, bounds: "(]" }, 3],
+    ["x=57", { op: "eq", value: 0.57 }, -2],
+    ["x>5e-327", { op: "gt", value: Number.MIN_VALUE }, 3],
+  ]) {
+    assert.deepEqual(parseNumericExpression(text, power), expected);
+    assert.deepEqual(parseNumericExpression(formatNumericExpression(expected, power), power), expected);
+  }
+  for (const text of ["x>", "x=NaN", "x=Infinity", "x>1e500", "x<1e-500", "x<null", "2<x<=1", "x=1+2", "0<x>1", "x!=null || true", "x>1 2"]) {
+    assert.equal(parseNumericExpression(text), undefined, text);
+  }
 });
 
 test("local filter choices derive from currently visible rows before and after Home initialization", () => {

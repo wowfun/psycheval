@@ -49,7 +49,8 @@
 @media(max-width:650px) { .job-result-external > span { grid-column:1; grid-row:2; } .job-result-external > a { grid-column:2; grid-row:2; } }
 .numeric-filter, .job-rule-fields { display:grid; gap:8px; }
 .numeric-filter label, .job-rule-fields label { display:grid; gap:3px; }
-.numeric-filter label[hidden] { display:none; }
+.numeric-filter .numeric-hint { color:var(--muted); font:12px/1.45 var(--mono); white-space:normal; text-transform:none; }
+.numeric-filter [data-numeric-error] { color:var(--fail); white-space:normal; }
 .numeric-filter input, .job-rule-fields select { width:100%; min-width:0; }
 .job-leaderboard-rule { padding:12px; border-bottom:1px solid var(--rule); }
 .job-rule-fields { grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); margin:10px 0; }

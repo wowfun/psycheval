@@ -132,7 +132,7 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
       await taskSearch.fill("no-such-task");
       await expect(rule.locator('[data-rule-field="task"] option:not([hidden])')).toHaveCount(0);
       await taskSearch.fill("");
-      await rule.locator("[data-numeric-op]").selectOption("missing");
+      await rule.locator("[data-numeric-expression]").fill("x=null");
       await expect(rule.locator("output")).toContainText("0 / 1");
       if (role === "admin") {
         const url = `${fixture.origin}/api/collections/jobs/${await ended.getAttribute("data-select-job")}/leaderboard-rule`;
@@ -141,7 +141,7 @@ for (const locale of ["en", "zh-CN"]) for (const role of ["admin", "guest"]) {
         expect(saved.ok()).toBeTruthy();
         await rule.locator("[data-save]").click();
         await expect(rule.locator("[data-rule-conflict]")).toContainText("exclude");
-        await expect(rule.locator("[data-numeric-op]")).toHaveValue("missing");
+        await expect(rule.locator("[data-numeric-expression]")).toHaveValue("x=null");
         await rule.locator("[data-save]").click();
         await expect(ended.locator("[data-job-rule-count]")).toContainText("·");
         await rule.locator("[data-remove]").click();

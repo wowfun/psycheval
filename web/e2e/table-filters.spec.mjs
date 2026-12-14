@@ -73,3 +73,35 @@ for (const width of [1440, 390]) test(`table filters have local choices and one 
     await expect(page.locator("[data-filter-menu][open]")).toHaveCount(1);
   } finally { await stopFixture(fixture); }
 });
+
+test("Leaderboard numeric expressions filter the complete query and restore the applied interval", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_METRICS: "1", PEVAL_E2E_GROUPS: "1" });
+  try {
+    await page.goto(fixture.origin);
+    const rows = page.locator("#leaderboard tbody tr[data-source-key]");
+    const filter = page.locator('#leaderboard [data-filter-menu="score"]');
+    const expression = filter.locator("[data-numeric-expression]");
+    const open = () => filter.locator("summary").click();
+    await expect(rows).toHaveCount(5);
+    await open();
+    await expression.fill("0.5<x<=1");
+    await expression.press("Enter");
+    await expect(rows).toHaveCount(2);
+    await page.reload();
+    await expect(rows).toHaveCount(2);
+    await open();
+    await expect(expression).toHaveValue("0.5<x<=1");
+    await expression.fill("x>");
+    await expression.press("Enter");
+    await expect(expression).toHaveAttribute("aria-invalid", "true");
+    await expect(filter.locator("[data-filter-apply]")).toBeDisabled();
+    await expect(rows).toHaveCount(2);
+    await expression.fill("x=null");
+    await expression.press("Enter");
+    await expect(rows).toHaveCount(0);
+    await open();
+    await expression.fill("x!=null");
+    await expression.press("Enter");
+    await expect(rows).toHaveCount(5);
+  } finally { await stopFixture(fixture); }
+});
