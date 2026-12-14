@@ -100,7 +100,7 @@ function createJobsPage({ root, app }) {
   const columnOptions = { workspaceId: RENDER_OPTIONS?.workspace_id, tableId: "jobs", storage: browserStorage() };
   const deferredRuns = createDeferredRenderRegion({
     root: () => root.querySelector("[data-jobs-collection]"),
-    selector: "[data-table-cell-editor], .column-control[open], .filter-control[open]",
+    selector: "[data-table-fill-active], [data-table-cell-editor], .column-control[open], .filter-control[open]",
     onFlush: () => renderRuns(),
   });
   function summaryHtml(row) {

@@ -1,3 +1,5 @@
+import { bindTableFill, canStartFill } from "./table-fill.js";
+import { beginFeedback } from "./action-feedback.js";
 import { matchesNumeric, validNumeric } from "../app/numeric-condition.js";
 import { numericEditor, readNumericEditor, setNumericEditor } from "./numeric-filter.js";
 import { bindToolbarMenus } from "./toolbar-menu.js";
@@ -6,7 +8,7 @@ import { renderDateTime } from "./date-time.js";
 import { bindTableFilterPopup } from "./table-filter-popup.js";
 import { esc, hasMetricValue, listValue, t } from "./shared.js";
 
-const TABLE_CONTROL_SELECTOR = "input,button,a,select,textarea,label,details,[contenteditable='true'],[data-table-cell-editor],[data-workspace-report-control]";
+const TABLE_CONTROL_SELECTOR = "[data-table-fill-handle],input,button,a,select,textarea,label,details,[contenteditable='true'],[data-table-cell-editor],[data-workspace-report-control]";
 const tableRowActivations = new WeakMap();
 const localControls = createRecentState();
 const tableAdapters = new Map();
@@ -260,14 +262,16 @@ function renderDataCell(row, column, rows, extent = undefined) {
   if (column.select) return `<td class="select-col table-value-selection" data-value-type="selection">${column.html ? column.html(row) : renderDataSelection(row, column)}</td>`;
   const className = typeof column.className === "function" ? column.className(row) : column.className;
   const valueType = tableValueType(column);
-  const edit = resolveTableCellEdit(column, row);
+  const edit = resolveTableCellEdit(column, row, false);
   const classes = [column.numeric ? "num" : "", `table-value-${valueType}`, edit ? "table-cell-editable" : "", column.metric ? metricCellShade(row, column, rows, extent) : "", className || ""].filter(Boolean).join(" ");
   const html = column.html ? column.html(row) : valueType === "datetime" ? renderDateTime(column.value(row)) : esc(tableText(row, column));
   const fullText = tableFullText(row, column);
   const title = column.cellTitle ? (column.cellTitle(row) || fullText) : fullText;
   const attrs = typeof column.cellAttrs === "function" ? column.cellAttrs(row) : (column.cellAttrs || "");
-  const editableAttrs = edit ? ` tabindex="0" aria-keyshortcuts="Enter"` : "";
-  return `<td class="${classes}" data-table-column-key="${esc(column.key)}" data-value-type="${esc(valueType)}"${attrs ? ` ${attrs}` : ""}${title ? ` title="${esc(title)}"` : ""}${fullText ? ` aria-label="${esc(fullText)}"` : ""}${editableAttrs}><div class="table-cell-content">${html}</div></td>`;
+  const fillable = canStartFill(edit, valueType);
+  const editableAttrs = edit ? ` tabindex="0" aria-keyshortcuts="Enter${fillable ? " Alt+ArrowDown Alt+ArrowUp" : ""}"` : "";
+  const handle = fillable ? `<span data-table-fill-handle aria-hidden="true" title="${esc(t("fill_handle", "Drag to fill or press Alt + ↑/↓, then Enter"))}"></span>` : "";
+  return `<td class="${classes}" data-table-column-key="${esc(column.key)}" data-value-type="${esc(valueType)}"${attrs ? ` ${attrs}` : ""}${title ? ` title="${esc(title)}"` : ""}${fullText ? ` aria-label="${esc(fullText)}"` : ""}${editableAttrs}><div class="table-cell-content">${html}</div>${handle}</td>`;
 }
 function metricExtent(column, rows) {
   let min = Infinity, max = -Infinity;
@@ -424,7 +428,7 @@ function syncDataTableSelection(root, { columns = [], rows = [] } = {}) {
     input.toggleAttribute("data-partial", selection.partial);
   });
 }
-function resolveTableCellEdit(column, row) {
+function resolveTableCellEdit(column, row, includeSuggestions = true) {
   const source = typeof column?.edit === "function" ? column.edit(row) : column?.edit;
   if (!source || typeof source.commit !== "function" || tableValueType(column) === "selection") return null;
   const resolve = value => typeof value === "function" ? value(row) : value;
@@ -432,7 +436,7 @@ function resolveTableCellEdit(column, row) {
     ...source,
     value: resolve(source.value),
     options: resolve(source.options),
-    suggestions: resolve(source.suggestions),
+    suggestions: includeSuggestions ? resolve(source.suggestions) : undefined,
   };
 }
 function normalizeTableListValue(value) {
@@ -547,10 +551,19 @@ function bindDataTableEditors(root, { tableId, columns, rows, rowKey, onChange }
   if (!columns.length || !rows.length) return;
   const columnByKey = new Map(columns.map(column => [String(column.key), column]));
   const rowByKey = new Map(rows.map(row => [tableRowKey(row, rowKey), row]));
+  const selector = `[data-table-id="${tableId}"]`;
+  const tables = root.matches?.(selector) ? [root] : root.querySelectorAll(selector);
+  tables.forEach(table => {
+    bindTableFill(table, { tableId, onChange, resolve(cell) {
+      const row = rowByKey.get(cell.closest("tr").dataset.tableRowKey);
+      const column = columnByKey.get(cell.dataset.tableColumnKey);
+      return { row, edit: row && resolveTableCellEdit(column, row, false) };
+    } });
+  });
   root.querySelectorAll(`[data-table-id="${tableId}"] [data-table-column-key]`).forEach(cell => {
     const column = columnByKey.get(cell.dataset.tableColumnKey);
     const row = rowByKey.get(cell.closest("[data-table-row-key]")?.dataset?.tableRowKey || "");
-    if (!row || !resolveTableCellEdit(column, row)) return;
+    if (!row || !cell.classList.contains("table-cell-editable")) return;
     const gesture = tableCellGestures(cell);
     const edit = event => {
       if (isTableControlEvent(event, cell)) return;

@@ -266,3 +266,45 @@ test("a rule count waiting for a stalled reconcile fails without issuing another
     assert.equal(f.requests.filter(r => r.method === "PUT").length, 1);
   } finally { f.close(); }
 });
+
+test("path fill preserves membership and uses one snapshot revision for the whole selection", async () => {
+  const { createFillPlanner } = await import("../../src/psycheval/assets/web/modules/table-fill.js");
+  const config = {
+    datasets: [{ id: "seed", path: "/data/run01" }, { id: "two", path: "/old/a" }, { id: "three", path: "/old/b" }],
+    mounts: [{ id: "jobs", path: "/jobs", dataset_ids: ["two"] }],
+  };
+  const f = fixture(config, request => {
+    assert.equal(request.path, "/api/harbor/registry-cells");
+    assert.equal(request.revision, '"r1"');
+    assert.deepEqual(request.body.datasets, [
+      { dataset_id: "two", new_id: "two", path: "/data/run02", mount_ids: ["jobs"] },
+      { dataset_id: "three", new_id: "three", path: "/data/run03", mount_ids: [] },
+    ]);
+  });
+  try {
+    await f.load();
+    const column = f.manager.datasetColumns().find(c => c.key === "path");
+    const rows = config.datasets.map(row => ({ key: row.id, row, edit: column.edit(row), value: row.path }));
+    const { changes } = createFillPlanner(rows, 0, column.valueType)(2);
+    const result = await rows[0].edit.commitFill(changes);
+    await until(() => f.refreshes === 1);
+    assert.equal(result.saved, 2);
+    assert.equal(f.requests.filter(request => request.method === "PATCH").length, 1);
+  } finally { f.close(); }
+});
+
+test("a rejected configuration fill leaves every target unchanged", async () => {
+  const config = {
+    datasets: [{ id: "seed", path: "/data/01" }, { id: "two", path: "/b" }, { id: "three", path: "/c" }],
+    mounts: [],
+  };
+  const f = fixture(config, () => response({ detail: "Revision changed" }, 412));
+  try {
+    await f.load();
+    const column = f.manager.datasetColumns().find(item => item.key === "path");
+    const changes = config.datasets.slice(1).map((row, index) => ({ row, value: "/data/0" + (index + 2) }));
+    const result = await column.edit(config.datasets[0]).commitFill(changes);
+    assert.deepEqual(result, { saved: 0, failed: 2, error: "Revision changed" });
+    assert.deepEqual(config.datasets.map(item => item.path), ["/data/01", "/b", "/c"]);
+  } finally { f.close(); }
+});

@@ -11,7 +11,7 @@ import { commentFullTooltip, commentPreviewText, commentStatusLabel, renderComme
 
 import { filterActive, tableControls, configureDataTable, agentNameFor, bindDataTableControls, filterLabel, filterValues, renderDataSelection, renderDataTable, selectionColumn } from "./data-tables.js";
 
-const requiredDependencies = ["state", "renderComparisonPanels", "renderReadOnlySourceCategory", "renderReadOnlySourceTags", "renderTaskAlias", "sessionAliasValue", "sourceCategoryEditValue", "sourceCategoryFor", "sourceCategoryValue", "sourceIdentityFor", "sourceTagsEditValue", "sourceTagsFor", "sourceTagsValue", "bindServeExportControls", "bindTrialSelection", "bindServeSourceStateControls", "bindLeaderboardSearchControls", "commitSourceCellEdit", "existingSourceCategoryOptions", "existingSourceTagOptions", "bindLeaderboardCatalogControls", "manageReviewColumn", "catalogSortKey", "filterOptions", "leaderboardRows", "openReviewCommentsModal", "renderLeaderboardPanelControls", "renderLeaderboardSearchControls", "reportRows", "requestCatalogFacets", "requestCatalogSort", "rowAnalysisCount", "bindWorkspaceReportLeaderboardControls", "workspaceReportLeaderboardColumn"];
+const requiredDependencies = ["state", "renderComparisonPanels", "renderReadOnlySourceCategory", "renderReadOnlySourceTags", "renderTaskAlias", "sessionAliasValue", "sourceCategoryEditValue", "sourceCategoryFor", "sourceCategoryValue", "sourceIdentityFor", "sourceTagsEditValue", "sourceTagsFor", "sourceTagsValue", "bindServeExportControls", "bindTrialSelection", "bindServeSourceStateControls", "bindLeaderboardSearchControls", "commitSourceCellEdit", "commitSourceFill", "existingSourceCategoryOptions", "existingSourceTagOptions", "bindLeaderboardCatalogControls", "manageReviewColumn", "catalogSortKey", "filterOptions", "leaderboardRows", "openReviewCommentsModal", "renderLeaderboardPanelControls", "renderLeaderboardSearchControls", "reportRows", "requestCatalogFacets", "requestCatalogSort", "rowAnalysisCount", "bindWorkspaceReportLeaderboardControls", "workspaceReportLeaderboardColumn"];
 let deps;
 
 function configureLeaderboardDataTables(provided) {
@@ -121,8 +121,8 @@ function leaderboardColumns() {
     : column);
   return [
     { key: "dataset_id", label: t("dataset", "Dataset"), valueType: "identity", filterable: true, sortable: true, value: row => row?.dataset_id || "-" },
-    { key: "source_category", label: t("category", "Category"), valueType: "text", filterable: true, filterValues: row => [deps.sourceCategoryFor(row)].filter(Boolean), value: row => deps.sourceCategoryValue(row), html: row => deps.renderReadOnlySourceCategory(row), edit: adminMode() ? { value: row => deps.sourceCategoryEditValue(row), suggestions: deps.existingSourceCategoryOptions, commit: (row, value) => deps.commitSourceCellEdit(row, "category", value) } : undefined },
-    { key: "source_tags", label: t("tags", "Tags"), valueType: "list", filterable: true, filterValues: row => deps.sourceTagsFor(row), value: row => deps.sourceTagsValue(row), html: row => deps.renderReadOnlySourceTags(row), edit: adminMode() ? { value: row => deps.sourceTagsEditValue(row), suggestions: deps.existingSourceTagOptions, commit: (row, value) => deps.commitSourceCellEdit(row, "tags", value) } : undefined },
+    { key: "source_category", label: t("category", "Category"), valueType: "text", filterable: true, filterValues: row => [deps.sourceCategoryFor(row)].filter(Boolean), value: row => deps.sourceCategoryValue(row), html: row => deps.renderReadOnlySourceCategory(row), edit: adminMode() ? { ...sourceFill("category"), value: row => deps.sourceCategoryEditValue(row), suggestions: deps.existingSourceCategoryOptions, commit: (row, value) => deps.commitSourceCellEdit(row, "category", value) } : undefined },
+    { key: "source_tags", label: t("tags", "Tags"), valueType: "list", filterable: true, filterValues: row => deps.sourceTagsFor(row), value: row => deps.sourceTagsValue(row), html: row => deps.renderReadOnlySourceTags(row), edit: adminMode() ? { ...sourceFill("tags"), value: row => Array.isArray(row.source_tags) ? row.source_tags : deps.sourceTagsEditValue(row), suggestions: deps.existingSourceTagOptions, commit: (row, value) => deps.commitSourceCellEdit(row, "tags", value) } : undefined },
     ...serveColumns.slice(0, 2),
     deps.workspaceReportLeaderboardColumn(),
     ...serveColumns.slice(2)
@@ -220,7 +220,7 @@ const columnControl = createColumnControl({
 });
 function renderLeaderboardColumnControls(rows = deps.leaderboardRows()) { return columnControl.render(rows); }
 function bindLeaderboardColumnControls(target) { columnControl.bind(target); }
-const LEADERBOARD_OVERLAY_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
+const LEADERBOARD_OVERLAY_SELECTOR = "[data-table-fill-active], [data-table-cell-editor], details[open], [popover]:popover-open";
 let renderedLeaderboard = null;
 const deferredLeaderboard = createDeferredRenderRegion({
   root: () => $("leaderboard"),

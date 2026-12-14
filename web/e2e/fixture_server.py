@@ -141,6 +141,17 @@ def main() -> None:
 
             for name in ("scored", "empty"):
                 write_task(root / "native" / name, f"fixture/{name}")
+            if os.environ.get("PEVAL_E2E_TABLE_FILL") == "1":
+                for index in range(14):
+                    directory = root / "native" / f"fill-{index:02}"
+                    write_task(directory, f"fixture/fill-{index:02}")
+                    if index in (0, 3):
+                        with (directory / "task.toml").open(
+                            "a", encoding="utf-8"
+                        ) as stream:
+                            stream.write(
+                                f"\n[metadata]\nrank = {5 if index == 0 else 90}\n"
+                            )
             scored = root / "native/scored"
             with (scored / "task.toml").open("a", encoding="utf-8") as task_config:
                 task_config.write(

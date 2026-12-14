@@ -194,6 +194,14 @@ drafts. Double-click a Task cell to rename it, select rows to archive, restore o
 permanently delete them, and use **Sync manifest** only when `dataset.toml` should
 be updated.
 
+To fill a column, hover over the bottom-right corner of a populated editable
+cell and drag **+** up or down. Check the preview and release to apply, or press
+Esc to cancel. With the cell focused, press Alt+Up or Alt+Down, adjust the
+range with the arrow keys and press Enter. Each fill can change up to 128
+records and 1,024 cells. Numbers and numbered unique names advance in either direction.
+Other values copy. Filling stays on the current page and asks before replacing
+existing values.
+
 In the Tasks table, administrators can open **Columns** to create, edit, or
 delete custom columns. Leave the default blank to share the column and its
 options without writing values into Tasks, and enable **Allow annotators to edit

@@ -260,6 +260,13 @@ function createWorkspaceViewRepository({ workspaceId, storage, request }) {
       ], { enforceLimit: false });
       return identified("server", response);
     }
+    const views = new Map(browserViews.map(view => [view.name, view]));
+    const next = editBrowserView(views, current, change);
+    persist([...views.values()]);
+    return identified("browser", next);
+  }
+
+  function editBrowserView(views, current, change) {
     let next = { name: current.name, filters: current.filters, group_by: current.group_by, notes: current.notes };
     if (change.field === "name") next.name = change.value;
     if (change.field === "notes") next.notes = change.value;
@@ -271,14 +278,55 @@ function createWorkspaceViewRepository({ workspaceId, storage, request }) {
     if (serverViews.some(item => item.name === next.name)) {
       throw repositoryError(`A workspace Saved View already uses the name ${next.name}.`);
     }
-    if (browserViews.some(item => item.name === next.name && item.name !== current.name) && !change.overwrite) {
+    if (views.has(next.name) && next.name !== current.name && !change.overwrite) {
       throw repositoryError(`Browser Saved View already exists: ${next.name}`);
     }
-    persist([
-      ...browserViews.filter(item => item.name !== current.name && item.name !== next.name),
-      next,
-    ]);
-    return identified("browser", next);
+    views.delete(current.name);
+    views.set(next.name, next);
+    return next;
+  }
+
+  // Keep origin runs contiguous so a conflict stops later writes even in a
+  // table where local and workspace views are interleaved.
+  async function fill(field, edits) {
+    const saved = [];
+    try {
+      while (saved.length < edits.length) {
+        const start = saved.length;
+        const origin = edits[start].origin;
+        let end = start + 1;
+        while (end < edits.length && edits[end].origin === origin) end++;
+        const items = edits.slice(start, end).map(({ name, previous, value }) => ({ name, previous, value }));
+        if (origin === "server") {
+          const result = await request("/api/views", { method: "PATCH", body: { field, items } });
+          saved.push(...result.saved.map(name => "server:" + name));
+          if (result.error) return { saved, failed: result.failed, error: result.error };
+        } else {
+          const views = new Map(readBrowserViews().map(view => [view.name, view]));
+          const completed = [];
+          try {
+            for (const { name, previous, value } of items) {
+              const current = views.get(name);
+              if (!current) throw repositoryError(`Saved View is not available: ${name}`);
+              const matches = field === "configuration"
+                ? JSON.stringify({ filters: current.filters, group_by: current.group_by }) === JSON.stringify({ filters: normalizeFilters(previous.filters), group_by: previous.group_by })
+                : current[field] === previous;
+              if (!matches) throw repositoryError("Saved View changed; refresh before saving.");
+              const next = editBrowserView(views, current, { field, value });
+              completed.push("browser:" + next.name);
+            }
+          } finally {
+            if (completed.length) {
+              persist([...views.values()]);
+              saved.push(...completed);
+            }
+          }
+        }
+      }
+      return { saved };
+    } catch (error) {
+      return { saved, failed: error.failedCells ?? 1, error: error.message };
+    }
   }
 
   async function remove(ids) {
@@ -330,6 +378,7 @@ function createWorkspaceViewRepository({ workspaceId, storage, request }) {
     list: visibleViews,
     save,
     update,
+    fill,
     delete: remove,
     queryPayload,
     ready: () => serverLoaded,
@@ -343,4 +392,5 @@ export {
   browserViewStorageKey,
   createWorkspaceViewRepository,
   normalizeBrowserView,
+  normalizeName as validateViewName,
 };

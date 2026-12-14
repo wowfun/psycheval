@@ -64,11 +64,12 @@ async function serveApi(path, options = {}) {
   if (!response.ok) reloadExpiredAdminSession(response, payload);
   if (!response.ok) {
     if (payload?.committed === true) publishInvalidations(response, path, method, options.body);
-    const error = /** @type {Error & {status: number, problem?: unknown}} */ (
+    const error = /** @type {Error & {status: number, problem?: unknown, failedCells?: number}} */ (
       new Error(payload?.detail || payload?.title || response.statusText)
     );
     error.status = response.status;
     error.problem = payload;
+    error.failedCells = Number(response.headers?.get?.("X-Peval-Failed-Cells") || 0);
     throw error;
   }
   if (responseEtag) {

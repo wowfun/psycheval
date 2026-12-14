@@ -13,7 +13,7 @@ import { loadCatalogPage, serveDownload } from "./serve-catalog.js";
 import { closeModalSurface, openModalSurface } from "./modal-surfaces.js";
 import { renderMarkdown } from "./markdown.js";
 import { createSidebarController } from "./sidebar.js";
-import { createWorkspaceViewRepository } from "./workspace-view-repository.js";
+import { createWorkspaceViewRepository, validateViewName } from "./workspace-view-repository.js";
 import { commentStatusLabel } from "./comments-ui.js";
 
 let liveWorkspaceViewRepository = null;
@@ -113,6 +113,9 @@ function workspaceViewColumns() {
   const navigateAttrs = view => `data-view-navigate="${esc(view.id)}"`;
   const edit = (field, options = {}) => view => (view.origin === "browser" || adminMode()) ? {
     value: view => workspaceViewEditValue(view, field),
+    validateFill: field === "name" ? validateViewName : undefined,
+    unique: field === "name", occupied: () => workspaceViews().map(item => item.name),
+    commitFill: changes => fillWorkspaceViews(changes, field),
     commit: (view, value) => commitWorkspaceViewCellEdit(view, field, value),
     ...options,
   } : undefined;
@@ -892,6 +895,42 @@ function navigateToWorkspaceView(id) {
   setTimeout(() => card.classList?.remove("navigated"), 1200);
 }
 
+function viewChange(view, field, value) {
+  if (field === "name" || field === "notes") return { field, value };
+  const definition = workspaceViewEditedDefinition(view, field, value);
+  return { field: "configuration", value: view.origin === "browser" ? definition : workspaceViewConfigurationYaml(definition) };
+}
+
+async function fillWorkspaceViews(changes, field) {
+  const repository = workspaceViewRepository();
+  if (!repository) throw new Error(t("view_edit_unavailable", "View editing is unavailable"));
+  const items = changes.map(({ row, value }) => {
+    const change = viewChange(row, field, value);
+    const previous = change.field === "configuration"
+      ? { filters: workspaceViewFilterConfig(row.filters), group_by: row.group_by }
+      : row[field];
+    return { origin: row.origin, name: row.name, previous, ...change };
+  });
+  const result = await repository.fill(items[0].field, items);
+  let applied = false;
+  result.saved.forEach((id, index) => {
+    const { row } = changes[index];
+    applied ||= state.workspaceAppliedViewNames.has(row.id);
+    if (id !== row.id) replaceWorkspaceViewStateName(row.id, id);
+  });
+  state.workspaceViewsRefreshVersion++;
+  const refresh = async () => {
+    await refreshSavedWorkspaceViews();
+    if (applied) await reloadAppliedWorkspaceViews();
+  };
+  try {
+    await refresh();
+  } catch (error) {
+    offerRefresh(beginFeedback("#workspace-views", { key: "home:views:fill", page: "home" }), error, refresh);
+  }
+  return { saved: result.saved.length, failed: result.failed, error: result.error };
+}
+
 async function commitWorkspaceViewCellEdit(view, field, value) {
   const id = String(view?.id || "");
   if (!id || (view.origin !== "browser" && !adminMode()) || !["name", "categories", "tags", "models", "tasks", "jobs", "providers", "group_by", "other_conditions", "notes"].includes(field)) throw new Error(t("view_edit_unavailable", "View editing is unavailable"));
@@ -906,23 +945,16 @@ async function commitWorkspaceViewCellEdit(view, field, value) {
     const repository = workspaceViewRepository();
     if (!repository) throw new Error(t("view_edit_unavailable", "View editing is unavailable"));
     const currentView = workspaceViewForId(id) || view;
-    const configurationField = ["categories", "tags", "models", "tasks", "jobs", "providers", "group_by", "other_conditions"].includes(field);
-    const wireField = configurationField ? "configuration" : field;
-    const definition = configurationField
-      ? workspaceViewEditedDefinition(currentView, field, value)
-      : null;
-    const wireValue = configurationField
-      ? (currentView.origin === "browser" ? definition : workspaceViewConfigurationYaml(definition))
-      : value;
+    const change = viewChange(currentView, field, value);
     let updated;
     try {
-      updated = await repository.update(id, { field: wireField, value: wireValue });
+      updated = await repository.update(id, change);
     } catch (error) {
       if (currentView.origin !== "browser" || !String(error?.message || error).includes("already exists")) throw error;
       const nextName = field === "name" ? String(value || "").trim() : currentView.name;
       const prompt = workspaceViewMessage("view_overwrite_confirm", "Replace the saved view {name}?", { name: nextName });
       if (typeof window.confirm === "function" && !window.confirm(prompt)) throw error;
-      updated = await repository.update(id, { field: wireField, value: wireValue, overwrite: true });
+      updated = await repository.update(id, { ...change, overwrite: true });
     }
     savedRowKey = updated.id;
     if (updated.id !== id) replaceWorkspaceViewStateName(id, updated.id);
@@ -932,7 +964,6 @@ async function commitWorkspaceViewCellEdit(view, field, value) {
     state.workspaceViewsRefreshVersion += 1;
     renderWorkspaceViewRail();
     await refresh();
-
     feedback.dispose();
     return { rowKey: updated.id };
   } catch (error) {

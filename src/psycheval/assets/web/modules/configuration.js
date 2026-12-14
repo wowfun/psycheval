@@ -1,3 +1,4 @@
+import { atomicFill } from "./table-fill.js";
 import { setDisplayTimezone } from "./date-time.js";
 import { beginFeedback, pageFeedback, savedContentPreview } from "./action-feedback.js";
 import { watchOperation } from "./operation-feedback.js";
@@ -232,6 +233,17 @@ async function showPromptConflict(error, prompt, feedback) {
   });
 }
 function acpAgentColumns() {
+  const snapshot = harborConfigState.snapshot;
+  const fill = field => async changes => {
+    const args = field === "args" ? parseAcpArgs(changes[0].value) : null;
+    const values = new Map(changes.map(({ row, value }) => [row.id, args ?? value]));
+    const result = await atomicFill(changes.length, () => mutateAcpAgents({ action: "fill", field, values, snapshot }));
+    if (result.error) return result;
+    if (field === "id") {
+      for (const [id, value] of values) if (harborConfigState.acpSelection.delete(id)) harborConfigState.acpSelection.add(value);
+    }
+    return result;
+  };
   return [
     selectionColumn({
       key: "__acp_agent_select",
@@ -239,10 +251,10 @@ function acpAgentColumns() {
       selectionSet: () => harborConfigState.acpSelection,
       rowAriaLabel: id => `${t("select_row", "Select row")}: ${id}`,
     }),
-    { key: "id", label: t("acp_agent", "Agent"), valueType: "identity", sortable: true, value: agent => agent.id, edit: { value: agent => agent.id, commit: (agent, value) => updateAcpAgent(agent, { agent_id: value }) } },
-    { key: "title", label: t("name", "Name"), valueType: "text", value: agent => agent.title, edit: { value: agent => agent.title, commit: (agent, value) => updateAcpAgent(agent, { title: value }) } },
-    { key: "command", label: t("serve_acp_command", "Executable"), valueType: "path", value: agent => agent.command, edit: { value: agent => agent.command, commit: (agent, value) => updateAcpAgent(agent, { command: value }) } },
-    { key: "args", label: t("serve_acp_args", "Arguments (JSON)"), valueType: "text", value: agent => JSON.stringify(agent.args || []), edit: { value: agent => JSON.stringify(agent.args || []), commit: (agent, value) => updateAcpAgent(agent, { args: parseAcpArgs(value) }) } },
+    { key: "id", label: t("acp_agent", "Agent"), valueType: "identity", sortable: true, value: agent => agent.id, edit: { unique: true, occupied: () => snapshot.acp_agents.map(a => a.id), commitFill: fill("id"), value: agent => agent.id, commit: (agent, value) => updateAcpAgent(agent, { agent_id: value }) } },
+    { key: "title", label: t("name", "Name"), valueType: "text", value: agent => agent.title, edit: { commitFill: fill("title"), value: agent => agent.title, commit: (agent, value) => updateAcpAgent(agent, { title: value }) } },
+    { key: "command", label: t("serve_acp_command", "Executable"), valueType: "path", value: agent => agent.command, edit: { commitFill: fill("command"), value: agent => agent.command, commit: (agent, value) => updateAcpAgent(agent, { command: value }) } },
+    { key: "args", label: t("serve_acp_args", "Arguments (JSON)"), valueType: "text", value: agent => JSON.stringify(agent.args || []), edit: { commitFill: fill("args"), value: agent => JSON.stringify(agent.args || []), commit: (agent, value) => updateAcpAgent(agent, { args: parseAcpArgs(value) }) } },
     { key: "status", label: t("status", "Status"), valueType: "status", value: agent => agent.connected ? t("serve_acp_connected", "Connected") : t("serve_acp_idle", "Not connected"), html: agent => `<span class="acp-config-status${agent.connected ? " connected" : ""}">${esc(agent.connected ? t("serve_acp_connected", "Connected") : t("serve_acp_idle", "Not connected"))}</span>` },
   ];
 }
@@ -504,13 +516,15 @@ function parseAcpArgs(value) {
 async function mutateAcpAgents(body) {
   setConfigurationBusy(true);
   try {
-    let agents = (harborConfigState.snapshot?.acp_agents || []).map(agent => ({
+    let agents = ((body.snapshot || harborConfigState.snapshot)?.acp_agents || []).map(agent => ({
       id: agent.id,
       title: agent.title,
       command: agent.command,
       args: agent.args || [],
     }));
-    if (body.action === "delete") {
+    if (body.action === "fill") {
+      for (const agent of agents) if (body.values.has(agent.id)) agent[body.field] = body.values.get(agent.id);
+    } else if (body.action === "delete") {
       const removed = new Set(body.agent_ids || []);
       agents = agents.filter(agent => !removed.has(agent.id));
     } else {
@@ -523,7 +537,7 @@ async function mutateAcpAgents(body) {
     harborConfigState.snapshot = await serveApi("/api/config", {
       method: "PATCH",
       body: { acp_agents: agents },
-      ifMatch: true,
+      ifMatch: body.snapshot ? serveEtag(body.snapshot) : true,
       etagKey: "/api/config",
     });
     setConfigurationBusy(false);

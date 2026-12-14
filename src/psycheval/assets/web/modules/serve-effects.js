@@ -71,6 +71,24 @@ function existingSourceCategoryOptions() {
     .map(value => String(value || "").trim())
     .filter(value => value && !seen.has(value) && seen.add(value));
 }
+async function commitSourceFill(changes, field) {
+  if (!adminMode()) throw new Error(t("source_edit_unavailable", "Source editing is unavailable"));
+  const items = changes.map(({ row, previous, value }) => ({
+    source: row.source_key, previous: field === "tags" ? listValue(previous) : previous, value,
+  }));
+  const result = await serveApi("/api/source-cells", { method: "PATCH", body: { field, items } });
+  const refresh = async () => {
+    await applyServeMutationPayload({}, { preserveInteractive: true, throwOnError: true });
+    if (field === "category") await refreshSourceCategoryOptions();
+  };
+  try {
+    await refresh();
+  } catch (error) {
+    offerRefresh(beginFeedback("#leaderboard .leaderboard-action-row", { key: "home:source:fill", page: "home" }), error, refresh);
+  }
+  return { saved: result.saved.length, failed: result.failed, error: result.error };
+}
+
 async function commitSourceCellEdit(row, field, value) {
   const sourceKey = row?.source_key;
   if (!adminMode() || !sourceKey || !["alias", "category", "tags"].includes(field)) throw new Error(t("source_edit_unavailable", "Source editing is unavailable"));
@@ -274,6 +292,7 @@ export {
   bindLeaderboardSearchControls,
   clearServeReportCacheExcept,
   commitSourceCellEdit,
+  commitSourceFill,
   createSourceComment,
   deleteSourceComment,
   emptyServeReport,

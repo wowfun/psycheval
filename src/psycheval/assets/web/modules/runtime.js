@@ -9,7 +9,7 @@ import { renderDetailSidebar } from "./detail-sidebar.js";
 import { bindHomeControls } from "./home-controls.js";
 import { bindLeaderboardCatalogControls, manageReviewColumn, catalogSortKey, filterOptions, leaderboardRows, metaFor, renderLeaderboardPanelControls, renderLeaderboardSearchControls, reportRows, requestCatalogFacets, requestCatalogSort, rowAnalysisCount, sourceForTrialIndex, sourceForTrialKey, syncSelectionWithVisibleRows, trajectoryFor } from "./serve-catalog.js";
 import { bindServeSourceStateControls } from "./source-state-controls.js";
-import { bindLeaderboardSearchControls, commitSourceCellEdit, existingSourceCategoryOptions, existingSourceTagOptions, openReviewCommentsModal } from "./serve-effects.js";
+import { bindLeaderboardSearchControls, commitSourceCellEdit, commitSourceFill, existingSourceCategoryOptions, existingSourceTagOptions, openReviewCommentsModal } from "./serve-effects.js";
 import { bindWorkspaceReportLeaderboardControls, workspaceReportLeaderboardColumn } from "./workspace-reports.js";
 import { refreshWorkspaceViews } from "./workspace-views.js";
 import { finalMetric, tokenTotal, trialWallDurationMs } from "./analysis-metrics.js";
@@ -55,6 +55,7 @@ configureLeaderboardDataTables({
   bindServeSourceStateControls,
   bindLeaderboardSearchControls,
   commitSourceCellEdit,
+  commitSourceFill,
   existingSourceCategoryOptions,
   existingSourceTagOptions,
   bindLeaderboardCatalogControls,

@@ -1,3 +1,4 @@
+import { atomicFill } from "./table-fill.js";
 import { createCloseButton, adminMode, esc, t } from "./shared.js";
 import { serveApi, serveEtag } from "./http.js";
 import { openActionForm } from "./action-form.js";
@@ -99,14 +100,56 @@ function createRegistryManager({ root, page, onRefresh, idleTimeoutMs = 15000 })
       }
     };
   }
+  function fillColumn(table, field) {
+    const expectedRevision = revision;
+    const config = snapshot;
+    return async changes => {
+      const byId = new Map((config[table] || []).map(item => [item.id, item]));
+      const mounts = new Map();
+      if (table === "datasets") for (const mount of config.mounts) {
+        for (const id of mount.dataset_ids) {
+          if (!mounts.has(id)) mounts.set(id, []);
+          mounts.get(id).push(mount.id);
+        }
+      }
+      const edits = changes.map(({ row, value }) => {
+        if (table === "rules") return { dataset_id: row.datasetId, task: row.taskName, count: value };
+        const current = byId.get(row.id);
+        if (!current) throw new Error(t("feedback_target_changed", "The selected resource changed; reopen the form"));
+        const target = table === "mounts"
+          ? { original_id: current.id, dataset_ids: current.dataset_ids }
+          : { dataset_id: current.id, mount_ids: mounts.get(row.id) || [] };
+        return { ...target, new_id: current.id, path: current.path, [field]: value };
+      });
+      const result = await atomicFill(changes.length, () => mutate("/api/harbor/registry-cells", "PATCH", { [table]: edits }, { expectedRevision }));
+      if (result.error) return result;
+      for (const { row, value } of changes) {
+        if (field === "new_id") {
+          const selection = table === "mounts" ? selectedMounts : selectedDatasets;
+          if (selection.delete(row.id)) selection.add(value);
+          row.id = value;
+        } else if (table === "rules") row.task.rule_count = value;
+        else row[field] = value;
+      }
+      return result;
+    };
+  }
+  function fillOptions(table, field) {
+    const unique = field === "path" || field === "new_id";
+    return {
+      unique,
+      occupied: () => snapshot[table].map(item => field === "path" ? item.path : item.id),
+      commitFill: fillColumn(table, field),
+    };
+  }
   function datasetColumns() {
     const identity = { key: "id", label: t("harbor_dataset", "Dataset"), valueType: "identity", sortable: true, filterable: true, value: row => row.id };
     if (!adminMode() || !snapshot) return [identity];
     return [
       selectionColumn({ key: "__dataset_select", selectionKey: row => row.id, selectionSet: () => selectedDatasets }),
-      { ...identity, edit: row => ({ value: row.id, commit: (_row, new_id) => updateDataset(row, { new_id }) }) },
-      { key: "path", label: t("harbor_dataset_path", "Dataset path"), valueType: "path", value: row => row.path, edit: row => ({ value: row.path, commit: (_row, path) => updateDataset(row, { path }) }) },
-      { key: "mounts", label: t("serve_harbor_mounts", "Harbor mounts"), valueType: "list", value: row => row.mount_ids || [], edit: row => ({ value: datasetMounts(row.id), suggestions: snapshot?.mounts.map(m => m.id) || [], allowCustom: false, commit: (_row, mount_ids) => updateDataset(row, { mount_ids }) }) },
+      { ...identity, edit: row => ({ ...fillOptions("datasets", "new_id"), value: row.id, commit: (_row, new_id) => updateDataset(row, { new_id }) }) },
+      { key: "path", label: t("harbor_dataset_path", "Dataset path"), valueType: "path", value: row => row.path, edit: row => ({ ...fillOptions("datasets", "path"), value: row.path, commit: (_row, path) => updateDataset(row, { path }) }) },
+      { key: "mounts", label: t("serve_harbor_mounts", "Harbor mounts"), valueType: "list", value: row => row.mount_ids || [], edit: row => ({ ...fillOptions("datasets", "mount_ids"), value: datasetMounts(row.id), suggestions: snapshot?.mounts.map(m => m.id) || [], allowCustom: false, commit: (_row, mount_ids) => updateDataset(row, { mount_ids }) }) },
     ];
   }
   function createDataset(existing) {
@@ -144,9 +187,9 @@ function createRegistryManager({ root, page, onRefresh, idleTimeoutMs = 15000 })
     };
     const columns = [
       selectionColumn({ key: "__mount_select", selectionKey: row => row.id, selectionSet: () => selectedMounts }),
-      { key: "id", label: t("serve_harbor_mount_id", "Mount ID"), valueType: "identity", sortable: true, value: row => row.id, edit: row => ({ value: row.id, commit: (_row, new_id) => update(row, { new_id }) }) },
-      { key: "path", label: t("serve_harbor_jobs_path", "Jobs path"), valueType: "path", value: row => row.path, edit: row => ({ value: row.path, commit: (_row, path) => update(row, { path }) }) },
-      { key: "datasets", label: t("harbor_mount_datasets", "Datasets (in evidence lookup order)"), valueType: "list", value: row => row.dataset_ids, edit: row => ({ value: row.dataset_ids, suggestions: snapshot.datasets.map(d => d.id), allowCustom: false, commit: (_row, dataset_ids) => update(row, { dataset_ids }) }) },
+      { key: "id", label: t("serve_harbor_mount_id", "Mount ID"), valueType: "identity", sortable: true, value: row => row.id, edit: row => ({ ...fillOptions("mounts", "new_id"), value: row.id, commit: (_row, new_id) => update(row, { new_id }) }) },
+      { key: "path", label: t("serve_harbor_jobs_path", "Jobs path"), valueType: "path", value: row => row.path, edit: row => ({ ...fillOptions("mounts", "path"), value: row.path, commit: (_row, path) => update(row, { path }) }) },
+      { key: "datasets", label: t("harbor_mount_datasets", "Datasets (in evidence lookup order)"), valueType: "list", value: row => row.dataset_ids, edit: row => ({ ...fillOptions("mounts", "dataset_ids"), value: row.dataset_ids, suggestions: snapshot.datasets.map(d => d.id), allowCustom: false, commit: (_row, dataset_ids) => update(row, { dataset_ids }) }) },
     ];
     const rows = applyDataTableControls("harbor-mount-registry", snapshot.mounts, columns);
     target.innerHTML = renderDataTable({ tableId: "harbor-mount-registry", columns, rows, rowKey: row => row.id });
@@ -182,7 +225,7 @@ function createRegistryManager({ root, page, onRefresh, idleTimeoutMs = 15000 })
     renderMounts();
     openModalSurface(panel, { opener, focusTarget: panel.querySelector("[data-close]"), onRequestClose: () => closeModalSurface(panel) });
   }
-  return { get ready() { return snapshot !== null; }, refresh, datasetColumns, selectedDatasets, createDataset, removeDatasets, openMounts, taskRuleCountWriter, destroy() { destroyed = true; operationFeedback?.dispose(); setBusy(false); if (panel) { closeModalSurface(panel, { restoreFocus: false }); panel.remove(); } } };
+  return { get ready() { return snapshot !== null; }, refresh, datasetColumns, selectedDatasets, createDataset, removeDatasets, openMounts, taskRuleCountWriter, fillColumn, destroy() { destroyed = true; operationFeedback?.dispose(); setBusy(false); if (panel) { closeModalSurface(panel, { restoreFocus: false }); panel.remove(); } } };
 }
 
 export { createRegistryManager };

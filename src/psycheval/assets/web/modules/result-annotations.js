@@ -5,7 +5,8 @@ import { watchOperation } from "./operation-feedback.js";
 import { beginFeedback } from "./action-feedback.js";
 import { createCommentDisclosure, openCommentsModal, renderCommentCellPreview, commentStatusLabel } from "./comments-ui.js";
 import { bindDataTableControls, renderDataTable } from "./data-tables.js";
-import { customColumnEditor, encodeCustomColumnKey, formatCustomColumnValue, openCustomColumnModal, parseCustomColumnInput, UNCHANGED_METADATA_SENTINEL } from "./task-custom-columns.js";
+import { createDeferredRenderRegion } from "./deferred-render.js";
+import { customColumnEditor, fillCustomColumn, encodeCustomColumnKey, formatCustomColumnValue, openCustomColumnModal, parseCustomColumnInput, UNCHANGED_METADATA_SENTINEL } from "./task-custom-columns.js";
 
 const readers = new Set();
 const resource = source => `/api/result-annotations/${encodeURIComponent(source)}`;
@@ -61,8 +62,8 @@ function catalogReviewsChanged(page) {
   for (const reader of readers) reader.refresh(page);
 }
 
-function changed(source, target, fields, generation) {
-  for (const reader of readers) if (reader.source === source) reader.apply(target, fields, generation);
+function changed(source, updates, generation) {
+  for (const reader of readers) if (reader.source === source) reader.apply(updates, generation);
   if (snapshotWorkspace().context?.page === "home") {
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(async () => {
@@ -79,7 +80,7 @@ function commentOptions(source, item) {
     const payload = await serveApi(comment ? `${url}/${encodeURIComponent(comment.id)}` : url,
       { method, ifMatch: comment?.revision, body: body === undefined ? undefined : { body } });
     item.comments = payload.comments;
-    changed(source, item.key, { comments: item.comments }, payload.generation);
+    changed(source, [{ target: item.key, comments: item.comments }], payload.generation);
     return item.comments;
   }
   return { comments: item.comments, canCreate: canAnnotate(),
@@ -99,7 +100,7 @@ function valueColumn(column) {
       if (!(adminMode() || canAnnotate() && column.annotator_editable) || isItem && !row.scoring_result?.key) return null;
       const previous = value(row);
       const target = isItem ? row.scoring_result.key : "trial";
-      return customColumnEditor(column, previous, async (_row, input) => {
+      const editor = customColumnEditor(column, previous, async (_row, input) => {
         if (input === UNCHANGED_METADATA_SENTINEL) return;
         const next = parseCustomColumnInput(column.type, input, column.options);
         if (JSON.stringify(next) === JSON.stringify(previous)) return;
@@ -107,8 +108,18 @@ function valueColumn(column) {
         const owner = isItem ? row.scoring_result : row;
         const field = isItem ? "values" : "trial_values";
         owner[field] = { ...owner[field], [column.id]: payload.value };
-        changed(sourceKey(row), target, { column: column.id, value: payload.value }, payload.generation);
+        changed(sourceKey(row), [{ target, column: column.id, value: payload.value }], payload.generation);
       });
+      const source = sourceKey(row);
+      return {
+        ...editor, fillKey: isItem ? resultRowKey(row) : source, ownerKey: source,
+        owner: { source }, target: { target, previous },
+        commitFill: changes => fillCustomColumn(column, changes,
+          groups => serveApi("/api/trial-columns/cells", { method: "PATCH", body: { column: column.id, groups } }),
+          ({ source, cells }, _saved, generation) => {
+            changed(source, cells.map(({ target, value }) => ({ target, column: column.id, value })), generation);
+          }),
+      };
     },
   };
 }
@@ -178,19 +189,22 @@ function createReviewSource(source, request) {
     for (const view of views) view.sync(target, fields);
   }
 
-  function apply(target, fields, generation) {
+  function apply(updates, generation) {
     if (!sheet || sheet.annotation_error || generation <= sheet.generation) return;
-    // Only advance an unbroken sequence of changes already applied locally.
+    // A single generation can contain changes to several results of this Trial.
     if (generation === sheet.generation + 1) sheet.generation = generation;
-    if (target === "trial") {
-      sheet.trial_values[fields.column] = fields.value;
-      return;
+    const items = new Map(sheet.scoring_results.map(item => [item.key, item]));
+    for (const { target, column, value, comments } of updates) {
+      if (target === "trial") {
+        sheet.trial_values[column] = value;
+        continue;
+      }
+      const item = items.get(target);
+      if (!item) continue;
+      if (comments) item.comments = comments;
+      else item.values = { ...item.values, [column]: value };
+      sync(target, comments ? { comments: true } : { values: true });
     }
-    const item = sheet.scoring_results.find(item => item.key === target);
-    if (!item) return;
-    if (fields.comments) item.comments = fields.comments;
-    else item.values = { ...item.values, [fields.column]: fields.value };
-    sync(target, fields.comments ? { comments: true } : { values: true });
   }
 
   function update(next) {

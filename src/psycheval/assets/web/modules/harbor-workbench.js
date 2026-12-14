@@ -10,6 +10,7 @@ import { taskColumns, taskRowIdentity, taskSearchText, renderTaskTable, flattenT
 import {
   customCellValue, customColumnEditor, UNCHANGED_METADATA_SENTINEL,
   discoverCustomColumns,
+  fillCustomColumn,
   encodeCustomColumnKey,
   formatCustomColumnValue,
   isCustomColumnKey,
@@ -29,8 +30,8 @@ import { createTaskBrowser } from "./harbor-task-browser.js";
 
 const HARBOR_TABLE_ID = "harbor-datasets";
 
-const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-summary] details[open], [data-task-scoring-actions] details[open], [data-harbor-overview] [popover]:popover-open, [data-task-summary] [popover]:popover-open";
-const REGISTRY_OVERLAY_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
+const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-fill-active], [data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-summary] details[open], [data-task-scoring-actions] details[open], [data-harbor-overview] [popover]:popover-open, [data-task-summary] [popover]:popover-open";
+const REGISTRY_OVERLAY_SELECTOR = "[data-table-fill-active], [data-table-cell-editor], details[open], [popover]:popover-open";
 const trackedWorkbenchOperations = new Set();
 let workbenchMutationBusy = false;
 let renderedRegistry = null;
@@ -662,6 +663,18 @@ function sameCustomValue(left, right) {
   return false;
 }
 
+function applySavedMetadata(row, task) {
+  Object.assign(row.task, task);
+  updateInventoryTask(row.datasetId, row.taskName, task);
+  const viewingCleanToml = row.datasetId === workbenchState.datasetId
+    && row.taskName === workbenchState.taskName
+    && workbenchTaskBrowser()?.currentFile()?.path === "task.toml"
+    && !isHarborDirty();
+  if (viewingCleanToml) {
+    void workbenchTaskBrowser()?.openPath("task.toml", { focus: false });
+  }
+}
+
 async function commitTaskMetadataCell(row, col, rawInput) {
   if (row?.kind !== "task" || datasetIsReadOnly(row.dataset)) {
     throw new Error(t("harbor_dataset_read_only", "Dataset is read-only"));
@@ -676,17 +689,7 @@ async function commitTaskMetadataCell(row, col, rawInput) {
       body: { key: col.rawKey, value: parsed, ...(col.granularity === "item" ? { item_key: row.scoringItem.key } : {}) },
       ifMatch: row.task.revision,
     });
-    if (saved?.task) {
-      Object.assign(row.task, saved.task);
-      updateInventoryTask(row.datasetId, row.taskName, saved.task);
-    }
-    const viewingCleanToml = row.datasetId === workbenchState.datasetId
-      && row.taskName === workbenchState.taskName
-      && workbenchTaskBrowser()?.currentFile()?.path === "task.toml"
-      && !isHarborDirty();
-    if (viewingCleanToml) {
-      void workbenchTaskBrowser()?.openPath("task.toml", { focus: false });
-    }
+    if (saved?.task) applySavedMetadata(row, saved.task);
     if (saved?.id) {
       // The cell updates the shared task projection immediately from saved.task;
       // avoid a post-reconcile full table re-render that could interrupt a follow-up click or editor.
@@ -852,12 +855,33 @@ function harborColumns() {
     customColumns: workbenchState.showTrash ? [] : activeCustomColumns(),
     canEditCustomMetadata,
     customColumnSuggestions,
-    editCustomMetadata: (row, col, raw) => customColumnEditor(col, raw,
-      (_row, value) => commitTaskMetadataCell(row, col, value), () => customColumnSuggestions(col)),
+    editCustomMetadata: (row, col, raw) => ({
+      ...customColumnEditor(col, raw, (_row, value) => commitTaskMetadataCell(row, col, value), () => customColumnSuggestions(col)),
+      ownerKey: taskRowIdentity(row), owner: metadataTarget(row),
+      fillKey: col.granularity === "item" ? row.key : taskRowIdentity(row),
+      target: col.granularity === "item" ? { item_key: row.scoringItem.key } : {},
+      commitFill: changes => fillCustomColumn(col, changes,
+        groups => serveApi("/api/harbor/task-metadata-cells", { method: "PATCH", body: { key: col.rawKey, groups } }),
+        ({ row, cells }, { revision }) => {
+          if (col.granularity === "item") {
+            const values = new Map(cells.map(cell => [cell.item_key, cell.value]));
+            const scoring_items = row.task.scoring_items.map(item => values.has(item.key)
+              ? { ...item, custom_metadata: { ...item.custom_metadata, [col.rawKey]: values.get(item.key) } } : item);
+            applySavedMetadata(row, { revision, scoring_items });
+          } else {
+            applySavedMetadata(row, { revision, custom_metadata: { ...row.task.custom_metadata, [col.rawKey]: cells[0].value } });
+          }
+        }),
+    }),
     editRuleCount: row => {
       if (!canEditRuleCount(row)) return null;
       const writeCount = registryManager.taskRuleCountWriter(row.datasetId, row.taskName);
       return {
+        fillKey: taskRowIdentity(row),
+        validateFill(value) {
+          if (!Number.isSafeInteger(value) || value < 0) throw new Error(t("task_rules_invalid", "Enter a nonnegative whole number, or clear the value"));
+        },
+        commitFill: registryManager.fillColumn("rules", "count"),
         value: row.task.rule_count ?? "", commit: async (_current, value) => {
           const text = String(value).trim();
           if (text && (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)))) throw new Error(t("task_rules_invalid", "Enter a nonnegative whole number, or clear the value"));
@@ -873,6 +897,13 @@ function harborColumns() {
       selectionSet: () => workbenchState.taskSelection, selectable: row => row.kind !== "empty" && !datasetIsReadOnly(row.dataset),
       rowAriaLabel: (_key, row) => `${t("select_row", "Select row")}: ${rowTaskName(row)}` }) : null,
     rename: row => adminMode() && row.kind !== "empty" && !datasetIsReadOnly(row.dataset) ? {
+      fillKey: taskRowIdentity(row), unique: true, uniqueScope: row.datasetId,
+      occupied: () => listValue(row.kind === "trash" ? row.dataset.trash : row.dataset.tasks).map(task => task.directory),
+      validateFill(value) {
+        if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$/.test(value)) throw new Error(t("harbor_task_rename_failed", "Task rename failed"));
+      },
+      revision: row.task?.revision ?? row.entry?.revision,
+      commitFill: fillTaskNames,
       value: rowTaskName(row), commit: (_current, value) => renameOverviewTask(row, value),
     } : null,
   });
@@ -1250,7 +1281,6 @@ function restoreTableControls() {
 function renderContextControls(surface) {
   const dataset = selectedDataset();
   setDisabled(surface, "[data-harbor-create-task]", workbenchState.busy || !dataset || datasetIsReadOnly(dataset) || workbenchState.showTrash);
-  setDisabled(surface, "[data-harbor-add-column]", workbenchState.busy || workbenchState.showTrash || !hasWritableDataset());
   setDisabled(surface, "[data-harbor-sync-manifest]", workbenchState.busy || !dataset || datasetIsReadOnly(dataset) || workbenchState.showTrash);
   setDisabled(surface, "[data-harbor-state-selected]", workbenchState.busy || workbenchState.taskSelection.size < 1);
   setDisabled(surface, "[data-harbor-delete-selected]", workbenchState.busy || workbenchState.taskSelection.size < 1);
@@ -1712,6 +1742,41 @@ async function mutateFiles(body, options = {}) {
   }
 }
 
+function applyTaskRenames(renames) {
+  if (!renames.length) return;
+  const archived = renames[0].body.action === "rename_archived";
+  const field = archived ? "trash" : "tasks";
+  const byDataset = new Map();
+  for (const { datasetId, body } of renames) {
+    if (!byDataset.has(datasetId)) byDataset.set(datasetId, new Map());
+    byDataset.get(datasetId).set(archived ? body.entry_id : body.task, body.new_directory);
+  }
+  const datasets = listValue(workbenchState.inventory?.datasets).map(dataset => {
+    const names = byDataset.get(dataset.id);
+    if (!names) return dataset;
+    const updated = listValue(dataset[field]).map(task => {
+      const directory = names.get(archived ? task.entry_id : task.directory);
+      return directory ? { ...task, directory } : task;
+    });
+    return { ...dataset, [field]: updated };
+  });
+  workbenchState.inventory = { ...workbenchState.inventory, datasets };
+}
+
+function updateTaskEditor(body, datasetId, taskName, draftBefore) {
+  if (datasetId === workbenchState.datasetId && taskName === workbenchState.taskName) {
+    const browser = workbenchTaskBrowser();
+    const draftNow = browser?.currentFile();
+    if (draftNow?.path === draftBefore?.path && draftNow?.content === draftBefore?.content) clearEditor();
+    else if (body.action === "rename" && body.new_directory === taskName) {
+      browser?.rebindTask({ dataset_id: datasetId, task: taskName });
+      if (workbenchState.taskDetail?.task) workbenchState.taskDetail = {
+        ...workbenchState.taskDetail, task: { ...workbenchState.taskDetail.task, directory: taskName },
+      };
+    }
+  }
+}
+
 async function mutateTasks(body, datasetId = workbenchState.datasetId, options = {}) {
   if (!adminMode() || datasetIsReadOnly(datasetForId(datasetId)) || workbenchState.busy) {
     if (options.rethrow) throw new Error(t("harbor_operation_in_progress", "Another Task operation is still running"));
@@ -1740,37 +1805,8 @@ async function mutateTasks(body, datasetId = workbenchState.datasetId, options =
       body: requestBody,
       ifMatch: body.expected_revision,
     });
-    if (body.action === "rename" || body.action === "rename_archived") {
-      const datasets = listValue(workbenchState.inventory?.datasets).map(dataset => {
-        if (dataset.id !== datasetId) return dataset;
-        if (body.action === "rename") {
-          return {
-            ...dataset,
-            tasks: listValue(dataset.tasks).map(task => task.directory === body.task
-              ? { ...task, directory: body.new_directory }
-              : task),
-          };
-        }
-        return {
-          ...dataset,
-          trash: listValue(dataset.trash).map(entry => entry.entry_id === body.entry_id
-            ? { ...entry, directory: body.new_directory }
-            : entry),
-        };
-      });
-      workbenchState.inventory = { ...workbenchState.inventory, datasets };
-    }
-    if (datasetId === workbenchState.datasetId && taskName === workbenchState.taskName) {
-      const browser = workbenchTaskBrowser();
-      const draftNow = browser?.currentFile();
-      if (draftNow?.path === draftBefore?.path && draftNow?.content === draftBefore?.content) clearEditor();
-      else if (body.action === "rename" && body.new_directory === taskName) {
-        browser?.rebindTask({ dataset_id: datasetId, task: taskName });
-        if (workbenchState.taskDetail?.task) workbenchState.taskDetail = {
-          ...workbenchState.taskDetail, task: { ...workbenchState.taskDetail.task, directory: taskName },
-        };
-      }
-    }
+    if (body.action === "rename" || body.action === "rename_archived") applyTaskRenames([{ datasetId, body }]);
+    updateTaskEditor(body, datasetId, taskName, draftBefore);
     trackOperation(operation, { ...options, feedback, datasetId, taskName });
     return operation;
   } catch (error) {
@@ -1806,6 +1842,53 @@ async function createTask() {
     },
   });
 }
+function renameBody(row, directory) {
+  const identity = row.kind === "trash" ? { action: "rename_archived", entry_id: row.entry.entry_id }
+    : { action: "rename", task: row.taskName };
+  return { ...identity, new_directory: directory, expected_revision: row.task?.revision ?? row.entry?.revision };
+}
+
+function renamingCurrentTask(row, directory) {
+  if (row.kind !== "task" || workbenchState.datasetId !== row.datasetId || workbenchState.taskName !== row.taskName) return false;
+  const location = captureDatasetsLocation();
+  if (location.object.task) {
+    location.object.task = directory;
+    encodeWorkspaceLocation("datasets", location, window.location.origin);
+  }
+  return true;
+}
+
+async function fillTaskNames(changes) {
+  if (workbenchState.busy) throw new Error(t("saving", "Saving..."));
+  if (!confirmDiscard()) return;
+  const draftBefore = workbenchTaskBrowser()?.currentFile();
+  const items = changes.map(({ row, value, edit }) => {
+    renamingCurrentTask(row, value);
+    return { dataset_id: row.datasetId, directory: value, etag: `"${edit.revision}"`,
+      ...(row.kind === "trash" ? { entry_id: row.entry.entry_id } : { task: row.taskName }) };
+  });
+  setWorkbenchBusy(true);
+  try {
+    const result = await serveApi("/api/harbor/task-names", { method: "PATCH", body: { items } });
+    const renames = result.saved.map((directory, index) => {
+      const { row } = changes[index];
+      return { row, datasetId: row.datasetId, body: renameBody(row, directory) };
+    });
+    applyTaskRenames(renames);
+    for (const { row, datasetId, body } of renames) {
+      const directory = body.new_directory;
+      const current = renamingCurrentTask(row, directory);
+      if (current) workbenchState.taskName = directory;
+      updateTaskEditor(body, datasetId, directory, draftBefore);
+      applyRenameSelection(row, directory, current);
+    }
+    if (renames.length) scheduleTaskInventory();
+    return { saved: result.saved.length, failed: result.failed, error: result.error };
+  } finally {
+    setWorkbenchBusy(false);
+  }
+}
+
 async function renameOverviewTask(row, value) {
   if (datasetIsReadOnly(row?.dataset)) {
     throw new Error(t("harbor_dataset_read_only", "Dataset is read-only"));
@@ -1816,20 +1899,9 @@ async function renameOverviewTask(row, value) {
   if (!newDirectory) throw new Error(t("harbor_task_directory_required", "Task directory is required"));
   if (newDirectory === rowTaskName(row)) return { rowKey: oldKey };
   if (!confirmDiscard()) throw new Error(t("harbor_discard_changes", "Discard unsaved file changes?"));
-  const body = row.kind === "trash"
-    ? { action: "rename_archived", entry_id: row.entry.entry_id, new_directory: newDirectory, expected_revision: row.entry.revision }
-    : { action: "rename", task: row.task.directory, new_directory: newDirectory, expected_revision: row.task.revision };
-  const renamesOpenTask = row.kind === "task"
-    && workbenchState.datasetId === row.dataset.id
-    && workbenchState.taskName === row.task.directory;
-  if (renamesOpenTask) {
-    const location = captureDatasetsLocation();
-    if (location.object.task) {
-      location.object.task = newDirectory;
-      encodeWorkspaceLocation("datasets", location, window.location.origin);
-    }
-    workbenchState.taskName = newDirectory;
-  }
+  const body = renameBody(row, newDirectory);
+  const renamesOpenTask = renamingCurrentTask(row, newDirectory);
+  if (renamesOpenTask) workbenchState.taskName = newDirectory;
   let payload;
   try {
     payload = await mutateTasks(body, row.dataset.id, { rethrow: true });
@@ -1845,6 +1917,11 @@ async function renameOverviewTask(row, value) {
     }
     throw new Error(t("harbor_task_rename_failed", "Task rename failed"));
   }
+  return applyRenameSelection(row, newDirectory, renamesOpenTask);
+}
+
+function applyRenameSelection(row, newDirectory, renamesOpenTask) {
+  const oldKey = overviewRowKey(row);
   const newKey = row.kind === "trash"
     ? oldKey
     : `dataset:${row.dataset.id}|task:${newDirectory}`;
@@ -2068,7 +2145,6 @@ function bindHarborWorkbench() {
   if (!surface || surface.dataset.bound === "true") return;
   surface.dataset.bound = "true";
   surface.querySelector("[data-harbor-create-task]")?.addEventListener("click", createTask);
-  surface.querySelector("[data-harbor-add-column]")?.addEventListener("click", event => openCreateCustomColumn(event.currentTarget));
   surface.querySelector("[data-harbor-sync-manifest]")?.addEventListener("click", syncManifest);
   surface.querySelector("[data-harbor-state-selected]")?.addEventListener("click", mutateSelectedTaskState);
   surface.querySelector("[data-harbor-delete-selected]")?.addEventListener("click", deleteSelectedTasks);

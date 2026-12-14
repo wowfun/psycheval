@@ -2,7 +2,7 @@
 
 /**
  * Defer DOM replacement while an interactive overlay (open menu, popover, or
- * inline cell editor) is mounted inside a region, flushing automatically once
+ * inline cell editor or fill handle) is active inside a region, flushing once
  * all matching overlays close or unmount.
  *
  * @param {{
@@ -65,7 +65,7 @@ function createDeferredRenderRegion({ root, selector, onFlush }) {
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["open"],
+          attributeFilter: ["open", "data-table-fill-active"],
         });
       }
     }

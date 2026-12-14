@@ -181,6 +181,7 @@ td.num,th.num {
   font:12px/1.25 var(--mono);
 }
 .table-cell-editable {
+  position:relative;
   cursor:text;
 }
 .table-cell-editable:hover,
@@ -464,4 +465,50 @@ th.num .filter-menu:not([popover]) {
   color:var(--muted);
   text-align:center;
   font-family:var(--mono);
+}
+[data-table-fill-handle] {
+  touch-action:none;
+  position:absolute;
+  right:0;
+  bottom:0;
+  width:16px;
+  height:16px;
+  display:grid;
+  place-items:center;
+  cursor:crosshair;
+  color:var(--focus);
+}
+@media (pointer:coarse) {
+  [data-table-fill-handle] { width:24px; height:24px; }
+  [data-table-fill-handle]::before { content:"+"; }
+}
+.table-cell-editable:focus-visible [data-table-fill-handle]::before,
+[data-table-fill-handle]:hover::before,
+.table-fill-source [data-table-fill-handle]::before {
+  content:"+";
+  font:bold 18px/1 var(--mono);
+}
+.table-filling,
+.table-filling td {
+  user-select:none;
+  cursor:crosshair;
+}
+.data-table td.table-fill-target,
+.data-table td.table-fill-source {
+  background:color-mix(in oklch,var(--focus),transparent 85%);
+  box-shadow:inset 0 0 0 1px var(--focus);
+}
+.table-fill-preview {
+  position:fixed;
+  z-index:10000;
+  pointer-events:none;
+  max-width:min(360px,90vw);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  padding:6px 10px;
+  border-radius:6px;
+  background:var(--ink);
+  color:var(--surface);
+  font:13px/1.4 var(--mono);
 }

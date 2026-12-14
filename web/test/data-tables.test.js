@@ -1317,3 +1317,46 @@ test("table columns size adaptively without header clipping or fixed per-column 
     style.remove();
   }
 });
+
+test("vertical fill uses typed values and the first writable occurrence per owner", async () => {
+  const { createFillPlanner, canStartFill } = await import("../../src/psycheval/assets/web/modules/table-fill.js");
+  const commitFill = () => {};
+  const row = (key, value, edit = {}) => ({ key, value, edit: edit && { commitFill, ...edit } });
+  const planTableFill = (rows, start, end, type) => createFillPlanner(rows, start, type)(end);
+  const rows = [row("a", 1), row("b", ""), row("c", 5.5), row("c", 5.5),
+    row("locked", 7, null), row("d", 6.5), row("d", 6.5), row("e", 0)];
+  const down = planTableFill(rows, 2, 7, "number");
+  assert.deepEqual(down.changes.map(c => [c.key, c.value]), [["e", 7.5]]);
+  assert.equal(down.overwrite, 1);
+  assert.equal(down.skipped, 4);
+  const up = planTableFill(rows, 2, 0, "number");
+  assert.deepEqual(up.changes.map(c => c.value), [4.5, 3.5]);
+  assert.equal(up.overwrite, 1);
+  assert.equal(planTableFill(rows, 2, 2, "number").changes.length, 0);
+  const unique = { unique: true, occupied: () => ["task-009", "task-011"] };
+  const names = [row("a", "task-009", unique), row("b", "other", unique), row("c", "next", unique)];
+  const plan = createFillPlanner(names, 0, "identity");
+  assert.equal(plan(1).last, "task-010");
+  assert.throws(() => plan(2), /task-011/);
+  assert.equal(plan(1).changes.length, 1);
+  let validations = 0;
+  const large = Array.from({ length: 130 }, (_, i) => row(i, i ? "" : 1, { validateFill() { validations++; } }));
+  const extend = createFillPlanner(large, 0, "number");
+  for (let i = 1; i <= 128; i++) assert.equal(extend(i).last, i + 1);
+  assert.throws(() => extend(129), /128/);
+  assert.equal(extend(10).last, 11);
+  assert.equal(validations, 128);
+  assert.ok(!canStartFill({ value: "readonly" }, "text"));
+  names[2].value = "/data/run01";
+  assert.equal(planTableFill(names, 2, 1, "path").last, "/data/run00");
+  assert.throws(() => planTableFill(names, 2, 0, "path"), /range/);
+  names[0].value = "task";
+  assert.throws(() => planTableFill(names, 0, 2, "identity"), /task/);
+  for (const value of [null, "", [], "  "]) assert.ok(!canStartFill({ value, commitFill }, "text"));
+  for (const value of [0, false, "001", " x\n y\n", ["a,b", "c"]]) {
+    assert.ok(canStartFill({ value, commitFill }, "text"));
+    const copy = planTableFill([row("a", value), row("b", "")], 0, 1, "text");
+    assert.deepEqual(copy.last, value);
+    if (Array.isArray(value)) assert.notEqual(copy.last, value);
+  }
+});

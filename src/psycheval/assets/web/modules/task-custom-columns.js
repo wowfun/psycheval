@@ -327,6 +327,24 @@ function fieldError(message, field) {
 
 const UNCHANGED_METADATA_SENTINEL = "\u0001peval-unchanged";
 
+export async function fillCustomColumn(col, changes, request, apply) {
+  const owners = new Map();
+  for (const { edit, value, row } of changes) {
+    if (!owners.has(edit.ownerKey)) owners.set(edit.ownerKey, { row, ...edit.owner, cells: [] });
+    const parsed = col.type === "text" ? String(value) : parseCustomColumnInput(col.type, value, col.options);
+    owners.get(edit.ownerKey).cells.push({ ...edit.target, value: parsed });
+  }
+  const groups = [...owners.values()];
+  let count = 0;
+  const response = await request(groups.map(({ row, ...group }) => group));
+  response.saved.forEach((saved, index) => {
+    const group = groups[index];
+    count += group.cells.length;
+    apply(group, saved, response.generation);
+  });
+  return { saved: count, failed: response.failed, error: response.error };
+}
+
 function customColumnEditor(col, raw, commit, suggestions = () => []) {
   if (col.type === "enum") {
     const options = [{ value: "", label: t("task_custom_unset", "Unset") }];
@@ -349,7 +367,7 @@ function customColumnEditor(col, raw, commit, suggestions = () => []) {
       }
     }
     if (!matched) options.splice(1, 0, { value: UNCHANGED_METADATA_SENTINEL, label });
-    return { value: UNCHANGED_METADATA_SENTINEL, options, commit };
+    return { value: UNCHANGED_METADATA_SENTINEL, options, commit, fillSource: false };
   }
   if (col.type === "boolean") {
     const options = [
@@ -363,7 +381,7 @@ function customColumnEditor(col, raw, commit, suggestions = () => []) {
     }
     const label = formatCustomColumnValue(raw, "text") || String(raw);
     options.splice(1, 0, { value: UNCHANGED_METADATA_SENTINEL, label });
-    return { value: UNCHANGED_METADATA_SENTINEL, options, commit };
+    return { value: UNCHANGED_METADATA_SENTINEL, options, commit, fillSource: false };
   }
   if (col.type === "list") {
     return {

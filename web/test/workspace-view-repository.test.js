@@ -182,3 +182,21 @@ test("delete sends one atomic server batch before committing browser changes", a
     ["/api/operations/delete-op", undefined],
   ]);
 });
+
+test("a browser fill rejects a target changed by another tab without losing the other edit", async () => {
+  const storage = memoryStorage();
+  const open = () => createWorkspaceViewRepository({ workspaceId: "fill", storage, request: async () => [] });
+  const first = open(), other = open();
+  await first.refresh();
+  const original = view("Local");
+  const row = await first.save(original);
+  await other.refresh();
+  await other.update(row.id, { field: "notes", value: "recent" });
+  const stale = await first.fill("notes", [{ ...row, value: "stale", previous: original.notes }]);
+  assert.match(stale.error, /changed/);
+  const result = await first.fill("configuration", [{ ...row, previous: original, value: view("Local", { filters: { tags: ["filled"] } }) }]);
+  assert.deepEqual(result.saved, [row.id]);
+  const [saved] = await first.refresh();
+  assert.equal(saved.notes, "recent");
+  assert.deepEqual(saved.filters.tags, ["filled"]);
+});

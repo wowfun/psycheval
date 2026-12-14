@@ -7,16 +7,33 @@ function noteColumn(kind, onSaved = () => {}) {
   return {
     key: "note", label: "Note", valueType: "markdown",
     value: row => row.note || "", fullText: row => row.note || "",
-    edit: adminMode() ? row => row.collection_revision ? ({
-      value: row.note,
-      async commit(_current, note) {
-        const saved = await serveApi(`/api/collections/${kind}/${encodeURIComponent(row.id)}/note`, {
-          method: "PUT", body: { note, revision: row.collection_revision },
-        });
-        Object.assign(row, { note: saved.note, collection_revision: saved.revision });
-        onSaved(row);
-      },
-    }) : null : null,
+    edit: adminMode() ? row => {
+      const revision = row.collection_revision;
+      return revision ? {
+        value: row.note,
+        revision,
+        async commitFill(changes) {
+          const items = changes.map(({ row, edit }) => ({ id: row.id, revision: edit.revision }));
+          const note = changes[0].value;
+          const result = await serveApi(`/api/collections/${kind}/notes`, {
+            method: "PATCH", body: { items, note },
+          });
+          result.saved.forEach((revision, i) => {
+            const { row } = changes[i];
+            Object.assign(row, { note, collection_revision: revision });
+            onSaved(row);
+          });
+          return { saved: result.saved.length, failed: result.failed, error: result.error };
+        },
+        async commit(_current, note) {
+          const saved = await serveApi(`/api/collections/${kind}/${encodeURIComponent(row.id)}/note`, {
+            method: "PUT", body: { note, revision },
+          });
+          Object.assign(row, { note: saved.note, collection_revision: saved.revision });
+          onSaved(row);
+        },
+      } : null;
+    } : null,
   };
 }
 
