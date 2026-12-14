@@ -2,6 +2,13 @@ import { test, expect } from "@playwright/test";
 import { startFixture, stopFixture } from "./fixture-process.mjs";
 import { encodeWorkspaceLocation } from "../../src/psycheval/assets/web/app/workspace-location.js";
 
+async function expectSummaryColumns(reader, count) {
+  const items = reader.locator(".verification-summary > div");
+  await expect.poll(() => items.evaluateAll(fields =>
+    fields.filter(field => field.offsetTop === fields[0].offsetTop).length
+  )).toBe(count);
+}
+
 test("closing the main Trial detail keeps offscreen metric descriptions inside the leaderboard", async ({ page }) => {
   const fixture = await startFixture({ PEVAL_E2E_LINKS: "1", PEVAL_E2E_LOCALE: "zh-CN" });
   try {
@@ -80,6 +87,7 @@ for (const role of ["guest", "admin"]) {
       await expect(tabs).toHaveText(["Verification", "Task", ...importedTabs]);
       await expect(sidebar.locator('[data-trial-panel="verification"]')).toBeVisible();
       await expect(sidebar.locator(".verification-metrics")).toContainText("0.676");
+      await expect(sidebar.locator(".verification-summary dt")).not.toContainText(["Score source"]);
       await sidebar.getByRole("tab", { name: "Task", exact: true }).click();
       await expect(sidebar.locator("[data-harbor-editor]")).toHaveValue(/Create the requested artifact/);
       const separator = sidebar.getByRole("separator");
@@ -94,6 +102,9 @@ for (const role of ["guest", "admin"]) {
       const originalFile = await sidebar.locator("[data-harbor-editor-path]").textContent();
       await sidebar.locator("[data-open-main]").click();
       const main = page.locator("#main-trial-reader");
+      const sidebarFields = await sidebar.locator(".verification-summary dt, .verification-summary dd").allTextContents();
+      await expect(main.locator(".verification-summary dt, .verification-summary dd")).toHaveText(sidebarFields);
+      for (const reader of [main, sidebar]) await expectSummaryColumns(reader, 4);
       await expect(main.getByRole("tab", { name: "Task", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(main.locator("[data-harbor-editor]")).toHaveValue(/Create the requested artifact/);
       expect(await sidebar.boundingBox()).toEqual(originalBounds);
@@ -137,6 +148,7 @@ for (const role of ["guest", "admin"]) {
         node.closest(".workspace-main-scroll").parentElement === parent && node.scrollLeft === left)).toBe(true);
       await page.locator("#main-trial-reader-tab").click();
       await sidebar.locator('.harbor-file-row[title="verifier/judge/rubric-0001.json"]').click();
+      await sidebar.locator("[data-verification-actions]").getByText("View", { exact: true }).click();
       await sidebar.getByRole("button", { name: "Raw", exact: true }).click();
       const rightContent = sidebar.locator(".verification-content");
       await expect(rightContent.locator(".verification-raw")).toBeVisible();
@@ -157,6 +169,7 @@ for (const role of ["guest", "admin"]) {
       expect(left.y + left.height).toBeLessThanOrEqual(right.y + 1);
       expect(right.y + right.height).toBeLessThanOrEqual(844);
       for (const reader of [main, sidebar]) {
+        await expectSummaryColumns(reader, 2);
         const preview = reader.locator(".verification-content");
         await preview.scrollIntoViewIfNeeded();
         await expect(preview).toContainText(/./);

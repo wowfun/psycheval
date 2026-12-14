@@ -35,7 +35,7 @@ from psycheval.state import (
     CatalogQuery,
     ServeStateStore,
 )
-from psycheval.state.catalog_queries import parse_numeric_filters
+from psycheval.state.catalog_queries import parse_numeric_filters, parse_review_filters
 from psycheval.state.workspace_sources import WorkspaceSources, is_harbor_source
 
 
@@ -121,8 +121,15 @@ def catalog_query(raw_query: str) -> CatalogQuery:
         return tuple(dict.fromkeys(result))
 
     try:
+        flattened = first("flattened", "false")
+        if flattened not in {"false", "true"}:
+            raise ValueError("flattened must be a boolean")
         return CatalogQuery(
             state=first("state", "active"),
+            flattened=flattened == "true",
+            review_filters=parse_review_filters(
+                json.loads(first("review_filters", "{}"))
+            ),
             numeric=parse_numeric_filters(json.loads(first("numeric", "{}"))),
             metric_scope=first("metric_scope", "family"),
             page=integer("page", 1),
@@ -154,6 +161,8 @@ def catalog_query_payload(value: Any) -> CatalogQuery:
     try:
         return CatalogQuery(
             state=str(value.get("state") or "active"),
+            flattened=value.get("flattened", False),
+            review_filters=parse_review_filters(value.get("review_filters", {})),
             numeric=parse_numeric_filters(value.get("numeric", {})),
             metric_scope=str(value.get("metric_scope") or "family"),
             page=1,

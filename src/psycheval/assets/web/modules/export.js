@@ -17,9 +17,9 @@ function bindTrialSelection(root) {
     const open = event => {
       event.stopPropagation();
       selectServeDetail(node.dataset.sourceKey, {
-        openSidebar: true,
+        openSidebar: true, resultKey: node.dataset.resultKey || null,
         opener: node,
-        openerSelector: `tr[data-source-key="${cssAttributeValue(node.dataset.sourceKey)}"]`,
+        openerSelector: `tr[data-source-key="${cssAttributeValue(node.dataset.sourceKey)}"][data-result-key="${cssAttributeValue(node.dataset.resultKey)}"]`,
       });
     };
     bindTableRowActivation(node, open);

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from psycheval.metric_contract import (
 )
 from psycheval.state import catalog_summaries
 from psycheval.state.catalog_discovery import SharedObservations
+from psycheval.state.catalog_operations import BatchOperations
 from psycheval.state.catalog_projection import catalog_summary, scoped_row
 from psycheval.state.catalog_queries import (
     DEFAULT_PAGE_SIZE as DEFAULT_PAGE_SIZE,
@@ -34,6 +36,10 @@ from psycheval.state.catalog_queries import (
     MAX_PAGE_SIZE as MAX_PAGE_SIZE,
 )
 from psycheval.state.catalog_queries import (
+    RESULT_ROWS,
+    RESULT_SORTS,
+    REVIEW_COLUMN,
+    REVIEW_OPTION_SQL,
     CatalogPage,
     CatalogQuery,
     CatalogRow,
@@ -50,7 +56,7 @@ from psycheval.state.catalog_queries import (
     search_document,
 )
 from psycheval.state.catalog_summaries import CatalogSummaryCapacityError
-from psycheval.state.comments import read_source_comments
+from psycheval.state.comments import ResultAnnotations, read_source_comments
 from psycheval.state.evaluation_report_catalog import (
     evaluation_report_location,
     replace_evaluation_report_projection,
@@ -60,8 +66,10 @@ from psycheval.state.job_visibility import (
     JobVisibility,
     evaluate_job_rule,
     rule_revision,
+    visibility_inputs,
 )
 from psycheval.state.store import ServeStateStore
+from psycheval.state.task_columns import TrialColumns
 from psycheval.state.workspace_source_models import SourceReferenceLocation
 from psycheval.state.workspace_sources import (
     HARBOR_SOURCE_KIND,
@@ -69,8 +77,8 @@ from psycheval.state.workspace_sources import (
     WorkspaceSources,
 )
 
-CATALOG_SCHEMA_VERSION = 24
-CATALOG_PROJECTION_VERSION = 19
+CATALOG_SCHEMA_VERSION = 26
+CATALOG_PROJECTION_VERSION = 21
 CATALOG_BUSY_TIMEOUT_SEC = 5.0
 _ACTIVE_SCAN_PHASES = frozenset({"discovering", "checking", "committing"})
 _REQUIRED_TABLES = frozenset(
@@ -83,12 +91,22 @@ _REQUIRED_TABLES = frozenset(
         "metric_values",
         "evaluation_reports",
         "cell_search",
+        "result_cells",
+        "result_values",
     }
 )
 SUMMARY_CACHE_ENTRY_LIMIT = 128
 SUMMARY_CACHE_BYTE_LIMIT = 16 * 1024 * 1024
 CATALOG_RELATIVE_PATH = Path(".cache/peval/serve-catalog.sqlite3")
 TASK_DIRECTORY_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$")
+
+
+class MissingReviewColumn(ValueError):
+    pass
+
+
+class ReviewTargetLimit(ValueError):
+    pass
 
 
 class CatalogBusyError(RuntimeError):
@@ -226,6 +244,7 @@ class WorkspaceCatalog:
         )
         self._keeper_connection: sqlite3.Connection | None = None
         self._operation_thread: threading.Thread | None = None
+        self._batches = BatchOperations()
         self._prepare_database()
 
     @property
@@ -305,6 +324,7 @@ class WorkspaceCatalog:
     ) -> CatalogPage:
         query = query.normalized()
         normalized_any_queries = tuple(item.normalized() for item in any_queries)
+        columns = TrialColumns(self.store.paths.root).snapshot()
         checking = self.checking
         with self._connect(readonly=True) as connection:
             generation = self._meta_int(connection, "generation", 0)
@@ -320,11 +340,23 @@ class WorkspaceCatalog:
                     items=(),
                     facets=empty_facets(),
                     column_presence=empty_column_presence(),
-                    metric_metadata=self.metric_metadata(connection),
+                    metric_metadata={
+                        **self.metric_metadata(connection),
+                        **columns,
+                    },
                 )
             where, parameters, visibility = self._leaderboard_where(
-                connection, query, normalized_any_queries
+                connection, query, normalized_any_queries, columns=columns
             )
+            expanded, args = None, []
+            if query.flattened:
+                expanded, args, _ = self._leaderboard_where(
+                    connection,
+                    query,
+                    normalized_any_queries,
+                    expanded=True,
+                    columns=columns,
+                )
             presence_key = (
                 "column_presence",
                 query.metric_scope,
@@ -332,6 +364,13 @@ class WorkspaceCatalog:
                 generation,
                 where,
                 tuple(parameters),
+                expanded,
+                tuple(args),
+                hashlib.sha256(
+                    json.dumps(sorted(workspace_report_source_refs)).encode()
+                ).digest()
+                if workspace_report_source_refs
+                else None,
             )
             with self._state_lock:
                 cached_presence = self._query_summary_cache.get(presence_key)
@@ -341,6 +380,14 @@ class WorkspaceCatalog:
                 total, column_presence = catalog_query_presence(
                     connection, where, parameters, query.metric_scope
                 )
+                if expanded is not None:
+                    total = connection.execute(
+                        f"SELECT count(*) FROM cells JOIN {RESULT_ROWS} WHERE {expanded}",
+                        args,
+                    ).fetchone()[0]
+                column_presence["workspace_reports"] = count_matching_source_refs(
+                    connection, where, parameters, workspace_report_source_refs
+                )
                 self._cache_query_summary(
                     presence_key, {"total": total, "presence": column_presence}
                 )
@@ -348,16 +395,11 @@ class WorkspaceCatalog:
                 total = cached_presence[0]["total"]
                 column_presence = cached_presence[0]["presence"]
             column_presence = dict(column_presence)
-            column_presence["workspace_reports"] = count_matching_source_refs(
-                connection,
-                where,
-                parameters,
-                workspace_report_source_refs,
-            )
             sort_join, sort_expression, sort_parameters, effective_sort = catalog_sort(
                 connection, query.sort, query.metric_scope
             )
             metric_metadata = self.metric_metadata(connection)
+            metric_metadata.update(columns)
             metric_metadata["effective_sort"] = effective_sort
             metric_metadata["job_visibility_revision"] = visibility
             direction = (
@@ -370,38 +412,90 @@ class WorkspaceCatalog:
                 else "DESC"
             )
             offset = (query.page - 1) * query.page_size
-            records = connection.execute(
-                f"""
-                WITH page AS MATERIALIZED (
-                    SELECT source_key, {sort_expression} AS ordering
-                    FROM cells {sort_join}
-                    WHERE {where}
-                    ORDER BY ({sort_expression} IS NULL) ASC,
-                             {sort_expression} {direction}, source_key ASC
-                    LIMIT ? OFFSET ?
+            if expanded is not None:
+                records = self._result_rows(
+                    connection,
+                    expanded,
+                    args,
+                    sort_join,
+                    sort_expression,
+                    sort_parameters,
+                    direction,
+                    limit=(query.page_size, offset),
                 )
-                SELECT cells.source_key, cells.artifact_revision, cells.row_json
-                FROM page JOIN cells USING(source_key)
-                ORDER BY (page.ordering IS NULL) ASC,
-                         page.ordering {direction}, cells.source_key ASC
-                """,
-                [*sort_parameters, *parameters, query.page_size, offset],
-            ).fetchall()
+            else:
+                records = connection.execute(
+                    f"""
+                    WITH page AS MATERIALIZED (
+                        SELECT source_key, {sort_expression} AS ordering
+                        FROM cells {sort_join}
+                        WHERE {where}
+                        ORDER BY ({sort_expression} IS NULL) ASC,
+                                 {sort_expression} {direction}, source_key ASC
+                        LIMIT ? OFFSET ?
+                    )
+                    SELECT cells.source_key, cells.artifact_revision, cells.row_json
+                    FROM page JOIN cells USING(source_key)
+                    ORDER BY (page.ordering IS NULL) ASC,
+                             page.ordering {direction}, cells.source_key ASC
+                    """,
+                    [*sort_parameters, *parameters, query.page_size, offset],
+                ).fetchall()
             items = tuple(
                 CatalogRow(
                     source_key=str(record["source_key"]),
                     artifact_revision=str(record["artifact_revision"]),
                     payload=scoped_row(
-                        json.loads(str(record["row_json"])), query.metric_scope
+                        self._review_row(record, query.flattened), query.metric_scope
                     ),
                 )
                 for record in records
             )
-            facets = (
-                query_facets(connection, where, parameters)
-                if include_facets
-                else empty_facets()
-            )
+            facets = empty_facets()
+            if include_facets:
+                facet_key = ("facets", presence_key, columns["trial_columns_revision"])
+                with self._state_lock:
+                    cached = self._query_summary_cache.get(facet_key)
+                if cached is not None:
+                    facets = cached[0]
+                else:
+                    facets = query_facets(connection, where, parameters)
+                    for level, predicate, params in (
+                        ("trial", where, parameters),
+                        ("item", expanded, args),
+                    ):
+                        if predicate is None:
+                            continue
+                        keys = {
+                            f"{level}:{c['id']}"
+                            for c in columns["trial_columns"]
+                            if c["granularity"] == level
+                        }
+                        if not keys:
+                            continue
+                        facets.update({key: [] for key in keys})
+                        if level == "item" and expanded == where:
+                            # With no verdict predicate, collapse repeated options in index order
+                            # before looking up the matching Trials.
+                            sql = f"""SELECT rv.column_id, rv.option, count(*)
+                                FROM (SELECT DISTINCT column_id, option, parent_key FROM result_values) rv
+                                CROSS JOIN cells ON cells.source_key=rv.parent_key
+                                WHERE {predicate} GROUP BY rv.column_id, rv.option ORDER BY rv.column_id, rv.option"""
+                        elif level == "item":
+                            sql = f"""SELECT rv.column_id, rv.option, count(DISTINCT cells.source_key)
+                                FROM cells JOIN {RESULT_ROWS}
+                                JOIN result_values rv ON rv.parent_key=verdict.parent_key AND rv.position=verdict.position
+                                WHERE {predicate} GROUP BY rv.column_id, rv.option ORDER BY rv.column_id, rv.option"""
+                        else:
+                            sql = f"""SELECT col.key, {REVIEW_OPTION_SQL} AS option, count(DISTINCT cells.source_key)
+                                FROM cells, json_each(row_json, '$.trial_values') col,
+                                     json_each(row_json, '$.trial_values.' || col.key) v
+                                WHERE {predicate} GROUP BY col.key, option ORDER BY col.key, option"""
+                        for column_id, option, count in connection.execute(sql, params):
+                            key = f"{level}:{column_id}"
+                            if key in keys:
+                                facets[key].append({"value": option, "count": count})
+                    self._cache_query_summary(facet_key, facets)
         return CatalogPage(
             generation=generation,
             checking=checking,
@@ -423,6 +517,7 @@ class WorkspaceCatalog:
         any_queries: Sequence[CatalogQuery] | Callable[[], Sequence[CatalogQuery]] = (),
         selected_source_keys: Sequence[str] = (),
         guard_writes: bool = True,
+        include_reviews: bool = False,
     ) -> Iterator[tuple[int, list[dict[str, Any]]]]:
         """Hold one catalog generation while a read-only export is assembled."""
         with self.workspace_write_guard() if guard_writes else nullcontext():
@@ -470,22 +565,173 @@ class WorkspaceCatalog:
                     )
                     else "DESC"
                 )
-                records = connection.execute(
-                    f"""
-                    SELECT source_key, row_json FROM cells {sort_join}
-                    WHERE {where}
-                    ORDER BY ({sort_expression} IS NULL) ASC,
-                             {sort_expression} {direction}, source_key ASC
-                    """,
-                    [*sort_parameters, *parameters],
-                ).fetchall()
+                if normalized.flattened:
+                    expanded, args, _ = self._leaderboard_where(
+                        connection, normalized, normalized_any, expanded=True
+                    )
+                    if selected:
+                        expanded += (
+                            " AND cells.source_key IN (SELECT value FROM json_each(?))"
+                        )
+                        args.append(json.dumps(selected))
+                    records = self._result_rows(
+                        connection,
+                        expanded,
+                        args,
+                        sort_join,
+                        sort_expression,
+                        sort_parameters,
+                        direction,
+                    )
+                else:
+                    records = connection.execute(
+                        f"""
+                        SELECT source_key, row_json FROM cells {sort_join}
+                        WHERE {where}
+                        ORDER BY ({sort_expression} IS NULL) ASC,
+                                 {sort_expression} {direction}, source_key ASC
+                        """,
+                        [*sort_parameters, *parameters],
+                    ).fetchall()
                 rows = [
                     scoped_row(
-                        json.loads(str(record["row_json"])), normalized.metric_scope
+                        self._review_row(record, normalized.flattened),
+                        normalized.metric_scope,
                     )
                     for record in records
                 ]
+                if include_reviews or not normalized.flattened:
+                    by_key = {}
+                    for row in rows:
+                        if include_reviews or row.get("result_comment_count"):
+                            row["scoring_results"] = by_key.setdefault(
+                                row["source_key"], []
+                            )
+                    condition = "" if include_reviews else " AND comment_count > 0"
+                    for group in chunks(list(by_key), 500):
+                        for key, value in connection.execute(
+                            f"""SELECT parent_key, value FROM result_cells
+                                WHERE parent_key IN (SELECT value FROM json_each(?))
+                                AND value IS NOT NULL{condition} ORDER BY parent_key, position""",
+                            (json.dumps(group),),
+                        ):
+                            by_key[key].append(json.loads(value))
             yield generation, rows
+
+    @staticmethod
+    def _result_rows(
+        connection,
+        where,
+        parameters,
+        sort_join,
+        sort_expression,
+        sort_parameters,
+        direction,
+        *,
+        limit=(),
+    ):
+        paging = "LIMIT ? OFFSET ?" if limit else ""
+        # Drive score pages from the ordered verdict index, even before SQLite has statistics.
+        sources = (
+            "result_cells AS verdict CROSS JOIN cells ON verdict.parent_key=cells.source_key"
+            if sort_expression == "verdict.result_score" and limit
+            else f"cells {sort_join} JOIN {RESULT_ROWS}"
+        )
+        return connection.execute(
+            f"""SELECT cells.source_key, artifact_revision, row_json, verdict.value AS result
+                FROM {sources} WHERE {where}
+                ORDER BY ({sort_expression} IS NULL), {sort_expression} {direction}, verdict.parent_key, verdict.position {paging}""",
+            [*sort_parameters, *parameters, *limit],
+        )
+
+    @staticmethod
+    def _review_row(record, flattened):
+        row = json.loads(record["row_json"])
+        if flattened:
+            row["scoring_result"] = (
+                json.loads(record["result"]) if record["result"] else None
+            )
+        return row
+
+    def review_column_sources(self, column_id):
+        """Find indexed source overlays affected by deleting a review column."""
+        with self._connect(readonly=True) as connection:
+            return dict(
+                connection.execute(
+                    """SELECT source_key, source_ref FROM cells
+                       WHERE json_type(row_json, ?) IS NOT NULL OR EXISTS (
+                           SELECT 1 FROM result_values WHERE parent_key=cells.source_key
+                           AND column_id=?)""",
+                    (f"$.trial_values.{column_id}", column_id),
+                )
+            )
+
+    def review_targets(
+        self,
+        query,
+        views,
+        selected,
+        *,
+        selected_items=None,
+        granularity=None,
+        counts_only=False,
+        limit=None,
+    ):
+        """Resolve the complete filtered selection under one catalog read snapshot."""
+        query = query.normalized()
+        with self._connect(readonly=True) as connection:
+            generation = self._meta_int(connection, "generation", 0)
+            expand = counts_only or granularity == "item" or selected_items is not None
+            where, args, _ = self._leaderboard_where(
+                connection, query, views, expanded=expand
+            )
+            join = f" JOIN {RESULT_ROWS}" if expand else ""
+            item = "verdict.item_key" if expand else "NULL"
+            sql = f"""SELECT cells.source_key, source_ref, {item} AS item
+                       FROM cells{join} WHERE {where}"""
+            if selected_items is None:
+                selection = json.dumps(selected)
+                selection_condition = "source_key IN (SELECT value FROM json_each(?))"
+            else:
+                selection = json.dumps(selected_items)
+                selection_condition = """(source_key, coalesce(item, '')) IN (
+                    SELECT json_extract(value, '$[0]'), coalesce(json_extract(value, '$[1]'), '') FROM json_each(?))"""
+            if counts_only:
+                result = connection.execute(
+                    f"""WITH targets AS ({sql})
+                    SELECT count(DISTINCT source_key), count(item),
+                    count(DISTINCT CASE WHEN {selection_condition} THEN source_key END),
+                    count(CASE WHEN {selection_condition} THEN item END) FROM targets""",
+                    [*args, selection, selection],
+                ).fetchone()
+                return {
+                    "generation": generation,
+                    "trial": {"visible": result[0], "selected": result[2]},
+                    "item": {"visible": result[1], "selected": result[3]},
+                }
+            conditions = []
+            if granularity == "item":
+                conditions.append("item IS NOT NULL")
+            if selected is not None:
+                conditions.append(selection_condition)
+                args.append(selection)
+            projection = (
+                "DISTINCT source_key, source_ref, NULL"
+                if granularity == "trial"
+                else "source_key, source_ref, item"
+            )
+            sql = f"WITH targets AS ({sql}) SELECT {projection} FROM targets"
+            if conditions:
+                sql += " WHERE " + " AND ".join(conditions)
+            targets = {}
+            for index, (source, ref, key) in enumerate(connection.execute(sql, args)):
+                if limit is not None and index >= limit:
+                    raise ReviewTargetLimit("Too many review targets; narrow the query")
+                if source not in targets:
+                    targets[source] = (ref, set() if key else None)
+                if key:
+                    targets[source][1].add(key)
+            return generation, targets
 
     @contextmanager
     def workspace_write_guard(self) -> Iterator[None]:
@@ -505,7 +751,7 @@ class WorkspaceCatalog:
 
     def summarize_saved_views(
         self,
-        views: Sequence[tuple[str, CatalogQuery, str]],
+        views: Sequence[tuple[str, CatalogQuery, Sequence[str]]],
     ) -> dict[str, Any]:
         """Return compact full-query metrics for saved view definitions.
 
@@ -513,7 +759,7 @@ class WorkspaceCatalog:
         filtering semantics. All summaries read one committed SQLite generation.
         """
         normalized = [
-            (str(name), query.normalized(), str(group_by))
+            (str(name), query.normalized(), tuple(group_by))
             for name, query, group_by in views
         ]
         checking = self.checking
@@ -531,9 +777,21 @@ class WorkspaceCatalog:
                     ],
                 }
             metadata = self.metric_metadata(connection)
+            columns = TrialColumns(self.store.paths.root).snapshot()
             summaries: list[dict[str, Any]] = []
             for name, query, group_by in normalized:
-                where, parameters, _ = self._leaderboard_where(connection, query)
+                try:
+                    where, parameters, _ = self._leaderboard_where(
+                        connection, query, columns=columns
+                    )
+                except MissingReviewColumn:
+                    summaries.append(
+                        {
+                            **catalog_summaries.summarize_rows(name, group_by, []),
+                            "missing_review_column": True,
+                        }
+                    )
+                    continue
                 rows = catalog_summaries.summary_rows(
                     connection, where, parameters, query.metric_scope
                 )
@@ -587,7 +845,7 @@ class WorkspaceCatalog:
         *,
         any_queries: Sequence[CatalogQuery] = (),
         name: str,
-        group_by: str,
+        group_by: Sequence[str],
     ) -> dict[str, Any]:
         """Summarize one complete query from a committed catalog generation."""
         normalized = query.normalized()
@@ -619,7 +877,7 @@ class WorkspaceCatalog:
                     )
                 ),
                 str(name),
-                str(group_by),
+                tuple(group_by),
             )
             with self._state_lock:
                 cached_entry = self._query_summary_cache.get(cache_key)
@@ -726,14 +984,28 @@ class WorkspaceCatalog:
     def resolve_keys(self, keys: Iterable[str]) -> list[str]:
         return list(self.resolve_key_revisions(keys))
 
-    def row_for_key(self, source_key: str) -> dict[str, Any]:
+    @staticmethod
+    def _result_items(connection, source_key):
+        return [
+            json.loads(record[0])
+            for record in connection.execute(
+                "SELECT value FROM result_cells WHERE parent_key=? AND value IS NOT NULL ORDER BY position",
+                (source_key,),
+            )
+        ]
+
+    def row_for_key(self, source_key: str, *, include_results=False) -> dict[str, Any]:
         with self._connect(readonly=True) as connection:
             record = connection.execute(
                 "SELECT row_json FROM cells WHERE source_key = ?", (source_key,)
             ).fetchone()
-        if record is None:
-            raise ValueError(f"unknown source: {source_key}")
-        return json.loads(str(record[0]))
+            if record is None:
+                raise ValueError(f"unknown source: {source_key}")
+            row = json.loads(str(record[0]))
+            if include_results:
+                row["generation"] = self._meta_int(connection, "generation", 0)
+                row["scoring_results"] = self._result_items(connection, source_key)
+            return row
 
     def reference_locations(
         self, source_keys: Iterable[str]
@@ -749,6 +1021,17 @@ class WorkspaceCatalog:
             )
             for row in self.binding_rows(source_keys=source_keys)
         }
+
+    def review_source_refs(self, keys):
+        with self._connect(readonly=True) as connection:
+            return dict(
+                connection.execute(
+                    """SELECT source_key, source_ref FROM cells
+                   WHERE source_key IN (SELECT value FROM json_each(?))
+                   AND last_status != 'missing'""",
+                    (json.dumps(list(keys)),),
+                )
+            )
 
     def binding_rows(
         self,
@@ -780,8 +1063,28 @@ class WorkspaceCatalog:
                 )
             ]
 
-    def _leaderboard_where(self, connection, query, any_queries=()):
-        where, params = combined_query_where(query, any_queries)
+    def _leaderboard_where(
+        self, connection, query, any_queries=(), *, expanded=False, columns=None
+    ):
+        referenced = {
+            key
+            for q in (query, *any_queries)
+            for key in [q.sort, *(key for key, _ in q.review_filters)]
+            if REVIEW_COLUMN.fullmatch(key)
+        }
+        if referenced:
+            if columns is None:
+                columns = TrialColumns(self.store.paths.root).snapshot()
+            allowed = {
+                f"{c['granularity']}:{c['id']}" for c in columns["trial_columns"]
+            }
+            if not referenced <= allowed:
+                raise MissingReviewColumn("The referenced review column was deleted")
+        if not query.flattened and (
+            query.sort.startswith("item:") or query.sort in RESULT_SORTS
+        ):
+            raise ValueError("Result sorting requires flattened scoring items")
+        where, params = combined_query_where(query, any_queries, expanded=expanded)
         revision = (
             ""
             if query.include_unreadable
@@ -791,8 +1094,15 @@ class WorkspaceCatalog:
             where = f"({where}) AND NOT EXISTS (SELECT 1 FROM excluded_job_sources AS excluded WHERE excluded.source_key = cells.source_key)"
         return where, params, revision or ""
 
-    def _project_job_visibility(self, connection, entries=None):
+    def _project_job_visibility(self, connection, entries=None, *, changed_refs=None):
         scopes = self.job_visibility.scopes(self.config, entries)
+        revision = rule_revision(scopes) if scopes else ""
+        if changed_refs is not None and revision == self._meta(
+            connection, "job_visibility_revision"
+        ):
+            prefixes = tuple(prefix for group, _ in scopes for prefix in group)
+            if not any(ref.startswith(prefixes) for ref in changed_refs):
+                return
         connection.execute("DELETE FROM excluded_job_sources")
         for prefixes, rule in scopes:
             excluded, _ = evaluate_job_rule(connection, prefixes, rule)
@@ -803,7 +1113,7 @@ class WorkspaceCatalog:
         self._set_meta(
             connection,
             "job_visibility_revision",
-            rule_revision(scopes) if scopes else "",
+            revision,
         )
 
     def save_job_rule(self, job, rule, revision):
@@ -955,7 +1265,28 @@ class WorkspaceCatalog:
         action: Callable[[], Any],
         reconcile_scope: ReconcileScope,
     ) -> tuple[int, Any]:
-        if not self._writer_lock.acquire(blocking=False):
+        with self._mutation_lease():
+            result = action()
+            generation = self._reconcile_scope_locked(
+                reconcile_scope, bump_when_unchanged=True
+            )
+            return generation, result
+
+    @contextmanager
+    def source_batch(self) -> Iterator[list[str]]:
+        """Resolve affected refs under the same lease as writes and projection."""
+        with self._mutation_lease():
+            refs: list[str] = []
+            yield refs
+            if refs:
+                self._reconcile_scope_locked(ReconcileScope.sources(refs))
+
+    @contextmanager
+    def _mutation_lease(self):
+        wait = self._batches.is_worker()
+        if not self._writer_lock.acquire(
+            timeout=CATALOG_BUSY_TIMEOUT_SEC if wait else 0
+        ):
             raise CatalogBusyError(
                 "serve catalog is busy with another writer operation"
             )
@@ -967,12 +1298,10 @@ class WorkspaceCatalog:
                 )
             self._writer_busy = True
         try:
-            with self._workspace_writer_lease():
-                result = action()
-                generation = self._reconcile_scope_locked(
-                    reconcile_scope, bump_when_unchanged=True
-                )
-                return generation, result
+            with self._workspace_writer_lease(blocking=wait):
+                if wait:
+                    self._batches.check_running()
+                yield
         finally:
             with self._state_lock:
                 self._writer_busy = False
@@ -1072,11 +1401,20 @@ class WorkspaceCatalog:
                 if self._operation_thread is threading.current_thread():
                     self._operation_thread = None
 
+    def start_batched_operation(self, kind, action) -> OperationStatus:
+        """Run preparation without reserving a writer. Each commit takes its own lease."""
+        status = self._batches.start(kind, action)
+        if status is None:
+            raise CatalogBusyError(f"Another {kind} operation is running")
+        return status
+
     def operation(self, operation_id: str) -> OperationStatus:
         with self._state_lock:
             for status in (self._current_operation, self._recent_operation):
                 if status is not None and status.operation_id == operation_id:
                     return OperationStatus(**status.to_dict())
+        if batch := self._batches.lookup(operation_id):
+            return batch
         raise ValueError(f"unknown operation: {operation_id}")
 
     def open_keeper(self) -> None:
@@ -1113,10 +1451,11 @@ class WorkspaceCatalog:
         self.store.register_closer(self.close)
 
     def close(self) -> None:
+        self._batches.close()
         with self._state_lock:
-            op_thread = self._operation_thread
-        if op_thread is not None and op_thread is not threading.current_thread():
-            op_thread.join(timeout=5.0)
+            thread = self._operation_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
         with self._state_lock:
             keeper = self._keeper_connection
             self._keeper_connection = None
@@ -1341,19 +1680,16 @@ class WorkspaceCatalog:
                             str(rec["row_json"]),
                         )
 
-                connection.execute(
-                    "CREATE TEMP TABLE projected AS SELECT * FROM cells LIMIT 0"
-                )
-                connection.execute(
-                    "CREATE UNIQUE INDEX temp.projected_key ON projected(source_key)"
-                )
-                connection.execute(
-                    "CREATE UNIQUE INDEX temp.projected_ref ON projected(source_ref)"
-                )
+                self._create_projection_tables(connection)
+                columns = TrialColumns(self.store.paths.root).snapshot()[
+                    "trial_columns"
+                ]
 
                 seen_refs: set[str] = set()
                 dataset_updates: list[tuple[str | None, str, str]] = []
                 projected_count = 0
+                visibility_changes = set()
+                report_changes = set()
                 metrics_changed = False
 
                 for idx, target_ref in enumerate(normalized_targets, start=1):
@@ -1392,24 +1728,35 @@ class WorkspaceCatalog:
                                 continue
 
                         document = self.sources.load(candidate)
-                        row, readable, search_doc = self._row_for_document(document)
+                        row, readable, search_doc = self._row_for_document(
+                            document, columns=columns
+                        )
                         if not _valid_metric_values(row):
                             raise ValueError(
                                 f"Invalid catalog metric values for {candidate.source_ref}"
                             )
                         task_ref = _live_task_ref(row, config, task_roots=task_roots)
                         row["dataset_id"] = task_ref["dataset_id"] if task_ref else None
-                        if prior is None:
+                        prior_row = _cached_row(prior[3], prior[1]) if prior else None
+                        if (
+                            prior_row is None
+                            or prior_row["source_key"] != row["source_key"]
+                            or _numeric_metric_map(prior_row)
+                            != _numeric_metric_map(row)
+                        ):
                             metrics_changed = True
-                        else:
-                            prior_row = _cached_row(prior[3], prior[1])
-                            if (
-                                prior_row is None
-                                or prior[1] != str(row["source_key"])
-                                or _numeric_metric_map(prior_row)
-                                != _numeric_metric_map(row)
-                            ):
-                                metrics_changed = True
+                        if prior_row is None or visibility_inputs(
+                            row
+                        ) != visibility_inputs(prior_row):
+                            visibility_changes.add(candidate.source_ref)
+                        if row.get("evaluation_report_present") or (
+                            prior
+                            and (
+                                not prior_row
+                                or prior_row.get("evaluation_report_present")
+                            )
+                        ):
+                            report_changes.add(target_ref)
                         self._insert_projected_row(
                             connection, document, row, readable, search_doc
                         )
@@ -1471,9 +1818,7 @@ class WorkspaceCatalog:
                                    FROM projected p, json_each(p.row_json, '$.metric_sets') s,
                                    json_each(s.value, '$.metric_values') m WHERE m.type IN ('integer','real')"""
                             )
-                        connection.execute(
-                            "INSERT INTO cell_search SELECT source_key, search_doc FROM projected"
-                        )
+                        self._index_projected_results(connection)
                     if harbor_roots:
                         changed_roots = sorted(
                             {
@@ -1500,10 +1845,15 @@ class WorkspaceCatalog:
                             )
                     if metrics_changed or removed_refs:
                         self._refresh_metric_registry(connection)
-                    replace_evaluation_report_projection_for_refs(
-                        connection, normalized_targets
-                    )
-                self._project_job_visibility(connection)
+                    if report_changes or removed_refs:
+                        replace_evaluation_report_projection_for_refs(
+                            connection, report_changes.union(removed_refs)
+                        )
+                visibility_changes.update(removed_refs)
+                visibility_changes.update(ref for _, _, ref in dataset_updates)
+                self._project_job_visibility(
+                    connection, changed_refs=visibility_changes
+                )
                 generation = self._meta_int(connection, "generation", 0) + 1
                 self._set_meta(connection, "generation", str(generation))
                 connection.commit()
@@ -1546,15 +1896,8 @@ class WorkspaceCatalog:
             # Project one root at a time into connection-private, disk-spillable
             # tables. Main-database reads finish before the next filesystem walk.
             connection.isolation_level = None
-            connection.execute(
-                "CREATE TEMP TABLE projected AS SELECT * FROM cells LIMIT 0"
-            )
-            connection.execute(
-                "CREATE UNIQUE INDEX temp.projected_key ON projected(source_key)"
-            )
-            connection.execute(
-                "CREATE UNIQUE INDEX temp.projected_ref ON projected(source_ref)"
-            )
+            self._create_projection_tables(connection)
+            columns = TrialColumns(self.store.paths.root).snapshot()["trial_columns"]
             connection.execute(
                 "CREATE TEMP TABLE scans AS SELECT * FROM source_scans LIMIT 0"
             )
@@ -1649,7 +1992,9 @@ class WorkspaceCatalog:
                             )
                         continue
                     document = self.sources.load(candidate)
-                    row, readable, search_doc = self._row_for_document(document)
+                    row, readable, search_doc = self._row_for_document(
+                        document, columns=columns
+                    )
                     if not _valid_metric_values(row):
                         raise ValueError(
                             f"Invalid catalog metric values for {source_ref}"
@@ -1708,9 +2053,7 @@ class WorkspaceCatalog:
                        FROM projected p, json_each(p.row_json, '$.metric_sets') s,
                        json_each(s.value, '$.metric_values') m WHERE m.type IN ('integer','real')"""
                 )
-                connection.execute(
-                    "INSERT INTO cell_search SELECT source_key, search_doc FROM projected"
-                )
+                self._index_projected_results(connection)
                 connection.execute(
                     "INSERT OR REPLACE INTO source_scans SELECT * FROM scans"
                 )
@@ -1742,6 +2085,44 @@ class WorkspaceCatalog:
             return generation
 
     @staticmethod
+    def _create_projection_tables(connection):
+        connection.execute("CREATE TEMP TABLE projected AS SELECT * FROM cells LIMIT 0")
+        connection.execute(
+            "CREATE TEMP TABLE projected_results(parent_key TEXT PRIMARY KEY, items TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX temp.projected_key ON projected(source_key)"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX temp.projected_ref ON projected(source_ref)"
+        )
+
+    @staticmethod
+    def _index_projected_results(connection):
+        # One null result keeps Trials without verdicts visible when flattened.
+        connection.execute(
+            """INSERT INTO result_cells(parent_key, position, value, search_text)
+               SELECT p.source_key, j.key, json_remove(j.value, '$.search_text'),
+                      coalesce(json_extract(j.value, '$.search_text'), '')
+               FROM projected p JOIN projected_results r ON r.parent_key = p.source_key,
+                    json_each(r.items) j"""
+        )
+        connection.execute(
+            f"""INSERT OR IGNORE INTO result_values (parent_key, position, column_id, option)
+                SELECT verdict.parent_key, verdict.position, col.key, {REVIEW_OPTION_SQL}
+                FROM projected p CROSS JOIN result_cells verdict ON verdict.parent_key=p.source_key,
+                     json_each(verdict.value, '$.values') col,
+                     json_each(verdict.value, '$.values.' || col.key) v"""
+        )
+        connection.execute(
+            """INSERT INTO cell_search
+               SELECT source_key, search_doc,
+                      (SELECT group_concat(search_text, char(10)) FROM result_cells
+                       WHERE parent_key = p.source_key)
+               FROM projected p"""
+        )
+
+    @staticmethod
     def _insert_projected_row(
         connection: sqlite3.Connection,
         document: SourceDocument,
@@ -1749,6 +2130,14 @@ class WorkspaceCatalog:
         readable: bool,
         search_doc: str,
     ) -> None:
+        items = row.pop("scoring_results", [])
+        connection.execute(
+            "INSERT OR REPLACE INTO projected_results VALUES (?, ?)",
+            (
+                row["source_key"],
+                json.dumps(items or [None], ensure_ascii=False, separators=(",", ":")),
+            ),
+        )
         connection.execute(
             """
             INSERT OR REPLACE INTO projected (
@@ -1821,7 +2210,7 @@ class WorkspaceCatalog:
         )
 
     def _row_for_document(
-        self, document: SourceDocument
+        self, document: SourceDocument, *, columns=None
     ) -> tuple[dict[str, Any], bool, str]:
         trajectory = document.trajectory or {}
         meta = document.meta or {}
@@ -1872,6 +2261,12 @@ class WorkspaceCatalog:
             "input_bytes": document.input_bytes,
             "notes_markdown": notes_markdown,
             "notes_present": bool(notes_markdown.strip()),
+            **ResultAnnotations(self.store.paths.root, document.source_ref).projection(
+                (meta.get("verifier_evidence") or {}).get("scoring_results", []),
+                index_search=True,
+                columns=columns,
+            ),
+            "result_step": (meta.get("harbor_step") or {}).get("name"),
             "review_comments": review_comments,
             "review_comment_count": len(review_comments),
             "review_comments_present": bool(review_comments),
@@ -2014,6 +2409,30 @@ class WorkspaceCatalog:
                 updated_at_ms INTEGER NOT NULL,
                 row_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS result_cells (
+                parent_key TEXT NOT NULL REFERENCES cells(source_key) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                value TEXT,
+                search_text TEXT NOT NULL,
+                item_key TEXT AS (json_extract(value, '$.key')) STORED,
+                result_id TEXT AS (json_extract(value, '$.id')) STORED,
+                result_type TEXT AS (json_extract(value, '$.type')) STORED,
+                result_status TEXT AS (json_extract(value, '$.status')) STORED,
+                result_score REAL AS (json_extract(value, '$.score')) STORED,
+                comment_count INTEGER AS (coalesce(json_array_length(value, '$.comments'), 0)) STORED,
+                PRIMARY KEY (parent_key, position)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS result_scores_desc ON result_cells(result_score IS NULL, result_score DESC, parent_key, position);
+            CREATE INDEX IF NOT EXISTS result_scores_asc ON result_cells(result_score IS NULL, result_score ASC, parent_key, position);
+            CREATE TABLE IF NOT EXISTS result_values (
+                parent_key TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                column_id TEXT NOT NULL,
+                option TEXT NOT NULL,
+                PRIMARY KEY (parent_key, position, column_id, option),
+                FOREIGN KEY (parent_key, position) REFERENCES result_cells(parent_key, position) ON DELETE CASCADE
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS result_options ON result_values(column_id, option, parent_key, position);
             CREATE INDEX IF NOT EXISTS cells_state_end_key
                 ON cells(active, readable, last_turn_end DESC, source_key);
             CREATE INDEX IF NOT EXISTS cells_category ON cells(category);
@@ -2047,7 +2466,7 @@ class WorkspaceCatalog:
         )
         connection.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS cell_search USING fts5("
-            "source_key UNINDEXED, search_doc, tokenize='trigram case_sensitive 0')"
+            "source_key UNINDEXED, search_doc, item_doc, tokenize='trigram case_sensitive 0')"
         )
         self._set_meta(connection, "schema_version", str(CATALOG_SCHEMA_VERSION))
         if self._meta(connection, "instance_id") is None:
@@ -2102,6 +2521,7 @@ class WorkspaceCatalog:
                 if not mode or str(mode[0]).lower() != "wal":
                     connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA synchronous=NORMAL")
+                connection.execute("PRAGMA foreign_keys=ON")
             connection.row_factory = sqlite3.Row
             if readonly:
                 connection.execute("BEGIN")

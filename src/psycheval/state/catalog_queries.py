@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Sequence
@@ -28,6 +29,72 @@ def parse_numeric_filters(raw):
     )
 
 
+RESULT_ROWS = "result_cells AS verdict ON verdict.parent_key = cells.source_key"
+RESULT_SORTS = {"result_id", "result_type", "result_score", "result_status"}
+
+
+REVIEW_COLUMN = re.compile(r"(trial|item):([0-9a-f]{32})")
+
+
+MAX_REVIEW_FILTERS = 128
+MAX_REVIEW_VALUES = 4096
+MAX_REVIEW_VALUE_CHARS = 65_536
+MAX_REVIEW_FILTER_CHARS = 1_048_576
+
+
+def parse_review_filters(raw):
+    if (
+        not isinstance(raw, dict)
+        or len(raw) > MAX_REVIEW_FILTERS
+        or not all(isinstance(k, str) for k in raw)
+    ):
+        raise ValueError("Invalid review filters")
+    result = []
+    remaining_values = MAX_REVIEW_VALUES
+    remaining_chars = MAX_REVIEW_FILTER_CHARS
+    for key, values in sorted(raw.items()):
+        if key not in {
+            "result_comments",
+            "item_comments",
+        } and not REVIEW_COLUMN.fullmatch(key):
+            raise ValueError("Unknown review filter")
+        if (
+            not isinstance(values, list)
+            or not values
+            or len(values) > remaining_values
+            or not all(
+                isinstance(v, str) and len(v) <= MAX_REVIEW_VALUE_CHARS for v in values
+            )
+        ):
+            raise ValueError("Review filters require a list of values")
+        remaining_values -= len(values)
+        remaining_chars -= sum(map(len, values))
+        if remaining_chars < 0:
+            raise ValueError("Review filters exceed the character limit")
+        if key in {"result_comments", "item_comments"} and set(values) - {
+            "commented",
+            "uncommented",
+        }:
+            raise ValueError("Invalid result comment status")
+        result.append((key, tuple(sorted(set(values)))))
+    return tuple(result)
+
+
+REVIEW_OPTION_SQL = "CASE v.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(v.value AS TEXT) END"
+
+
+def review_value(key):
+    match = REVIEW_COLUMN.fullmatch(key)
+    if not match:
+        raise ValueError("Invalid review column")
+    doc, field = (
+        ("row_json", "trial_values")
+        if match[1] == "trial"
+        else ("verdict.value", "values")
+    )
+    return doc, f"$.{field}.{match[2]}"
+
+
 @dataclass(frozen=True)
 class CatalogQuery:
     state: str = "active"
@@ -48,10 +115,14 @@ class CatalogQuery:
     review_comments: tuple[str, ...] = ()
     include_unreadable: bool = False
     metric_scope: str = "family"
+    flattened: bool = False
+    review_filters: tuple[tuple[str, tuple[str, ...]], ...] = ()
     numeric: tuple[tuple[str, NumericFilter], ...] = ()
 
     def normalized(self) -> CatalogQuery:
         scope(self.metric_scope)
+        if not isinstance(self.flattened, bool):
+            raise ValueError("flattened must be a boolean")
         state = str(self.state or "active").strip().lower()
         if state not in {"active", "archived", "all"}:
             raise ValueError("state must be active, archived, or all")
@@ -91,6 +162,8 @@ class CatalogQuery:
             include_unreadable=bool(self.include_unreadable),
             metric_scope=self.metric_scope,
             numeric=self.numeric,
+            flattened=self.flattened,
+            review_filters=self.review_filters,
         )
 
 
@@ -105,7 +178,7 @@ class CatalogRow:
             **{
                 key: value
                 for key, value in self.payload.items()
-                if key != "_reference_location"
+                if key not in {"_reference_location", "scoring_results"}
             },
             "source_key": self.source_key,
             "artifact_revision": self.artifact_revision,
@@ -165,11 +238,13 @@ class OperationStatus:
     total: int
     successes: list[dict[str, Any]] = field(default_factory=list)
     failures: list[dict[str, Any]] = field(default_factory=list)
+    item_progress: dict[str, str | int | None] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "operation_id": self.operation_id,
             "operation_type": self.operation_type,
+            **({"item_progress": self.item_progress} if self.item_progress else {}),
             "state": self.state,
             "completed": self.completed,
             "total": self.total,
@@ -178,18 +253,29 @@ class OperationStatus:
         }
 
 
-def query_where(query: CatalogQuery) -> tuple[str, list[Any]]:
+def query_where(
+    query: CatalogQuery, *, use_item_count=False, search_items=False
+) -> tuple[str, list[Any]]:
     scope_where, parameters = facet_scope_where(query)
     clauses = [] if scope_where == "1" else [scope_where]
     if query.search:
-        if len(query.search) < 3:
-            clauses.append("search_doc LIKE ? ESCAPE '\\' COLLATE NOCASE")
-            parameters.append(f"%{_escape_like(query.search)}%")
+        term = query.search.casefold()
+        if len(term) < 3:
+            clauses.append(
+                "cells.source_key IN (SELECT source_key FROM cell_search "
+                "WHERE instr(search_doc, ?) OR instr(item_doc, ?))"
+            )
+            parameters.extend([term, term])
         else:
             clauses.append(
                 "cells.source_key IN (SELECT source_key FROM cell_search WHERE cell_search MATCH ?)"
             )
-            parameters.append(_fts_literal(query.search))
+            parameters.append(_fts_literal(term))
+        if search_items:
+            clauses.append(
+                "(instr(cells.search_doc, ?) OR instr(verdict.search_text, ?))"
+            )
+            parameters.extend([term, term])
     if query.tags:
         clauses.append(
             "EXISTS (SELECT 1 FROM json_each(tags_json) WHERE value IN (SELECT value FROM json_each(?)))"
@@ -227,27 +313,62 @@ def query_where(query: CatalogQuery) -> tuple[str, list[Any]]:
             clauses.append(
                 "COALESCE(json_extract(row_json, '$.review_comments_present'), 0) != 1"
             )
+    for key, values in query.review_filters:
+        if key in {"result_comments", "item_comments"}:
+            count = (
+                "verdict.comment_count"
+                if use_item_count or key == "item_comments"
+                else "COALESCE(json_extract(row_json, '$.result_comment_count'), 0)"
+            )
+            clauses.append(
+                f"(CASE WHEN {count}>0 THEN 'commented' ELSE 'uncommented' END) IN (SELECT value FROM json_each(?))"
+            )
+        elif key.startswith("item:"):
+            clauses.append(
+                "EXISTS (SELECT 1 FROM result_values rv_filter "
+                "WHERE rv_filter.parent_key=verdict.parent_key AND rv_filter.position=verdict.position "
+                "AND rv_filter.column_id=? AND rv_filter.option IN (SELECT value FROM json_each(?)))"
+            )
+            parameters.append(key.removeprefix("item:"))
+        else:
+            doc, path = review_value(key)
+            clauses.append(
+                f"EXISTS (SELECT 1 FROM json_each({doc}, ?) v WHERE {REVIEW_OPTION_SQL} IN (SELECT value FROM json_each(?)))"
+            )
+            parameters.append(path)
+        parameters.append(json.dumps(values))
     return " AND ".join(clauses) if clauses else "1", parameters
 
 
 def combined_query_where(
     refinement: CatalogQuery,
     any_queries: Sequence[CatalogQuery],
+    *,
+    expanded=False,
 ) -> tuple[str, list[Any]]:
-    if not any_queries:
-        return query_where(refinement)
-    any_clauses: list[str] = []
-    parameters: list[Any] = []
-    for query in any_queries:
-        where, query_parameters = query_where(query)
-        any_clauses.append(f"({where})")
-        parameters.extend(query_parameters)
-    refinement_where, refinement_parameters = query_where(refinement)
-    parameters.extend(refinement_parameters)
-    return (
-        f"({' OR '.join(any_clauses)}) AND ({refinement_where})",
-        parameters,
+    queries = (*any_queries, refinement)
+    use_items = refinement.flattened or any(
+        (key == "item_comments" or key.startswith("item:"))
+        for query in queries
+        for key, _ in query.review_filters
     )
+    parts, parameters = [], []
+    match_result = use_items and any(q.search or q.review_filters for q in queries)
+    for query in queries:
+        where, values = query_where(
+            query,
+            use_item_count=query.flattened
+            or any(k.startswith("item:") for k, _ in query.review_filters),
+            search_items=expanded or match_result,
+        )
+        parts.append(f"({where})")
+        parameters.extend(values)
+    expression = parts[-1]
+    if any_queries:
+        expression = "(" + " OR ".join(parts[:-1]) + ") AND " + expression
+    if not expanded and match_result:
+        expression = f"EXISTS (SELECT 1 FROM result_cells AS verdict WHERE verdict.parent_key = cells.source_key AND ({expression}))"
+    return expression, parameters
 
 
 def facet_scope_where(query: CatalogQuery) -> tuple[str, list[Any]]:
@@ -335,6 +456,7 @@ def search_document(row: dict[str, Any], trajectory: dict[str, Any]) -> str:
         row.get("harbor_provenance"),
         row.get("task_metadata"),
         row.get("rewards"),
+        *list((row.get("trial_values") or {}).values()),
         row.get("agent_name"),
         row.get("adapter"),
         row.get("model"),
@@ -371,12 +493,6 @@ def _append_search_value(values: list[str], value: Any) -> None:
 def _normalized_values(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(str(value).strip() for value in values if str(value).strip())
-    )
-
-
-def _escape_like(value: str) -> str:
-    return (
-        value.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     )
 
 
@@ -417,6 +533,13 @@ def _sort_expression(sort: str) -> str:
         "updated": "updated_at_ms",
         "source_key": "source_key",
     }
+    if sort == "result_comment_count":
+        return "json_extract(row_json, '$.result_comment_count')"
+    if sort in RESULT_SORTS:
+        return f"verdict.{sort}"
+    if REVIEW_COLUMN.fullmatch(sort):
+        doc, path = review_value(sort)
+        return f"json_extract({doc}, '{path}')"
     if sort not in mapping:
         raise ValueError(f"unsupported catalog sort: {sort}")
     return mapping[sort]

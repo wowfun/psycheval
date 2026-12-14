@@ -11,7 +11,23 @@ from psycheval.state.harbor_verifier_evidence import (
     open_harbor_verifier_artifact_download,
     read_harbor_verifier_artifact,
     read_harbor_verifier_evidence,
+    scoring_results,
 )
+
+
+def test_scoring_result_keys_are_stable_namespaced_and_unambiguous():
+    verdicts = [
+        {"item_id": key, "status": "pass"}
+        for key in ("answer", "llm:answer", "folder/path", "repeated", "repeated", "")
+    ]
+    rows = scoring_results({"verdicts": verdicts})
+    keys = [row["key"] for row in rows]
+    assert keys[:2] == ["rule:answer", "rubric:answer"]
+    assert keys[2].startswith("rule:~") and "/" not in keys[2]
+    assert keys[3:] == [None, None, None]
+    assert [
+        row["key"] for row in scoring_results({"verdicts": verdicts[::-1]})
+    ] == keys[::-1]
 
 
 def _write_json(path: Path, value: object) -> None:

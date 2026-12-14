@@ -1,3 +1,5 @@
+import { resultColumns, resultRowKey, resultSelectionKey, openResultComments } from "./result-annotations.js";
+import { reviewColumnKey } from "../app/workspace-view-contract.js";
 import { createColumnControl } from "./column-control.js";
 import { createDeferredRenderRegion } from "./deferred-render.js";
 import { validMetricId } from "../app/metric-contract.js";
@@ -9,7 +11,7 @@ import { commentFullTooltip, commentPreviewText, commentStatusLabel, renderComme
 
 import { filterActive, tableControls, configureDataTable, agentNameFor, bindDataTableControls, filterLabel, filterValues, renderDataSelection, renderDataTable, selectionColumn } from "./data-tables.js";
 
-const requiredDependencies = ["state", "renderComparisonPanels", "renderReadOnlySourceCategory", "renderReadOnlySourceTags", "renderTaskAlias", "sessionAliasValue", "sourceCategoryEditValue", "sourceCategoryFor", "sourceCategoryValue", "sourceIdentityFor", "sourceTagsEditValue", "sourceTagsFor", "sourceTagsValue", "bindServeExportControls", "bindTrialSelection", "bindServeSourceStateControls", "bindLeaderboardSearchControls", "commitSourceCellEdit", "existingSourceCategoryOptions", "existingSourceTagOptions", "bindLeaderboardCatalogControls", "catalogSortKey", "filterOptions", "leaderboardRows", "openReviewCommentsModal", "renderLeaderboardPanelControls", "renderLeaderboardSearchControls", "reportRows", "requestCatalogFacets", "requestCatalogSort", "rowAnalysisCount", "bindWorkspaceReportLeaderboardControls", "workspaceReportLeaderboardColumn"];
+const requiredDependencies = ["state", "renderComparisonPanels", "renderReadOnlySourceCategory", "renderReadOnlySourceTags", "renderTaskAlias", "sessionAliasValue", "sourceCategoryEditValue", "sourceCategoryFor", "sourceCategoryValue", "sourceIdentityFor", "sourceTagsEditValue", "sourceTagsFor", "sourceTagsValue", "bindServeExportControls", "bindTrialSelection", "bindServeSourceStateControls", "bindLeaderboardSearchControls", "commitSourceCellEdit", "existingSourceCategoryOptions", "existingSourceTagOptions", "bindLeaderboardCatalogControls", "manageReviewColumn", "catalogSortKey", "filterOptions", "leaderboardRows", "openReviewCommentsModal", "renderLeaderboardPanelControls", "renderLeaderboardSearchControls", "reportRows", "requestCatalogFacets", "requestCatalogSort", "rowAnalysisCount", "bindWorkspaceReportLeaderboardControls", "workspaceReportLeaderboardColumn"];
 let deps;
 
 function configureLeaderboardDataTables(provided) {
@@ -30,7 +32,16 @@ function configureLeaderboardDataTables(provided) {
   });
 }
 
-function leaderboardSelectionColumn() { return selectionColumn({ selectionSet: () => deps.state.rowSelection }); }
+function leaderboardSelectionColumn(overviewRows) {
+  const { rowSelection, resultSelection, catalogQuery } = deps.state;
+  if (!overviewRows || !catalogQuery?.flattened) return selectionColumn({ selectionSet: rowSelection });
+  return selectionColumn({ selectionSet: {
+    has: rowSelection.has, delete: rowSelection.delete,
+    add(source) {
+      for (const row of overviewRows) if (row.source_key === source) resultSelection.add(resultSelectionKey(row));
+    },
+  } });
+}
 
 function metricColumn(key) {
   const definition = metricDefinitions(deps.state).find(item => item.key === key);
@@ -68,7 +79,7 @@ function leaderboardColumns() {
     { key: "model", label: t("model", "Model"), valueType: "identity", filterable: true, value: row => row.model || "-", format: modelDisplayName, filterLabel: modelDisplayName },
     { key: "model_provider", label: t("provider", "Provider"), valueType: "identity", defaultVisible: false, filterable: true, sortable: true, value: row => row?.model_provider || "-" },
     metricColumn("score"),
-    { key: "status", label: t("result", "Result"), valueType: "status", filterable: true, value: row => row.status || "-", filterLabel: value => statusLabel(value), html: row => `<span class="stamp ${lower(row.status || "passed")}">${esc(statusLabel(row.status))}</span>` },
+    { key: "status", label: t("result", "Result"), valueType: "status", filterable: true, value: row => row.status || "-", filterLabel: value => statusLabel(value), html: row => `<span class="stamp ${esc(lower(row.status || "passed"))}">${esc(statusLabel(row.status))}</span>` },
     {
       key: "review_comments",
       label: t("comments", "Comments"),
@@ -102,6 +113,7 @@ function leaderboardColumns() {
     { key: "session_id", label: t("session", "Session"), valueType: "identity", filterable: true, value: row => deps.sourceIdentityFor(row), cellTitle: row => row.trial_key && row.trial_key !== deps.sourceIdentityFor(row) ? row.trial_key : "" }
   ];
   const availableColumns = columns.filter(Boolean);
+  availableColumns.splice(3, 0, ...resultColumns(deps.state.catalogPage?.trial_columns || [], Boolean(deps.state.catalogQuery?.flattened)));
   availableColumns.splice(availableColumns.findIndex(item => item.key === "analysis_count"), 0,
     ...metricDefinitions(deps.state).filter(item => !item.column_default).map(item => metricColumn(item.key)));
   const serveColumns = availableColumns.map(column => ["session_id", "analysis_count"].includes(column.key)
@@ -154,7 +166,7 @@ function leaderboardColumnLayout(columns = leaderboardColumns()) {
     deps.state.leaderboardColumnLayout = loadColumnLayout(columns.map(column => column.key), {
       workspaceId: RENDER_OPTIONS?.workspace_id,
       storage: columnStorage(),
-      retainUnknown: key => key.includes(":") && validMetricId(key),
+      retainUnknown: retainLeaderboardColumn,
     });
   }
   return normalizeColumnLayout(columns.map(column => column.key), deps.state.leaderboardColumnLayout, columnOptions());
@@ -173,14 +185,19 @@ function leaderboardColumnContext(rows = deps.leaderboardRows()) {
     key => tableControls("leaderboard").filters[key],
   );
   if (canAnnotate() && rows.length > 0) presence.review_comments = true;
+  for (const col of columns) if (reviewColumnKey(col.key) || col.key.startsWith("result_") && (deps.state.catalogQuery?.flattened || rows.length)) presence[col.key] = true;
   return { columns, layout, presence };
 }
 function displayLeaderboardColumns(rows = deps.leaderboardRows()) {
   const { columns, layout, presence } = leaderboardColumnContext(rows);
   const displayed = resolveColumns(columns, layout, presence);
-  return [leaderboardSelectionColumn(), ...displayed];
+  const selection = deps.state.catalogQuery?.flattened
+    ? selectionColumn({ selectionSet: () => deps.state.resultSelection, selectionKey: resultSelectionKey })
+    : leaderboardSelectionColumn();
+  return [selection, ...displayed];
 }
-const columnOptions = () => ({ workspaceId: RENDER_OPTIONS?.workspace_id, storage: columnStorage(), retainUnknown: key => key.includes(":") && validMetricId(key) });
+function retainLeaderboardColumn(key) { return reviewColumnKey(key) || key.includes(":") && validMetricId(key); }
+const columnOptions = () => ({ workspaceId: RENDER_OPTIONS?.workspace_id, storage: columnStorage(), retainUnknown: retainLeaderboardColumn });
 const columnControl = createColumnControl({
   id: "leaderboard", state: {
     get draft() { return deps.state.leaderboardColumnDraft; }, set draft(value) { deps.state.leaderboardColumnDraft = value; },
@@ -188,13 +205,18 @@ const columnControl = createColumnControl({
     get layout() { return deps.state.leaderboardColumnLayout; }, set layout(value) { deps.state.leaderboardColumnLayout = value; },
   },
   context: rows => leaderboardColumnContext(rows),
+  headerAction: () => adminMode() ? { label: t("task_custom_column_new", "New custom column"), onClick: opener => deps.manageReviewColumn(opener) } : null,
+  rowActions: column => adminMode() && reviewColumnKey(column.key) ? ["edit", "delete"].map(key => ({
+    key, label: t(key, key), danger: key === "delete",
+    onClick: (_column, opener) => deps.manageReviewColumn(opener, column.key.split(":")[1], key === "delete"),
+  })) : [],
   onRender: () => { renderLeaderboard(deps.leaderboardRows()); return $("leaderboard"); },
   searchText: column => metricSearchText(column.label, column.key),
   conditionText: column => {
     const sorted = deps.catalogSortKey(metricSortKey(deps.state, deps.state.catalogQuery?.sort)) === deps.catalogSortKey(metricSortKey(deps.state, column.key));
     return [sorted ? deps.state.catalogQuery?.direction : "", filterActive(tableControls("leaderboard").filters[column.key]) ? t("filtered", "Filtered") : ""].filter(Boolean).join(" · ");
   },
-  options: { get workspaceId() { return columnOptions().workspaceId; }, get storage() { return columnStorage(); }, retainUnknown: key => key.includes(":") && validMetricId(key) },
+  options: { get workspaceId() { return columnOptions().workspaceId; }, get storage() { return columnStorage(); }, retainUnknown: retainLeaderboardColumn },
 });
 function renderLeaderboardColumnControls(rows = deps.leaderboardRows()) { return columnControl.render(rows); }
 function bindLeaderboardColumnControls(target) { columnControl.bind(target); }
@@ -229,9 +251,9 @@ function renderLeaderboard(rows = deps.leaderboardRows(), { allowDefer = false, 
     tableId: "leaderboard",
     columns,
     rows,
-    rowKey: row => row.source_key || row.trial_key,
+    rowKey: resultRowKey,
     rowClass: row => `clickable-row ${row.source_key === deps.state.selectedSourceKey ? "selected-row" : ""}`,
-    rowAttrs: row => `data-source-key="${esc(row.source_key)}"`,
+    rowAttrs: row => `data-source-key="${esc(row.source_key)}" data-result-key="${esc(row.scoring_result?.key || "")}"`,
     rowTitle: row => row.artifact_trial_key || row.trial_key,
   });
   const nextHtml = `
@@ -286,7 +308,7 @@ function bindLeaderboardControls({ bindSearch = true } = {}) {
     tableId: "leaderboard",
     columns: displayLeaderboardColumns(rows),
     rows,
-    rowKey: row => row.source_key || row.trial_key,
+    rowKey: resultRowKey,
     onChange: () => deps.renderComparisonPanels({ refreshDetail: false }),
     onSelectionChange: () => deps.renderComparisonPanels({ refreshDetail: false }),
   });
@@ -297,6 +319,10 @@ function bindLeaderboardControls({ bindSearch = true } = {}) {
   deps.bindTrialSelection(target);
   deps.bindLeaderboardCatalogControls(target);
   bindLeaderboardColumnControls(target);
+  const byResult = new Map(rows.map(row => [resultRowKey(row), row]));
+  target.querySelectorAll("[data-result-comments]").forEach(button => {
+    button.onclick = event => { event.stopPropagation(); openResultComments(byResult.get(button.dataset.resultComments), button); };
+  });
   const rowBySource = new Map(rows.map(row => [String(row?.source_key || ""), row]));
   target.querySelectorAll("[data-review-comments-open]").forEach(button => {
     button.addEventListener("click", event => {

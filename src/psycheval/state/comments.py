@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from psycheval.file_access import blocking_file_lease
-from psycheval.jobs.storage import read_bytes, safe_path, write_json
+from psycheval.jobs.storage import read_bytes, safe_path, write_text
+from psycheval.state.task_columns import TrialColumns
 from psycheval.state.workspace_source_models import HARBOR_OVERLAY_ROOT
 
 COMMENT_SCHEMA_VERSION = 1
@@ -272,12 +273,13 @@ def _remove_comment(
     return [item for i, item in enumerate(comments) if i != index]
 
 
-def _check_file_size(payload: dict[str, Any]) -> None:
-    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    if len(encoded) > COMMENTS_FILE_MAX_BYTES:
+def _write_overlay(target: Path, payload: dict[str, Any]) -> None:
+    encoded = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    if len(encoded.encode("utf-8")) > COMMENTS_FILE_MAX_BYTES:
         raise ValueError(
             f"Comments overlay exceeds the {COMMENTS_FILE_MAX_BYTES // (1024 * 1024)} MiB limit"
         )
+    write_text(target, encoded)
 
 
 @dataclass
@@ -554,8 +556,7 @@ class TaskCommentStore:
             payload["task_comments"] = [
                 _strip_revision(c) for c in threads.task_comments
             ]
-        _check_file_size(payload)
-        write_json(target, payload)
+        _write_overlay(target, payload)
 
     def read_dataset(self, dataset_key: str) -> dict[str, TaskThreads]:
         dataset_dir = self._dataset_dir(dataset_key)
@@ -821,8 +822,7 @@ class SourceCommentStore:
             "schema_version": COMMENT_SCHEMA_VERSION,
             "comments": [_strip_revision(comment) for comment in comments],
         }
-        _check_file_size(payload)
-        write_json(target, payload)
+        _write_overlay(target, payload)
 
     def add_comment(
         self,
@@ -894,3 +894,173 @@ class SourceCommentStore:
 
 def read_source_comments(workspace: Path, source_ref: str) -> list[dict[str, Any]]:
     return SourceCommentStore(workspace).read_comments(source_ref, strict=False)
+
+
+class ResultAnnotations:
+    """Per-source human review values and verdict comment threads."""
+
+    def __init__(self, workspace: Path, source_ref: str):
+        self.workspace = workspace
+        self.source_ref = source_ref
+
+    @property
+    def path(self):
+        return safe_path(
+            _resolve_source_overlay_dir(self.workspace, self.source_ref),
+            "result_annotations.json",
+        )
+
+    def read(self):
+        try:
+            data = json.loads(read_bytes(self.path, COMMENTS_FILE_MAX_BYTES))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict) or not all(
+            isinstance(owner, dict) for owner in data.values()
+        ):
+            raise ValueError("Invalid result annotations")
+        for owner in data.values():
+            if not isinstance(owner.get("comments", []), list) or not isinstance(
+                owner.get("values", {}), dict
+            ):
+                raise ValueError("Invalid result annotation target")
+        return data
+
+    def projection(self, results, *, columns=None, index_search=False):
+        annotation_error = False
+        try:
+            data = self.read()
+        except (OSError, ValueError):
+            annotation_error = True
+            data = {}
+
+        if columns is None:
+            columns = (
+                TrialColumns(self.workspace).snapshot()["trial_columns"] if data else []
+            )
+        allowed = {c["id"] for c in columns}
+
+        def values_for(owner):
+            return {k: v for k, v in owner.get("values", {}).items() if k in allowed}
+
+        items = []
+        for row in results:
+            owner = data.get(row["key"], {})
+            comments = _parse_comment_list(owner.get("comments", []))
+            values = values_for(owner)
+            item = {**row, "comments": comments, "values": values}
+            if index_search:
+                searchable = [
+                    row.get("id"),
+                    row["type"],
+                    row["status"],
+                    row.get("score"),
+                    *values.values(),
+                    *(c["body"] for c in comments),
+                    *(c.get("author_id") for c in comments),
+                ]
+                item["search_text"] = "\n".join(
+                    str(v) for v in searchable if v is not None
+                ).casefold()
+            items.append(item)
+        return {
+            "scoring_results": items,
+            **({"annotation_error": True} if annotation_error else {}),
+            "trial_values": values_for(data.get("trial", {})),
+            "result_comment_count": sum(len(row["comments"]) for row in items),
+        }
+
+    def _mutate(self, apply):
+        lock = _store_lock_path(self.workspace, "result-annotations.lock")
+        with blocking_file_lease(lock, label="Trial result annotations"):
+            data = self.read()
+            result, changed = apply(data)
+            if not changed:
+                return result
+            if data:
+                target = self.path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _write_overlay(target, data)
+            else:
+                self.path.unlink(missing_ok=True)
+            return result
+
+    def change(self, target, apply):
+        def edit(data):
+            owner = data.setdefault(target, {})
+            result = apply(owner)
+            if not any(owner.values()):
+                del data[target]
+            return result
+
+        return self._mutate(edit)
+
+    def fill(self, targets, column_id, value):
+        def edit(data):
+            count = 0
+            for target in targets:
+                values = data.setdefault(target, {}).setdefault("values", {})
+                if column_id not in values:
+                    values[column_id] = value
+                    count += 1
+            return count, bool(count)
+
+        return self._mutate(edit)
+
+    def clear_column(self, column_id):
+        def edit(data):
+            changed = False
+            for target, owner in list(data.items()):
+                if column_id not in owner.get("values", {}):
+                    continue
+                del owner["values"][column_id]
+                changed = True
+                if not any(owner.values()):
+                    del data[target]
+            return None, changed
+
+        self._mutate(edit)
+
+    def comment(self, target, method, body, comment_id, role, user_id, revision):
+        def apply(owner):
+            comments = _parse_comment_list(owner.get("comments", []))
+            identity = dict(role=role, user_id=user_id, expected_revision=revision)
+            if method == "DELETE":
+                comments = _remove_comment(comments, comment_id, **identity)
+            elif method == "PATCH":
+                _, comments = _edit_comment(
+                    comments, comment_id, validate_comment_body(body), **identity
+                )
+            else:
+                _, comments = _append_comment(
+                    comments,
+                    validate_comment_body(body),
+                    author_id=user_id,
+                    target_label="scoring result",
+                )
+            owner["comments"] = [_strip_revision(item) for item in comments]
+            return comments, True
+
+        return self.change(target, apply)
+
+    def cell(self, target, column_id, value, previous):
+        def apply(owner):
+            values = owner.setdefault("values", {})
+            current = values.get(column_id)
+            if current != previous or isinstance(current, bool) != isinstance(
+                previous, bool
+            ):
+                raise CommentConflict(
+                    "Cell changed elsewhere; reopen it to review the current value"
+                )
+            if value == current and isinstance(current, bool) == isinstance(
+                value, bool
+            ):
+                return True, False
+            if value is None:
+                values.pop(column_id, None)
+            else:
+                values[column_id] = value
+            return True, True
+
+        return self.change(target, apply)

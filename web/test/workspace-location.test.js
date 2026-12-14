@@ -5,16 +5,16 @@ import { normalizeBrowserView } from "../../src/psycheval/assets/web/modules/wor
 
 test("Saved View names use the server's Unicode character count through storage and links", () => {
   const name = "🙂".repeat(120);
-  const view = normalizeBrowserView({ name, filters: {}, group_by: "agent", notes: "" });
+  const view = normalizeBrowserView({ name, filters: {}, group_by: ["agent"], notes: "" });
   const href = encodeWorkspaceLocation("home", { state: { views: [{ name: view.name, filters: view.filters }] } });
   assert.equal(decodeWorkspaceLocation("home", new URL(href, "http://localhost")).state.views[0].name, name);
-  assert.throws(() => normalizeBrowserView({ name: name + "🙂", filters: {}, group_by: "agent", notes: "" }));
+  assert.throws(() => normalizeBrowserView({ name: name + "🙂", filters: {}, group_by: ["agent"], notes: "" }));
 });
 
 test("locations round trip identities, Unicode, duplicate predicates and display state deterministically", () => {
   const value = { object: { source: "stable-key", trajectory: "child/中文", step: "2", tab: "trajectory" }, state: {
     query: { search: "中文 + &", page: 3, models: ["mimo", "mimo", "model/中文"], sort: "metric:score", direction: "asc" },
-    views: [{ name: "当地条件", filters: { results: ["failed"] } }], summary: { group_by: "model", statistic: "p95", table_open: true },
+    views: [{ name: "当地条件", filters: { results: ["failed"] } }], summary: { group_by: ["task", "model"], statistic: "p95", table_open: true },
   } };
   const href = encodeWorkspaceLocation("home", value, "http://localhost");
   const decoded = decodeWorkspaceLocation("home", new URL(href));
@@ -26,9 +26,9 @@ test("locations round trip identities, Unicode, duplicate predicates and display
   assert.equal(encodeWorkspaceLocation("home", decoded, "http://localhost"), href);
 });
 test("numeric conditions survive saved views and shared detail and summary locations", () => {
-  const numeric = { score: { op: "between", value: 0, max: 0.5 } };
-  const aggregate = { mean: { metric: "duration_ms", condition: { op: "missing" } } };
-  const view = normalizeBrowserView({ name: "Half", filters: { numeric }, group_by: "agent", notes: "" });
+  const numeric = { score: { op: "between", value: 0, max: 0.5, bounds: "(]" } };
+  const aggregate = { mean: { metric: "duration_ms", condition: { op: "present" } } };
+  const view = normalizeBrowserView({ name: "Half", filters: { numeric }, group_by: ["agent"], notes: "" });
   const data = { state: { query: { numeric }, views: [{ name: view.name, filters: view.filters }], summary: { numeric: aggregate } } };
   const href = encodeWorkspaceLocation("home", data, "http://localhost");
   const { state } = decodeWorkspaceLocation("home", new URL(href));
@@ -97,7 +97,10 @@ test("default arrays are isolated and duplicate view conditions preserve their a
 test("older locations are rejected and root metric scope round trips in version 4", () => {
   const href = encodeWorkspaceLocation("home", {state:{query:{metric_scope:"root"}}}, "https://example.test");
   assert.equal(decodeWorkspaceLocation("home", new URL(href)).state.query.metric_scope, "root");
-  const old = new URL("https://example.test/#view=" + btoa(JSON.stringify({v:2})));
+  const link = payload => new URL("https://example.test/#view=" + Buffer.from(JSON.stringify(payload)).toString("base64url"));
+  const single = link({ v: 4, summary: { group_by: "model" } });
+  assert.deepEqual(decodeWorkspaceLocation("home", single).state.summary.group_by, ["model"]);
+  const old = link({ v: 2 });
   assert.throws(() => decodeWorkspaceLocation("home", old));
 });
 
@@ -144,4 +147,17 @@ test("review_comments filter round trips in Home locations and rejects invalid s
   const href = encodeWorkspaceLocation("home", { state: { query: { review_comments: ["commented"] } } }, "http://localhost");
   assert.deepEqual(decodeWorkspaceLocation("home", new URL(href)).state.query.review_comments, ["commented"]);
   assert.throws(() => encodeWorkspaceLocation("home", { state: { query: { review_comments: ["other"] } } }, "http://localhost"));
+});
+
+test("Home links retain flattened review columns, same-item conditions and sort", () => {
+  const column = "item:" + "c".repeat(32);
+  const review_filters = { [column]: ["Miss"], item_comments: ["commented"] };
+  const query = { flattened: true, sort: column, direction: "asc", review_filters };
+  const views = [{ name: "Reviewed", filters: { review_filters } }];
+  const url = encodeWorkspaceLocation("home", { state: { query, views } }, "https://example.test");
+  const result = decodeWorkspaceLocation("home", new URL(url)).state;
+  assert.equal(result.query.flattened, true);
+  assert.equal(result.query.sort, column);
+  assert.deepEqual(result.query.review_filters, review_filters);
+  assert.deepEqual(result.views[0].filters.review_filters, review_filters);
 });

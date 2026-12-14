@@ -1,4 +1,5 @@
 import { esc, statusLabel, t } from "./shared.js";
+import { bindToolbarMenus, createToolbarMenu } from "./toolbar-menu.js";
 
 const number = value => typeof value === "number" && Number.isFinite(value);
 const record = value => value && typeof value === "object" && !Array.isArray(value);
@@ -10,28 +11,24 @@ function renderVerificationSummary(meta) {
   const tests = evidence.tests || {};
   const entries = [
     [t("verification_run_status", "Run status"), statusLabel(meta?.status)],
-    [t("score", "Score"), meta?.score ?? evidence.score ?? (tests.status === "incomplete" ? t("verification_unscored", "Unscored") : null)],
-    [t("workbuddy_score_source", "Score source"), meta?.score_message || evidence.score_source],
+    [meta?.score == null && evidence.score != null ? t("verification_fallback_score", "Verifier score") : t("score", "Score"), meta?.score ?? evidence.score ?? (tests.status === "incomplete" ? t("verification_unscored", "Unscored") : null)],
   ];
   if (tests.passed !== undefined || tests.total !== undefined) entries.push([t("tests_passed_total", "Tests passed / total"), `${tests.passed ?? "—"} / ${tests.total ?? "—"}`]);
-  if (tests.status) entries.push([t("test_status", "Test status"), label(tests.status)]);
   if (evidence.status && evidence.status !== "present") entries.push([t("verification_evidence", "Evidence"), evidence.status === "missing" && ["running", "pending"].includes(meta?.status) ? t("verification_not_generated", "Not generated yet") : label(evidence.status)]);
-  if (evidence.harbor_reward !== undefined) entries.push([t("harbor_reward", "Harbor reward"), evidence.harbor_reward]);
   if (evidence.reward_consistency && evidence.reward_consistency !== "matched") entries.push([t("reward_consistency", "Reward consistency"), label(evidence.reward_consistency)]);
   if (evidence.llm_judge?.status) entries.push([t("llm_judge_status", "LLM judge status"), label(evidence.llm_judge.status)]);
   if (number(evidence.llm_judge?.score)) entries.push([t("llm_judge_score", "LLM judge score"), evidence.llm_judge.score]);
-  for (const [key, value] of Object.entries(evidence.components || {})) {
-    if (number(value)) entries.push([label(key), value]);
-  }
+  const ruleScore = evidence.components?.rule_component_score;
+  if (number(ruleScore)) entries.push([label("rule_component_score"), ruleScore]);
   return `<dl class="verification-summary">${entries.map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(literal(value))}</dd></div>`).join("")}</dl>`;
 }
 
-function verdictRow(value, index) {
+function verdictRow(value, index, rubricOnly) {
   if (!record(value)) return null;
-  const name = value.item_id ?? value.id;
+  const name = value.item_id ?? value.id ?? "—";
   const status = value.status ?? value.verdict;
   if (typeof name !== "string" || typeof status !== "string") return null;
-  const isRubric = value.judge_type === "llm_judge" || value.judge_name === "llm_judge"
+  const isRubric = rubricOnly || value.judge_type === "llm_judge" || value.judge_name === "llm_judge"
     || record(value.metadata?.rubric) || typeof value.metadata?.rubric_id === "string"
     || (!value.judge_type && !value.judge_name && name.startsWith("llm:"));
   const description = isRubric ? value.metadata?.rubric?.question : value.metadata?.description;
@@ -97,23 +94,27 @@ function interpretVerificationFile(path, content, truncated = false) {
     }
     if (filename === "reward-details.json" && Object.keys(data).length) return { metrics: [], rows: rewardDetails(data) };
     if (!["score.json", "llm_judge.json"].includes(filename)) return null;
-    const fields = ["reward", "overall", "test_pass_rate", "rule_component_score", "llm_judge_component_score", "tests_passed", "tests_total", "llm_judge"];
-    const metrics = fields.filter(key => number(data[key])).map(key => [key, data[key]]);
-    for (const key of ["test_status", "judge_status"]) if (typeof data[key] === "string") metrics.push([key, label(data[key])]);
-    const verdicts = Array.isArray(data.verdicts) && data.verdicts.length ? data.verdicts : data.rubrics;
-    const rows = Array.isArray(verdicts) ? verdicts.map(verdictRow).filter(Boolean) : [];
-    if (!metrics.length && !rows.length) return null;
+    const metrics = [];
+    if (filename === "llm_judge.json") {
+      for (const key of ["reward", "overall", "test_pass_rate", "rule_component_score", "llm_judge_component_score", "tests_passed", "tests_total", "llm_judge"]) {
+        if (number(data[key])) metrics.push([key, data[key]]);
+      }
+      for (const key of ["test_status", "judge_status"]) if (typeof data[key] === "string") metrics.push([key, label(data[key])]);
+    }
+    const rubricOnly = !Array.isArray(data.verdicts) || !data.verdicts.length;
+    const verdicts = rubricOnly ? data.rubrics : data.verdicts;
+    const rows = Array.isArray(verdicts) ? verdicts.map((value, index) => verdictRow(value, index, rubricOnly)).filter(Boolean) : [];
     const merge = data.metadata?.score_merge || data.score_merge;
     if (merge?.method === "weighted_sum" && merge.applied !== false && ["rule_weight", "rule_score", "llm_weight", "llm_score", "overall"].every(key => number(merge[key]))) {
       const sum = merge.rule_weight + merge.llm_weight;
       const terms = `${merge.rule_weight} × ${merge.rule_score} + ${merge.llm_weight} × ${merge.llm_score}`;
       if (Number.isFinite(sum) && sum > 0) metrics.push([t("verification_formula", "Recorded formula"), `${sum === 1 ? terms : `(${terms}) / ${sum}`} = ${merge.overall}`]);
     }
-    return { metrics, rows };
+    return metrics.length || rows.length ? { metrics, rows } : null;
   } catch { return null; }
 }
 
-function renderVerificationDocument(model, onEvidence, judge = {}) {
+function renderVerificationDocument(model, { onEvidence, onOpenScoringItem, judge = {}, review } = {}) {
   const root = document.createElement("div");
   root.className = "verification-document";
   const metrics = document.createElement("dl");
@@ -124,7 +125,7 @@ function renderVerificationDocument(model, onEvidence, judge = {}) {
     term.textContent = label(name); description.textContent = literal(value);
     pair.append(term, description); metrics.append(pair);
   }
-  root.append(metrics);
+  if (model.metrics.length) root.append(metrics);
   if (!model.rows.length) return root;
   const controls = document.createElement("div"); controls.className = "verification-filters";
   const selectedRubrics = new Set();
@@ -151,14 +152,19 @@ function renderVerificationDocument(model, onEvidence, judge = {}) {
   let page = 0;
   const priority = value => ["error", "fail", "failed", "failure"].includes(value) ? 0 : 1;
   const rows = [...model.rows].sort((a, b) => priority(a.status) - priority(b.status));
+  const mounted = new Map();
   function render() {
+    mounted.clear();
     const query = search.value.toLocaleLowerCase();
     const filtered = rows.filter(row => (status.value === "all" || row.status === status.value) && [row.name, row.description, row.reason].join("\n").toLocaleLowerCase().includes(query));
     const pages = Math.max(1, Math.ceil(filtered.length / 50)); page = Math.min(page, pages - 1);
     list.replaceChildren();
     for (const row of filtered.slice(page * 50, (page + 1) * 50)) {
-      const detail = document.createElement("details"); detail.className = "verification-verdict"; detail.dataset.status = row.status;
-      const summary = document.createElement("summary");
+      const detail = document.createElement(row.itemType ? "article" : "details");
+      detail.className = "verification-verdict"; detail.dataset.status = row.status;
+      const heading = document.createElement(row.itemType ? "h3" : "summary");
+      heading.className = "verification-verdict-heading";
+      if (row.itemType) heading.tabIndex = -1;
       const name = document.createElement("span"); name.className = "verification-verdict-name";
       const title = document.createElement("span"); title.textContent = row.name; name.append(title);
       if (row.description) {
@@ -170,29 +176,51 @@ function renderVerificationDocument(model, onEvidence, judge = {}) {
       }
       const result = document.createElement("span"); result.className = "verification-verdict-result";
       result.textContent = [label(row.status), row.score !== null && row.score !== undefined ? literal(row.score) : null, row.duration ? `${row.duration}s` : null].filter(Boolean).join(" · ");
-      summary.append(name, result); detail.append(summary);
+      heading.append(name, result); detail.append(heading);
       const reason = document.createElement("pre"); reason.textContent = row.reason || t("verification_no_reason", "No reason recorded"); detail.append(reason);
+      const actions = document.createElement("div");
+      actions.className = "judge-actions";
       if (row.rubricId && judge.onPrompt) {
-        const actions = document.createElement("div"); actions.className = "judge-actions";
         const prompt = document.createElement("button"); prompt.className = "action-button compact";
         prompt.textContent = t("judge_actual_prompt", "Actual prompt"); prompt.onclick = () => judge.onPrompt(row.rubricId); actions.append(prompt);
         if (judge.onTry) {
           const checkbox = document.createElement("input"); checkbox.type = "checkbox";
           checkbox.checked = selectedRubrics.has(row.rubricId); checkbox.setAttribute("aria-label", `${t("select", "Select")} ${row.rubricId}`);
-          checkbox.onclick = event => event.stopPropagation();
           checkbox.onchange = () => { if (checkbox.checked) selectedRubrics.add(row.rubricId); else selectedRubrics.delete(row.rubricId); trySelected.disabled = selectedRubrics.size === 0; };
           name.prepend(checkbox);
           const run = document.createElement("button"); run.className = "action-button compact"; run.textContent = t("judge_try", "Try rubric");
           run.onclick = () => judge.onTry([row.rubricId]); actions.append(run);
         }
-        detail.append(actions);
       }
-      for (const id of row.evidence || []) {
-        const button = document.createElement("button"); button.className = "action-button compact"; button.textContent = id;
-        button.addEventListener("click", () => onEvidence?.(id)); detail.append(button);
+      const canOpenDefinition = row.itemType && onOpenScoringItem;
+      if (row.evidence?.length || canOpenDefinition) {
+        const { menu, trigger, panel } = createToolbarMenu(t("verification_references", "References"));
+        for (const id of row.evidence) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = id;
+          button.addEventListener("click", () => onEvidence?.(id, trigger));
+          panel.append(button);
+        }
+        if (canOpenDefinition) {
+          if (panel.childElementCount) panel.append(document.createElement("hr"));
+          const jump = document.createElement("button");
+          jump.type = "button";
+          jump.textContent = t("verification_go_to_scoring_item", "Go to scoring item");
+          jump.onclick = () => onOpenScoringItem({ type: row.itemType, id: row.itemId }, trigger);
+          panel.append(jump);
+        }
+        actions.append(menu);
+      }
+      if (actions.childElementCount) detail.append(actions);
+      if (review && row.annotation) {
+        const item = row.annotation;
+        const sync = review.mount(item, detail);
+        if (item.key) mounted.set(item.key, { heading, sync });
       }
       list.append(detail);
     }
+    bindToolbarMenus(list);
     if (!filtered.length) list.textContent = t("verification_no_matches", "No matching results");
     pager.replaceChildren();
     const previous = document.createElement("button"); previous.textContent = "←"; previous.className = "action-button compact";
@@ -204,6 +232,22 @@ function renderVerificationDocument(model, onEvidence, judge = {}) {
     pager.append(previous, count, next);
   }
   search.oninput = status.onchange = () => { page = 0; render(); };
+  root.addEventListener("focus-verdict", event => {
+    const index = rows.findIndex(row => row.annotation?.key === event.detail);
+    if (index < 0) return;
+    if (!mounted.has(event.detail)) {
+      search.value = ""; status.value = "all"; page = Math.floor(index / 50); render();
+    }
+    const heading = mounted.get(event.detail)?.heading;
+    if (heading) {
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView?.({ block: "nearest" });
+    }
+  });
+  root.addEventListener("sync-verdict", event => {
+    const { target, fields } = event.detail;
+    mounted.get(target)?.sync?.(fields);
+  });
   render();
   return root;
 }

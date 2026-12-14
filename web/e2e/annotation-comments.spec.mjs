@@ -56,9 +56,11 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     // 3. Datasets -> Tasks flattened scoring-item comments CRUD + inline judge.yaml sync.
     await page.goto(`${fixture.origin}/datasets`);
     await page.locator('[data-dataset-row="native"] [data-table-column-key="id"]').click();
+    await expect(page.locator("[data-dataset-clear]")).toContainText("native");
     const taskRow = page.locator("[data-harbor-overview-row]").filter({ has: page.getByRole("cell", { name: "scored", exact: true }) });
     await taskRow.locator('[data-table-column-key="task"]').click();
     const right = page.locator('[data-sidebar-id="dataset-task"]');
+    await expect(right).toBeVisible();
     await page.setViewportSize({ width: 390, height: 850 });
     const originalDrawer = await right.boundingBox();
     await page.setViewportSize({ width: 1024, height: 850 });
@@ -144,7 +146,7 @@ test("Annotator login, scoring-item comments, Trial review comments, ownership i
     await expect(reviewTrigger).toContainText("Judge missed table discrepancy");
 
     // Open Trial sidebar -> Verification tab shows synced comments bar.
-    await page.locator("#leaderboard tbody tr").first().click();
+    await page.locator('#leaderboard tbody tr').first().locator('[data-table-column-key="agent"]').click();
     const trialComments = page.locator("[data-trial-review-comments]");
     await expect(trialComments).toBeVisible();
     await expect(trialComments).toContainText("Judge missed table discrepancy");
@@ -230,4 +232,68 @@ test("active Task readers receive another client's comments and release a rename
     await expect(main).toHaveCount(0, { timeout: 15_000 });
     await expect(page.locator("[data-harbor-overview]")).toContainText("renamed-externally");
   } finally { await stopFixture(fixture); }
+});
+
+test("Trial score rows share verdict comments and custom review cells with Verification", async ({ page }) => {
+  test.setTimeout(90_000);
+  const fixture = await startFixture({ PEVAL_E2E_VERIFICATION: "1", PEVAL_E2E_LOCALE: "en" });
+  try {
+    await page.goto(fixture.origin);
+    const table = page.locator("#leaderboard");
+    await table.locator(".column-control > summary").click();
+    await table.locator("[data-column-header-action]").click();
+    const form = page.locator('[data-custom-column-form="create"]');
+    await form.locator('[name="granularity"]').selectOption("item");
+    await form.locator('[name="key"]').fill("Review disposition");
+    await form.locator('[name="annotator_editable"]').check();
+    await form.locator('[type="submit"]').click();
+    await expect(form).toHaveCount(0);
+    const row = table.locator('tr[data-result-key="rule:position-match"]').first();
+    await row.locator("[data-result-comments]").click();
+    const modal = page.locator("[data-comments-modal]");
+    await modal.locator("[data-comment-composer-open]").click();
+    await modal.locator("textarea").fill("Check reported positions");
+    await modal.locator("[data-comment-submit]").click();
+    await expect(modal.locator("[data-comment-id]")).toContainText("Check reported positions");
+    await modal.locator("[data-comments-modal-close]").click();
+    await expect(row.locator("[data-result-comments]")).toContainText("Check reported positions");
+    await row.locator('td[data-table-column-key^="item:"]').dblclick();
+    const editor = row.locator("[data-table-cell-editor] input").first();
+    await editor.fill("Manual review");
+    await editor.press("Enter");
+    await expect(row.locator('td[data-table-column-key^="item:"]')).toContainText("Manual review");
+    await row.locator(".select-box").click();
+    await expect(table.locator("[data-table-row-select]:checked")).toHaveCount(1);
+    const filter = table.locator('[data-filter-menu="result_comments"]');
+    await filter.locator("summary").click();
+    await filter.locator('[value="commented"]').check();
+    await filter.locator("[data-filter-apply]").click();
+    await expect(table.locator("tr[data-source-key]")).toHaveCount(1);
+    await page.reload();
+    await expect(table.locator("tr[data-source-key]")).toHaveCount(1);
+    await expect(row.locator("[data-result-comments]")).toContainText("Check reported positions");
+    await row.locator('[data-table-column-key="result_id"]').click();
+    const verdict = page.locator("#detail-sidebar .verification-verdict").filter({ hasText: "position-match" });
+    await expect(verdict.getByRole("heading", { name: /position-match/ })).toBeFocused();
+    await expect(verdict.getByText("Check reported positions", { exact: true })).toBeVisible();
+    await expect(verdict).toContainText("Manual review");
+
+    const reads = [];
+    page.on("request", request => {
+      if (request.method() === "GET" && request.url().includes("/api/result-annotations/")) reads.push(request.url());
+    });
+    await verdict.locator("[data-comment-composer-open]").click();
+    await verdict.locator("textarea").fill("Second review");
+    await verdict.locator("[data-comment-submit]").click();
+    await expect(row.locator("[data-result-comments]")).toContainText("Second review");
+    const field = verdict.locator('td[data-table-column-key^="item:"]');
+    await field.dblclick();
+    const inline = field.locator("input");
+    await inline.fill("Confirmed");
+    await inline.press("Enter");
+    await expect(row.locator('td[data-table-column-key^="item:"]')).toContainText("Confirmed");
+    expect(reads).toEqual([]);
+  } finally {
+    await stopFixture(fixture);
+  }
 });

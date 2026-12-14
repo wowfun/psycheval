@@ -2,11 +2,73 @@ import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { startFixture, stopFixture } from "./fixture-process.mjs";
 
+async function choosePreviewCommand(verification, menu, command) {
+  const toolbar = verification.locator("[data-verification-actions]");
+  await toolbar.getByText(menu, { exact: true }).click();
+  await toolbar.getByRole("button", { name: command, exact: true }).click();
+}
+
 async function downloadFrom(page, button) {
   const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
   expect(await download.failure()).toBeNull();
   return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
 }
+
+test("native scrollbars and verification filters stay light under a dark system preference", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_VERIFICATION: "1", PYTHONPATH: process.cwd() });
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(fixture.origin);
+    const catalog = await (await page.request.get(`${fixture.origin}/api/catalog`)).json();
+    const trial = catalog.items.find(row => row.task_name === "workbuddy/office-one");
+    await page.locator(`.trajectory-row[data-source-key="${trial.source_key}"]`).click();
+    const panel = page.locator('#detail-sidebar [data-trial-panel="verification"]');
+    const search = panel.getByRole("searchbox", { name: "Search results" });
+    const status = panel.getByRole("combobox", { name: "Test status" });
+    await expect(search).toBeVisible();
+    const background = control => control.evaluate(node => getComputedStyle(node).backgroundColor);
+    const light = await Promise.all([background(search), background(status)]);
+    await page.emulateMedia({ colorScheme: "dark" });
+    expect(await Promise.all([background(search), background(status)])).toEqual(light);
+    for (const element of [page.locator("html"), panel.locator("[data-verification-tree]"), search, status]) {
+      await expect(element).toHaveCSS("color-scheme", "light");
+    }
+  } finally { await stopFixture(fixture); }
+});
+
+test("a guest can jump from a verdict to the linked Task definition in the main reader", async ({ page }) => {
+  const fixture = await startFixture({ PEVAL_E2E_VERIFICATION: "1", PEVAL_E2E_PASSWORD: "fixture-secret", PYTHONPATH: process.cwd() });
+  try {
+    await page.goto(fixture.origin);
+    const catalog = await (await page.request.get(`${fixture.origin}/api/catalog`)).json();
+    const trial = catalog.items.find(row => row.task_name === "workbuddy/office-one");
+    await page.locator(`.trajectory-row[data-source-key="${trial.source_key}"]`).click();
+    const sidebar = page.locator("#detail-sidebar");
+    const main = page.locator("#main-trial-reader");
+    const jump = async (reader, path, name) => {
+      await reader.locator(`.harbor-file-row[title="verifier/${path}"]`).click();
+      const verdict = reader.locator(".verification-verdict").filter({ has: page.getByRole("heading", { name }) });
+      await verdict.getByText("References", { exact: true }).click();
+      await verdict.getByRole("button", { name: "Go to scoring item" }).click();
+    };
+    await jump(sidebar, "llm_judge.json", /clarity/);
+    const task = main.getByRole("tabpanel", { name: "Task", exact: true });
+    const definition = task.locator(".task-scoring-preview-item.is-focused");
+    await expect(task.locator("[data-harbor-editor-path]")).toHaveText("tests/judge.yaml");
+    await expect(definition).toContainText("Does the workbook explain its totals?");
+    await expect(definition).toBeFocused();
+    await expect(sidebar.locator("[data-verification-path]")).toHaveText("verifier/llm_judge.json");
+    await expect(sidebar.locator(".verification-verdict pre")).toHaveText("Clear.");
+
+    await main.getByRole("tab", { name: "Verification", exact: true }).click();
+    await jump(main, "score.json", /position-match/);
+    await expect(task.locator("[data-harbor-editor]")).toHaveValue(/Scoring item definition unavailable.*position-match/);
+    await expect(definition).toHaveCount(0);
+    await main.getByRole("tab", { name: "Verification", exact: true }).click();
+    await jump(main, "llm_judge.json", /clarity/);
+    await expect(definition).toBeFocused();
+  } finally { await stopFixture(fixture); }
+});
 
 for (const role of ["guest", "admin"]) {
   test(`${role} inspects retained Trial scores, reasons, files and Task without mutations`, async ({ page, context }) => {
@@ -23,25 +85,53 @@ for (const role of ["guest", "admin"]) {
       await expect(verification).toBeVisible();
       await expect(sidebar.locator(".verification-summary")).toContainText("0.676");
       await expect(sidebar.locator(".verification-summary")).toContainText("359 / 579");
+      await expect(verification.locator(".verification-metrics dt")).toHaveText(["Recorded formula"]);
       await expect(verification.locator(".verification-metrics")).toContainText("0.8 × 0.62 + 0.2 × 0.9 = 0.676");
       await verification.locator('.harbor-file-row[title="verifier"]').click();
       await expect(verification.locator('.harbor-file-row[title="verifier/score.json"]')).toHaveCount(0);
       await verification.locator('.harbor-file-row[title="verifier"]').click();
       await expect(verification.locator('.harbor-file-row[title="verifier/score.json"]')).toHaveClass(/selected/);
-      await expect(verification.locator(".verification-verdict summary small")).toHaveText("Compare the reported positions against the workbook.");
-      await verification.locator(".verification-verdict summary").click();
-      await expect(verification.locator(".verification-verdict pre")).toContainText("Position totals do not match.");
+      const verdict = verification.locator(".verification-verdict");
+      const heading = verdict.getByRole("heading", { name: /position-match/ });
+      await expect(heading.locator("small")).toHaveText("Compare the reported positions against the workbook.");
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        const bounds = await heading.evaluate(node => {
+          const name = node.querySelector(".verification-verdict-name").getBoundingClientRect();
+          const result = node.querySelector(".verification-verdict-result").getBoundingClientRect();
+          const right = node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight);
+          return { separated: result.left > name.right, aligned: result.top === name.top, rightGap: Math.abs(right - result.right) };
+        });
+        expect(bounds.separated && bounds.aligned).toBe(true);
+        expect(bounds.rightGap).toBeLessThan(1);
+      }
+      const reason = verdict.locator("pre");
+      await expect(reason).toBeVisible();
+      await expect(reason).toContainText("Position totals do not match.");
+      await heading.click();
+      await expect(reason).toBeVisible();
       expect(await verification.locator("script").count()).toBe(0);
-      await verification.getByRole("button", { name: "Raw", exact: true }).click();
+      await choosePreviewCommand(verification, "View", "Raw");
       await expect(verification.locator(".verification-raw")).toContainText('"verdicts"');
-      await verification.getByRole("button", { name: "Copy", exact: true }).click();
+      await choosePreviewCommand(verification, "Actions", "Copy");
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('"reward": 0.676');
-      await verification.getByRole("button", { name: "Details", exact: true }).click();
-      await verification.getByRole("button", { name: "workbook", exact: true }).click();
-      await expect(verification.locator(".file-markdown h4")).toHaveText("Retained workbook");
-      await expect(verification.locator(".file-markdown table")).toBeVisible();
-      const file = verification.getByRole("button", { name: "Download file" });
-      const zip = verification.getByRole("button", { name: "Download verification ZIP" });
+      await choosePreviewCommand(verification, "View", "Details");
+      const resultSearch = verification.getByRole("searchbox", { name: "Search results" });
+      await resultSearch.fill("position-match");
+      const references = verdict.getByText("References", { exact: true });
+      const workbook = verdict.getByRole("button", { name: "workbook", exact: true });
+      await expect(workbook).toBeHidden();
+      await references.click();
+      await workbook.click();
+      const main = page.locator('#main-trial-reader [data-trial-panel="verification"]');
+      await expect(main.locator(".file-markdown h4")).toHaveText("Retained workbook");
+      await expect(main.locator(".file-markdown table")).toBeVisible();
+      await expect(verification.locator("[data-verification-path]")).toHaveText("verifier/score.json");
+      await expect(resultSearch).toHaveValue("position-match");
+      await expect(workbook).toBeHidden();
+      await main.getByText("Actions", { exact: true }).click();
+      const file = main.getByRole("button", { name: "Download file" });
+      const zip = main.getByRole("button", { name: "Download verification ZIP" });
       if (role === "guest") {
         await expect(file).toBeHidden();
         await expect(zip).toBeHidden();
@@ -53,9 +143,15 @@ for (const role of ["guest", "admin"]) {
         expect(archive.name).toBe("office-one__trial-verification.zip");
         expect(archive.bytes.subarray(0, 2).toString()).toBe("PK");
       }
-      await verification.getByRole("button", { name: "Raw", exact: true }).click();
-      await expect(verification.locator(".verification-raw")).toContainText("# Retained workbook");
-      await verification.getByRole("button", { name: "Preview", exact: true }).click();
+      await choosePreviewCommand(main, "View", "Raw");
+      await expect(main.locator(".verification-raw")).toContainText("# Retained workbook");
+      await choosePreviewCommand(main, "View", "Preview");
+      await main.locator('.harbor-file-row[title="verifier/score.json"]').click();
+      await main.getByText("References", { exact: true }).click();
+      await main.getByRole("button", { name: "workbook", exact: true }).click();
+      await expect(main.locator(".file-markdown h4")).toHaveText("Retained workbook");
+      await page.getByRole("button", { name: "Close main detail" }).click();
+      await expect(references).toBeFocused();
       await verification.locator('[data-verification-search]').fill("results.xml");
       await verification.locator('.harbor-file-row[title="verifier/results.xml"]').click();
       await expect(verification.locator(".verification-verdict")).toHaveCount(50);
@@ -201,10 +297,14 @@ test("raw verification files use the full preview height with one scroll area", 
     const verification = page.locator('#detail-sidebar [data-trial-panel="verification"]');
     await verification.locator('.harbor-file-row[title="verifier/judge/rubric-0001.json"]').click();
     await expect(verification.locator(".json-view")).toBeVisible();
-    await verification.getByRole("button", { name: "Raw", exact: true }).click();
+    await choosePreviewCommand(verification, "View", "Raw");
     await expect(verification.locator(".verification-raw")).toContainText("Retained scoring context.");
     for (const viewport of [{ width: 1440, height: 900 }, { width: 1440, height: 650 }, { width: 390, height: 900 }]) {
       await page.setViewportSize(viewport);
+      const summaryItems = page.locator("#detail-sidebar .verification-summary > div");
+      await expect.poll(() => summaryItems.evaluateAll(items =>
+        items.filter(item => item.offsetTop === items[0].offsetTop).length
+      )).toBe(viewport.width === 390 ? 2 : 4);
       const content = verification.locator(".verification-content");
       const geometry = await content.evaluate(pane => {
         const raw = pane.querySelector(".verification-raw");
@@ -253,15 +353,24 @@ test("JSON starts fully expanded, supports keyboard folding, and raw copy preser
     await expect(content.locator(".json-string-text")).toBeVisible();
     await content.locator(":scope > summary").press("Enter");
     await expect(content.locator(".json-string-text")).toBeHidden();
-    await verification.getByRole("button", { name: "Raw", exact: true }).click();
+    await choosePreviewCommand(verification, "View", "Raw");
     const original = await verification.locator(".verification-raw").textContent();
-    await verification.getByRole("button", { name: "Copy", exact: true }).click();
+    await choosePreviewCommand(verification, "Actions", "Copy");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(original);
-    await verification.getByRole("button", { name: "JSON", exact: true }).click();
+    await choosePreviewCommand(verification, "View", "JSON");
     await expect(messages).toHaveAttribute("open", "");
     await expect(content).not.toHaveAttribute("open", "");
     await page.setViewportSize({ width: 390, height: 900 });
     expect(await verification.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(false);
+    const toolbar = verification.locator("[data-verification-actions]");
+    const viewTrigger = toolbar.getByText("View", { exact: true });
+    await viewTrigger.press("Enter");
+    const rawCommand = toolbar.getByRole("button", { name: "Raw", exact: true });
+    await rawCommand.press("Escape");
+    await expect(viewTrigger).toBeFocused();
+    await expect(rawCommand).toBeHidden();
+    await choosePreviewCommand(verification, "View", "Raw");
+    await expect(verification.locator(".verification-raw")).toHaveText(original);
   } finally { await stopFixture(fixture); }
 });
 
@@ -279,7 +388,7 @@ test("Task and Trial browsers preview animated images, SVGs, and sandboxed HTML 
     const img = verification.locator(".media-preview-img");
     await expect(img).toBeVisible();
     await expect.poll(() => img.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
-    await verification.locator("[data-media-expand]").click();
+    await choosePreviewCommand(verification, "View", "Expand");
     const modal = page.locator("[data-media-modal]");
     await expect(modal).toBeVisible();
     await modal.locator("[data-media-zoom]").click();
@@ -287,13 +396,14 @@ test("Task and Trial browsers preview animated images, SVGs, and sandboxed HTML 
     await modal.locator("[data-media-replay]").click();
     await page.keyboard.press("Escape");
     await expect(modal).toHaveCount(0);
+    await expect(verification.locator("[data-verification-actions]").getByText("View", { exact: true })).toBeFocused();
 
     // Animated SVG preview + Raw toggle + Expand
     await verification.locator('.harbor-file-row[title="artifacts/demo/pelican.svg"]').click();
     await expect(verification.locator(".media-preview-img")).toBeVisible();
-    await verification.getByRole("button", { name: "Raw", exact: true }).click();
+    await choosePreviewCommand(verification, "View", "Raw");
     await expect(verification.locator(".verification-raw")).toContainText("<animate");
-    await verification.getByRole("button", { name: "Preview", exact: true }).click();
+    await choosePreviewCommand(verification, "View", "Preview");
     await expect(verification.locator(".media-preview-img")).toBeVisible();
 
     // Sandboxed HTML page with sibling JS/CSS + Expand modal
@@ -302,7 +412,7 @@ test("Task and Trial browsers preview animated images, SVGs, and sandboxed HTML 
     await expect(frame).toBeVisible();
     await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
     await expect(verification.frameLocator("iframe.media-preview-frame").locator("#status")).toHaveText("sibling-script-ran+esm");
-    await verification.locator("[data-media-expand]").click();
+    await choosePreviewCommand(verification, "View", "Expand");
     await expect(page.locator("[data-media-modal] iframe.media-modal-frame")).toBeVisible();
     await expect(page.frameLocator("[data-media-modal] iframe.media-modal-frame").locator("#status")).toHaveText("sibling-script-ran+esm");
     await page.keyboard.press("Escape");

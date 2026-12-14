@@ -2,13 +2,13 @@
 import { validNumeric } from "./numeric-condition.js";
 import { validMetricId, validMetricSelection } from "./metric-contract.js";
 import { SORT_KEYS as SORTS } from "./catalog-sort.js";
-import { BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, VIEW_GROUPS as GROUPS, SUMMARY_DEFAULTS } from "./workspace-view-contract.js";
+import { reviewColumnKey, validReviewFilters, BROWSER_VIEW_LIMIT, VIEW_NAME_MAX_CHARS, validGroupBy, upgradeScalarGrouping, SUMMARY_DEFAULTS } from "./workspace-view-contract.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const MAX_LOCATION_BYTES = 64 * 1024;
 const FACETS = ["categories", "tags", "agents", "models", "tasks", "jobs", "providers", "datasets", "results", "review_comments"];
-const HOME_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 100, sort: "last_turn_end", direction: "desc", metric_scope: "family", numeric: {}, ...Object.fromEntries(FACETS.map(key => [key, []])) });
+const HOME_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 100, sort: "last_turn_end", direction: "desc", metric_scope: "family", numeric: {}, flattened: false, review_filters: {}, ...Object.fromEntries(FACETS.map(key => [key, []])) });
 const REPORT_QUERY = Object.freeze({ state: "active", search: "", page: 1, page_size: 50, kinds: [], datasets: [], jobs: [] });
 const TABLE_QUERY = Object.freeze({ sort: null, direction: "asc", filters: {} });
 const DATASET_QUERY = Object.freeze({ scope: null, registry_search: "", search: "", registry: TABLE_QUERY, tasks: TABLE_QUERY, archived: false, flattened: false });
@@ -38,7 +38,10 @@ function queryState(page, value = {}) {
   object(value, Object.keys(defaults));
   const result = /** @type {Record<string, any>} */ (structuredClone(defaults));
   for (const [key, item] of Object.entries(value)) {
-    if (key === "numeric") {
+    if (key === "review_filters") {
+      if (!validReviewFilters(item)) invalid();
+      result[key] = structuredClone(item);
+    } else if (key === "numeric") {
       if (!item || typeof item !== "object" || Array.isArray(item) || Object.entries(item).some(([k, v]) => !validMetricId(k) || !validNumeric(v))) invalid();
       result[key] = structuredClone(item);
     } else if (Array.isArray(defaults[key])) result[key] = strings(item);
@@ -47,7 +50,7 @@ function queryState(page, value = {}) {
   }
   if (!["active", "archived", "all"].includes(result.state) || typeof result.search !== "string" || result.search.includes("\0")) invalid();
   if (!Number.isSafeInteger(result.page) || result.page < 1 || !Number.isSafeInteger(result.page_size) || result.page_size < 1 || result.page_size > 100) invalid();
-  if (page === "home" && (!(SORTS.has(result.sort) || result.sort.startsWith("metric:") && validMetricId(result.sort.slice(7))) || !["asc", "desc"].includes(result.direction))) invalid();
+  if (page === "home" && (!(SORTS.has(result.sort) || reviewColumnKey(result.sort) || result.sort.startsWith("metric:") && validMetricId(result.sort.slice(7))) || !["asc", "desc"].includes(result.direction))) invalid();
   if (page === "home" && !["root", "family"].includes(result.metric_scope)) invalid();
   if (page === "home" && result.review_comments.some(key => !["commented", "uncommented"].includes(key))) invalid();
   if (page === "reports" && result.kinds.some(key => !["session", "dataset", "job", "unassociated"].includes(key))) invalid();
@@ -104,10 +107,11 @@ function summaryState(value = {}) {
   object(value, [...Object.keys(SUMMARY), "numeric"]);
   if (value.numeric !== undefined && (!value.numeric || typeof value.numeric !== "object" || Array.isArray(value.numeric) || Object.entries(value.numeric).some(([key, v]) => !(STATS.has(key) || key === "count") || !validMetricId(v?.metric) || !validNumeric(v?.condition)))) invalid();
   const result = { ...SUMMARY, ...value };
-  if (!GROUPS.has(result.group_by) || !STATS.has(result.statistic) || typeof result.table_open !== "boolean") invalid();
+  if (!validGroupBy(result.group_by) || !STATS.has(result.statistic) || typeof result.table_open !== "boolean") invalid();
   if (!["bar", "radar"].includes(result.chart_type)) invalid();
   if (result.metrics !== null && !validMetricSelection(result.metrics)) invalid();
   if (result.metrics !== null) result.metrics = [...result.metrics];
+  result.group_by = [...result.group_by];
   result.comparison_groups = comparisonGroups(result.comparison_groups);
   return result;
 }
@@ -116,9 +120,9 @@ function viewSnapshots(values = []) {
   return values.map(value => {
     object(value, ["name", "filters"]);
     if (typeof value.name !== "string" || !value.name || [...value.name].length > VIEW_NAME_MAX_CHARS) invalid();
-    object(value.filters, ["state", "search", "numeric", ...FACETS]);
+    object(value.filters, ["state", "search", "numeric", "review_filters", ...FACETS]);
     const full = queryState("home", value.filters);
-    return { name: value.name, filters: Object.fromEntries(["state", "search", ...(Object.keys(full.numeric).length ? ["numeric"] : []), ...FACETS].map(key => [key, full[key]])) };
+    return { name: value.name, filters: Object.fromEntries(["state", "search", ...(Object.keys(full.review_filters).length ? ["review_filters"] : []), ...(Object.keys(full.numeric).length ? ["numeric"] : []), ...FACETS].map(key => [key, full[key]])) };
   }).map(view => ({ view, key: stable(view) }))
     .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
     .map(entry => entry.view);
@@ -214,6 +218,9 @@ function decodeWorkspaceLocation(page, location) {
     } catch { invalid(); }
     object(payload, ["v", "query", "views", "summary"]);
     if (payload.v !== 4) invalid();
+    if (page === "home" && typeof payload.summary?.group_by === "string") {
+      payload.summary.group_by = upgradeScalarGrouping(payload.summary.group_by);
+    }
   }
   const { v: _version, ...state } = payload;
   return { object: normalizeLocationObject(page, target), state: normalizeLocationState(page, state) };

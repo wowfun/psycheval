@@ -11,18 +11,16 @@ from uuid import uuid4
 import yaml
 
 from psycheval.state.catalog import CatalogQuery
-from psycheval.state.catalog_queries import parse_numeric_filters
+from psycheval.state.catalog_queries import parse_numeric_filters, parse_review_filters
+from psycheval.state.catalog_summaries import grouping_fields
 
 logger = logging.getLogger(__name__)
 
-VIEW_SCHEMA_VERSION = 2
+VIEW_SCHEMA_VERSION = 3
 VIEW_MAX_NOTE_BYTES = 1024 * 1024
 VIEW_SUFFIX = ".md"
 VIEW_NAME_MAX_CHARS = 120
 BROWSER_VIEW_LIMIT = 100
-VIEW_GROUP_BY_VALUES = frozenset(
-    {"overall", "agent", "model", "category", "task", "job", "provider"}
-)
 _FRONTMATTER_RE = re.compile(
     r"\A---\r?\n(?P<header>[\s\S]*?)\r?\n---(?:\r?\n|\Z)(?P<notes>[\s\S]*)\Z"
 )
@@ -40,14 +38,14 @@ class WorkspaceViewNotFound(ValueError):
 class WorkspaceView:
     name: str
     filters: CatalogQuery
-    group_by: str
+    group_by: tuple[str, ...]
     notes: str
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "filters": view_filters_dict(self.filters),
-            "group_by": self.group_by,
+            "group_by": list(self.group_by),
             "notes": self.notes,
         }
 
@@ -199,7 +197,10 @@ class WorkspaceViewLibrary:
             or not set(payload).issubset(allowed_fields)
         ):
             raise ValueError(f"saved view has invalid frontmatter fields: {path.name}")
-        if payload.get("schema_version") != VIEW_SCHEMA_VERSION:
+        if payload.get("schema_version") == 2 and isinstance(payload["group_by"], str):
+            legacy = payload["group_by"]
+            payload["group_by"] = [] if legacy == "overall" else [legacy]
+        elif payload.get("schema_version") != VIEW_SCHEMA_VERSION:
             raise ValueError(f"saved view has unsupported schema: {path.name}")
         name = validate_view_name(payload["name"])
         if self._path_for_name(name).name != path.name:
@@ -262,15 +263,10 @@ def view_from_values(
         raise ValueError("view notes must be a string")
     if len(notes.encode("utf-8")) > VIEW_MAX_NOTE_BYTES:
         raise ValueError(f"view notes exceed {VIEW_MAX_NOTE_BYTES} byte limit")
-    group = str(group_by or "").strip().lower()
-    if group not in VIEW_GROUP_BY_VALUES:
-        raise ValueError(
-            "group_by must be overall, agent, model, category, task, job, or provider"
-        )
     return WorkspaceView(
         name=validate_view_name(name),
         filters=view_filters_from_dict(filters),
-        group_by=group,
+        group_by=grouping_fields(group_by),
         notes=notes,
     )
 
@@ -306,6 +302,8 @@ def browser_views_from_payload(value: Any) -> list[WorkspaceView]:
 def view_filters_dict(query: CatalogQuery) -> dict[str, Any]:
     normalized = query.normalized()
     filters: dict[str, Any] = {}
+    if normalized.review_filters:
+        filters["review_filters"] = {k: list(v) for k, v in normalized.review_filters}
     if normalized.numeric:
         filters["numeric"] = {
             key: condition.to_dict() for key, condition in normalized.numeric
@@ -335,6 +333,7 @@ def view_filters_from_dict(value: Any) -> CatalogQuery:
         value = {}
     allowed_fields = {
         "numeric",
+        "review_filters",
         "state",
         "search",
         "categories",
@@ -376,11 +375,12 @@ def view_filters_from_dict(value: Any) -> CatalogQuery:
         jobs=values("jobs"),
         providers=values("providers"),
         review_comments=values("review_comments"),
+        review_filters=parse_review_filters(value.get("review_filters", {})),
         numeric=parse_numeric_filters(value.get("numeric", {})),
     ).normalized()
 
 
-def editable_view_configuration(value: Any) -> tuple[dict[str, Any], str]:
+def editable_view_configuration(value: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
     if not isinstance(value, str):
         raise ValueError("saved view configuration must be YAML text")
     payload = yaml.safe_load(value)
@@ -396,12 +396,7 @@ def editable_view_configuration(value: Any) -> tuple[dict[str, Any], str]:
         )
     filters = payload.get("filters")
     view_filters_from_dict(filters)
-    group_by = str(payload["group_by"] or "").strip().lower()
-    if group_by not in VIEW_GROUP_BY_VALUES:
-        raise ValueError(
-            "group_by must be overall, agent, model, category, task, job, or provider"
-        )
-    return filters or {}, group_by
+    return filters or {}, grouping_fields(payload["group_by"])
 
 
 def render_view_markdown(view: WorkspaceView) -> str:
@@ -409,7 +404,7 @@ def render_view_markdown(view: WorkspaceView) -> str:
     filters = view_filters_dict(view.filters)
     if filters:
         payload["filters"] = filters
-    payload["group_by"] = view.group_by
+    payload["group_by"] = list(view.group_by)
     header = yaml.safe_dump(payload, allow_unicode=True, sort_keys=False).strip()
     return f"---\n{header}\n---\n{view.notes}"
 
@@ -419,5 +414,5 @@ def render_editable_view_configuration(view: WorkspaceView) -> str:
     filters = view_filters_dict(view.filters)
     if filters:
         payload["filters"] = filters
-    payload["group_by"] = view.group_by
+    payload["group_by"] = list(view.group_by)
     return yaml.safe_dump(payload, allow_unicode=True, sort_keys=False).strip()

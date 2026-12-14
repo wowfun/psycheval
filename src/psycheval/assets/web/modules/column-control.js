@@ -1,7 +1,7 @@
 import { esc, t } from "./shared.js";
 import { columnVisibleForLayout, moveColumn, normalizeColumnLayout, saveColumnLayout } from "./table-columns.js";
 
-function createColumnControl({ id, state, context, onRender, conditionText = () => "", searchText = column => `${column.label} ${column.key}`.toLocaleLowerCase(), options = {}, headerAction = null, rowActions = null }) {
+function createColumnControl({ id, state, context, onRender, conditionText = () => "", searchText = column => `${column.label} ${column.key}`.toLocaleLowerCase(), options = {}, headerAction: header = null, rowActions = null }) {
   function render(rows) {
     const { columns, layout, presence } = context(rows);
     const draft = state.draft
@@ -26,6 +26,7 @@ function createColumnControl({ id, state, context, onRender, conditionText = () 
         ${actionsHtml}
       </li>`;
     }).join("");
+    const headerAction = typeof header === "function" ? header() : header;
     const headerButtons = headerAction
       ? `<div class="column-control-head-actions"><button type="button" data-column-header-action ${headerAction.disabled ? "disabled" : ""}>${esc(headerAction.label)}</button><button type="button" data-column-reset>${esc(t("reset_auto", "Reset to auto"))}</button></div>`
       : `<button type="button" data-column-reset>${esc(t("reset_auto", "Reset to auto"))}</button>`;
@@ -100,6 +101,7 @@ function createColumnControl({ id, state, context, onRender, conditionText = () 
       state.draft = normalizeColumnLayout(context().columns.map(column => column.key), null, options);
       restoreFocus(root => root?.querySelector?.("[data-column-reset]"));
     });
+    const headerAction = typeof header === "function" ? header() : header;
     if (headerAction?.onClick) {
       details.querySelector("[data-column-header-action]")?.addEventListener("click", event => {
         event.stopPropagation();

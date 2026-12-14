@@ -31,9 +31,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
     def test_explicit_overwrite_recovers_unreadable_view_contents(self):
         with tempfile.TemporaryDirectory() as tmp:
             library = WorkspaceViewLibrary(Path(tmp))
-            other = library.save(
-                name="other", filters={}, group_by="overall", notes="keep"
-            )
+            other = library.save(name="other", filters={}, group_by=[], notes="keep")
             target = library._path_for_name("broken")
             for content in (
                 b"not frontmatter",
@@ -45,13 +43,13 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                     target.write_bytes(content)
                     with self.assertRaises(WorkspaceViewConflict):
                         library.save(
-                            name="broken", filters={}, group_by="overall", notes="new"
+                            name="broken", filters={}, group_by=[], notes="new"
                         )
                     self.assertEqual(target.read_bytes(), content)
                     recovered = library.save(
                         name="broken",
                         filters={},
-                        group_by="model",
+                        group_by=["model"],
                         notes="recovered",
                         overwrite=True,
                     )
@@ -61,7 +59,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
     def test_delete_can_remove_corrupt_current_view_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             library = WorkspaceViewLibrary(Path(tmp))
-            library.save(name="broken", filters={}, group_by="overall", notes="old")
+            library.save(name="broken", filters={}, group_by=[], notes="old")
             target = library._path_for_name("broken")
             target.write_bytes(b"\xff")
             self.assertEqual(library.delete(["broken"]), ["broken"])
@@ -87,7 +85,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                         library.save(
                             name="linked",
                             filters={},
-                            group_by="overall",
+                            group_by=[],
                             notes="replacement",
                             overwrite=True,
                         )
@@ -102,7 +100,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             library = WorkspaceViewLibrary(Path(tmp))
             original = library.save(
-                name="old", filters={}, group_by="overall", notes="retained"
+                name="old", filters={}, group_by=[], notes="retained"
             )
             source = library._path_for_name("old")
             unlink = Path.unlink
@@ -133,7 +131,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
     def test_frontmatter_cannot_claim_another_file_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             library = WorkspaceViewLibrary(Path(tmp))
-            library.save(name="first", filters={}, group_by="overall", notes="keep")
+            library.save(name="first", filters={}, group_by=[], notes="keep")
             path = next(library.views_root.iterdir())
             path.write_text(
                 path.read_text(encoding="utf-8").replace("name: first", "name: second"),
@@ -148,7 +146,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             library = WorkspaceViewLibrary(Path(tmp))
             names = ["aaa:", "aaG:", "Daily", "daily", "中" * 119 + ":", "CON"]
             for name in names:
-                library.save(name=name, filters={}, group_by="overall", notes=name)
+                library.save(name=name, filters={}, group_by=[], notes=name)
             self.assertEqual({view.name for view in library.list()}, set(names))
             for name in names:
                 self.assertEqual(library.get(name).notes, name)
@@ -176,7 +174,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             view = library.save(
                 name="发布 对比",
                 filters=filters(search="release", tags=["core", "发布"]),
-                group_by="model",
+                group_by=["model"],
                 notes="# Release notes\n\nCompare the candidate models.",
                 overwrite=False,
             )
@@ -184,7 +182,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             path = library._path_for_name("发布 对比")
             self.assertTrue(path.is_file())
             stored = path.read_text(encoding="utf-8")
-            self.assertIn("schema_version: 2", stored)
+            self.assertIn("schema_version: 3", stored)
             self.assertNotIn("state: active", stored)
             self.assertNotIn("agents:", stored)
             self.assertNotIn("models:", stored)
@@ -199,7 +197,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                 library.save(
                     name="发布 对比",
                     filters=filters(),
-                    group_by="overall",
+                    group_by=[],
                     notes="replacement",
                     overwrite=False,
                 )
@@ -208,7 +206,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             replacement = library.save(
                 name="发布 对比",
                 filters=filters(state="archived", results=["failed"]),
-                group_by="overall",
+                group_by=[],
                 notes="replacement",
                 overwrite=True,
             )
@@ -222,7 +220,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             default_view = library.save(
                 name="default",
                 filters=filters(),
-                group_by="agent",
+                group_by=["agent"],
                 notes="",
                 overwrite=False,
             )
@@ -232,7 +230,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             self.assertNotIn("filters:", default_text)
             self.assertEqual(
                 default_text,
-                "---\nschema_version: 2\nname: default\ngroup_by: agent\n---\n",
+                "---\nschema_version: 3\nname: default\ngroup_by:\n- agent\n---\n",
             )
             self.assertEqual(default_view.filters.state, "active")
 
@@ -243,7 +241,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             saved = library.save(
                 name="All: sessions",
                 filters=filters(),
-                group_by="agent",
+                group_by=["agent"],
                 notes="portable name",
                 overwrite=False,
             )
@@ -260,18 +258,18 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             saved = library.save(
                 name="Category cohort",
                 filters=filters(categories=["frontend", "未分类"], tags=["daily"]),
-                group_by="category",
+                group_by=["category"],
                 notes="Compare source categories.",
                 overwrite=False,
             )
 
             self.assertEqual(saved.filters.categories, ("frontend", "未分类"))
-            self.assertEqual(saved.group_by, "category")
+            self.assertEqual(saved.group_by, ("category",))
             stored = (library._path_for_name("Category cohort")).read_text(
                 encoding="utf-8"
             )
             self.assertIn("categories:\n  - frontend\n  - 未分类", stored)
-            self.assertIn("group_by: category", stored)
+            self.assertIn("group_by:\n- category", stored)
             self.assertEqual(library.list(), [saved])
 
             configured = library.update(
@@ -281,12 +279,12 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                     "filters:\n"
                     "  categories: [backend, infra]\n"
                     "  models: [m1]\n"
-                    "group_by: category\n"
+                    "group_by: [category]\n"
                 ),
             )
             self.assertEqual(configured.filters.categories, ("backend", "infra"))
             self.assertEqual(configured.filters.models, ("m1",))
-            self.assertEqual(configured.group_by, "category")
+            self.assertEqual(configured.group_by, ("category",))
             self.assertEqual(configured.notes, "Compare source categories.")
 
     def test_harbor_filters_and_grouping_round_trip(self) -> None:
@@ -301,7 +299,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                     jobs=["opencode-real"],
                     providers=["xiaomi-token-plan-cn"],
                 ),
-                group_by="task",
+                group_by=["task"],
                 notes="",
                 overwrite=False,
             )
@@ -309,7 +307,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             self.assertEqual(saved.filters.tasks, ("pbench-v1.0/web-search-01",))
             self.assertEqual(saved.filters.jobs, ("opencode-real",))
             self.assertEqual(saved.filters.providers, ("xiaomi-token-plan-cn",))
-            self.assertEqual(saved.group_by, "task")
+            self.assertEqual(saved.group_by, ("task",))
             stored = (library._path_for_name("Harbor cohort")).read_text(
                 encoding="utf-8"
             )
@@ -325,13 +323,13 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                     "  tasks: [pbench-v1.0/web-fetch-01]\n"
                     "  jobs: [hermes-real]\n"
                     "  providers: [xiaomi]\n"
-                    "group_by: provider\n"
+                    "group_by: [provider]\n"
                 ),
             )
             self.assertEqual(configured.filters.tasks, ("pbench-v1.0/web-fetch-01",))
             self.assertEqual(configured.filters.jobs, ("hermes-real",))
             self.assertEqual(configured.filters.providers, ("xiaomi",))
-            self.assertEqual(configured.group_by, "provider")
+            self.assertEqual(configured.group_by, ("provider",))
 
     def test_update_rename_configuration_notes_and_prevalidated_delete(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -340,14 +338,14 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             library.save(
                 name="Daily",
                 filters=filters(tags=["old"]),
-                group_by="agent",
+                group_by=["agent"],
                 notes="Original",
                 overwrite=False,
             )
             library.save(
                 name="Existing",
                 filters=filters(),
-                group_by="overall",
+                group_by=[],
                 notes="Keep",
                 overwrite=False,
             )
@@ -360,13 +358,13 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                     "  state: archived\n"
                     "  search: failure\n"
                     "  tags: [red, blue]\n"
-                    "group_by: model\n"
+                    "group_by: [model]\n"
                 ),
             )
             self.assertEqual(configured.filters.state, "archived")
             self.assertEqual(configured.filters.search, "failure")
             self.assertEqual(configured.filters.tags, ("red", "blue"))
-            self.assertEqual(configured.group_by, "model")
+            self.assertEqual(configured.group_by, ("model",))
             self.assertEqual(configured.notes, "Original")
 
             emptied = library.update(name="Daily", field="notes", value="")
@@ -411,7 +409,7 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
             library.save(
                 name="valid",
                 filters=filters(),
-                group_by="agent",
+                group_by=["agent"],
                 notes="ok",
                 overwrite=False,
             )
@@ -440,7 +438,31 @@ class WorkspaceViewLibraryTests(unittest.TestCase):
                     library.save(
                         name=invalid,
                         filters=filters(),
-                        group_by="agent",
+                        group_by=["agent"],
                         notes="",
                         overwrite=False,
                     )
+
+
+def test_grouping_round_trip_upgrades_stored_single_field_view(tmp_path):
+    library = WorkspaceViewLibrary(tmp_path)
+    first = library.save(
+        name="Compare", filters={"models": ["A"]}, group_by=[], notes="retained"
+    )
+    path = library._path_for_name(first.name)
+    legacy = (
+        path.read_text()
+        .replace("schema_version: 3", "schema_version: 2")
+        .replace("group_by: []", "group_by: model")
+    )
+    path.write_text(legacy)
+    assert library.get("Compare").group_by == ("model",)
+    saved = library.update(
+        name="Compare",
+        field="configuration",
+        value="filters: {models: [A]}\ngroup_by: [task, model]",
+    )
+    assert library.get("Compare") == saved
+    assert saved.notes == "retained" and saved.filters.models == ("A",)
+    assert saved.group_by == ("task", "model")
+    assert "schema_version: 3" in path.read_text()

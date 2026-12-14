@@ -17,6 +17,7 @@ from psycheval.serve.summary_xlsx import (
     EXCEL_CONTENT_TYPE,
     METRIC_NUMBER_FORMATS,
     SummaryWorksheet,
+    excel_string_chunks,
     metric_heading,
     summary_workbook,
     write_provenance_sheet,
@@ -24,6 +25,10 @@ from psycheval.serve.summary_xlsx import (
 from psycheval.serve.visibility import project_catalog_rows, project_report
 from psycheval.state import CatalogQuery, ServeStateStore, WorkspaceCatalog
 from psycheval.state.comments import format_comments_for_export
+from psycheval.state.task_columns import TrialColumns
+
+EXCEL_ROWS = 1_048_576
+EXCEL_COLUMNS = 16_384
 
 MAX_REPORT_EXPORT_CELLS = 100
 MAX_REPORT_EXPORT_INPUT_BYTES = 50 * 1024 * 1024
@@ -61,6 +66,7 @@ def build_serve_export(
     config: ToolConfig,
     *,
     kind: str,
+    review_columns: list[str] | None = None,
     query: CatalogQuery | None = None,
     view_queries: list[CatalogQuery] | None = None,
     source_keys: list[str] | None = None,
@@ -75,6 +81,15 @@ def build_serve_export(
             view_queries=view_queries,
         )
         rows = project_catalog_rows(rows, audience)
+
+        columns = TrialColumns(store.paths.root).snapshot()["trial_columns"]
+        if review_columns is not None:
+            selected = {f"{c['granularity']}:{c['id']}": c for c in columns}
+            if any(key not in selected for key in review_columns):
+                raise ValueError("The referenced review column was deleted")
+            columns = [selected[key] for key in review_columns]
+            if not query.flattened and any(c["granularity"] == "item" for c in columns):
+                raise ValueError("Scoring-item columns require a flattened export")
         return ServeExport(
             filename="peval-leaderboard.xlsx",
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -83,6 +98,8 @@ def build_serve_export(
                 catalog.metric_metadata()["metric_descriptions"],
                 locale=config.locale,
                 metric_scope=query.metric_scope,
+                review_columns=columns,
+                flattened=query.flattened,
             ),
         )
     if normalized_kind != "json":
@@ -96,6 +113,7 @@ def build_serve_export(
         query,
         any_queries=view_queries or (),
         selected_source_keys=keys,
+        include_reviews=True,
         guard_writes=False,
     ) as (_, matches):
         selected = {row["source_key"]: row for row in matches}
@@ -111,6 +129,24 @@ def build_serve_export(
         raise ValueError("JSON export trajectory/meta input exceeds 50 MiB")
     report = store.report_for_rows(rows, config)
     selection = query.metric_scope
+    reviews = [
+        {
+            key: row.get(key)
+            for key in (
+                "trial_key",
+                "review_comments",
+                "trial_values",
+                "scoring_results",
+                "annotation_error",
+            )
+        }
+        for row in rows
+    ]
+    if reviews:
+        report.setdefault("annotations", {})["trial_reviews"] = reviews
+        report["annotations"]["trial_columns"] = TrialColumns(
+            store.paths.root
+        ).snapshot()["trial_columns"]
     report["metric_scope"] = selection
     for meta in report.get("trajectory_meta", []):
         meta.update(scoped_metrics(meta, selection))
@@ -151,7 +187,11 @@ def xlsx_summary(
     *,
     locale: str = "en",
     metric_scope: str = "family",
+    review_columns=(),
+    flattened=False,
 ) -> bytes:
+    if len(rows) >= EXCEL_ROWS:
+        raise ValueError("Leaderboard exceeds the Excel worksheet row limit")
     columns = [
         ("Dataset", lambda row: row.get("dataset_id")),
         ("Metric scope", lambda row: row.get("metric_scope", metric_scope)),
@@ -212,6 +252,50 @@ def xlsx_summary(
         ),
         ("Source Key", lambda row: row.get("source_key")),
     ]
+    if any(row.get("import_platform") for row in rows):
+        columns.extend(
+            [
+                ("Import platform", lambda row: row.get("import_platform")),
+                ("Batch ID", lambda row: row.get("import_batch_id")),
+            ]
+        )
+    review_start = len(columns)
+    columns.append(
+        ("Result comment count", lambda row: row.get("result_comment_count", 0))
+    )
+    if flattened:
+        columns.append(("Step", lambda row: row.get("result_step")))
+        for field in ("type", "id", "status", "score"):
+            columns.append(
+                (
+                    f"Result {field}",
+                    lambda row, field=field: (row.get("scoring_result") or {}).get(
+                        field
+                    ),
+                )
+            )
+        columns.append(
+            (
+                "Result comments",
+                lambda row: format_comments_for_export(
+                    (row.get("scoring_result") or {}).get("comments", [])
+                ),
+            )
+        )
+    for definition in review_columns:
+        if definition["granularity"] == "item" and not flattened:
+            continue
+
+        def cell(row, definition=definition):
+            values = (
+                row.get("trial_values", {})
+                if definition["granularity"] == "trial"
+                else (row.get("scoring_result") or {}).get("values", {})
+            )
+            value = values.get(definition["id"])
+            return "\n".join(value) if isinstance(value, list) else value
+
+        columns.append((f"{definition['key']} ({definition['granularity']})", cell))
     definitions = (
         descriptions or metric_descriptions(BUILTIN_IDS)["metric_descriptions"]
     )
@@ -240,6 +324,8 @@ def xlsx_summary(
             "strings_to_urls": False,
         },
     ) as workbook:
+        if len(columns) + len(definitions) > EXCEL_COLUMNS:
+            raise ValueError("Leaderboard exceeds the Excel worksheet column limit")
         sheet = workbook.add_worksheet("Leaderboard")
         header = workbook.add_format({"bold": True})
         metric_formats = []
@@ -249,10 +335,47 @@ def xlsx_summary(
             sheet.write_string(0, column, metric_heading(definition, messages), header)
             number_format = METRIC_NUMBER_FORMATS[definition["type"]]
             metric_formats.append(workbook.add_format({"num_format": number_format}))
+        overflow = None
+        overflow_row = 1
+
+        def excel_text(value, row_number, column_label):
+            nonlocal overflow, overflow_row
+            text = "" if value is None else str(value)
+            chunks = excel_string_chunks(text)
+            if len(chunks) == 1:
+                return text
+            if overflow is None:
+                overflow = workbook.add_worksheet("Long text")
+                overflow.write_row(
+                    0, 0, ["Leaderboard row", "Column", "Part", "Text"], header
+                )
+                overflow.freeze_panes(1, 0)
+            first = overflow_row + 1
+            for part, chunk in enumerate(chunks, 1):
+                if overflow_row >= EXCEL_ROWS:
+                    raise ValueError("Long text exceeds the Excel worksheet row limit")
+                overflow.write_row(
+                    overflow_row,
+                    0,
+                    [
+                        row_number,
+                        column_label,
+                        part,
+                        chunk,
+                    ],
+                )
+                overflow_row += 1
+            return f"See Long text worksheet, rows {first}–{overflow_row}"
+
         for index, row in enumerate(rows, 1):
-            for column, (_label, getter) in enumerate(columns):
+            for column, (label, getter) in enumerate(columns):
                 value = getter(row)
-                sheet.write_string(index, column, "" if value is None else str(value))
+                if column >= review_start and isinstance(value, (bool, int, float)):
+                    sheet.write(index, column, value)
+                else:
+                    sheet.write_string(
+                        index, column, excel_text(value, index + 1, label)
+                    )
             for offset, definition in enumerate(definitions):
                 value = measured(row, definition["key"])
                 column = len(columns) + offset
@@ -267,6 +390,51 @@ def xlsx_summary(
                     sheet.write_blank(index, column, None, metric_formats[offset])
         sheet.freeze_panes(1, 0)
         sheet.set_column(0, len(columns) + len(definitions) - 1, 20)
+        comments_sheet = None
+        comment_row = 0
+        for row in rows:
+            items = (
+                [row.get("scoring_result")]
+                if flattened
+                else row.get("scoring_results", [])
+            )
+            for item in items:
+                for entry in (item or {}).get("comments", []):
+                    if comments_sheet is None:
+                        comments_sheet = workbook.add_worksheet("Result comments")
+                        comments_sheet.write_row(
+                            0,
+                            0,
+                            [
+                                "Source key",
+                                "Step",
+                                "Type",
+                                "Item",
+                                "Author",
+                                "Updated (ms)",
+                                "Comment",
+                            ],
+                            header,
+                        )
+                        comments_sheet.freeze_panes(1, 0)
+                    comment_row += 1
+                    if comment_row >= EXCEL_ROWS:
+                        raise ValueError(
+                            "Result comments exceed the Excel worksheet row limit"
+                        )
+                    comments_sheet.write_row(
+                        comment_row,
+                        0,
+                        [
+                            row["source_key"],
+                            row.get("result_step"),
+                            item["type"],
+                            item["id"],
+                            entry.get("author_id"),
+                            entry.get("updated_at_ms"),
+                            entry["body"],
+                        ],
+                    )
         write_provenance_sheet(
             workbook,
             (

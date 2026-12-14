@@ -9,6 +9,7 @@ import math
 import os
 import re
 import stat
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -16,6 +17,7 @@ from typing import Any, BinaryIO, Literal
 
 from psycheval.file_access import open_read_descriptor
 from psycheval.harbor.datasets import DatasetFormat
+from psycheval.redaction import sanitize_credentials
 from psycheval.state.media_types import (
     PREVIEW_MAX_BYTES,
     RASTER_IMAGE_TYPES,
@@ -56,6 +58,7 @@ class HarborVerifierEvidence:
     artifacts: tuple[dict[str, Any], ...]
     warnings: tuple[str, ...]
     revision: str
+    results: list[dict] = field(default_factory=list)
     grading: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_artifacts: bool) -> dict[str, Any]:
@@ -71,6 +74,7 @@ class HarborVerifierEvidence:
             "warnings": list(self.warnings),
             "revision": self.revision,
             "grading": self.grading,
+            "scoring_results": self.results,
         }
         if include_artifacts:
             payload["artifacts"] = [dict(item) for item in self.artifacts]
@@ -122,6 +126,90 @@ class _ArtifactSpec:
     preview_path: PurePosixPath | None
 
 
+SCORE_PATH = "verifier/score.json"
+
+
+def scoring_results(payload: dict | None) -> list[dict]:
+    """Identify retained verdicts independently of ordering and live Tasks."""
+    data = payload or {}
+    rubric_only = not data.get("verdicts")
+    verdicts = data.get("rubrics") if rubric_only else data["verdicts"]
+    if not isinstance(verdicts, list):
+        return []
+    rows = []
+    for index, verdict in enumerate(verdicts):
+        if not isinstance(verdict, dict):
+            continue
+        name = verdict.get("item_id", verdict.get("id"))
+        status = verdict.get("status", verdict.get("verdict"))
+        if not isinstance(status, str) or not _PUBLIC_NAME.fullmatch(status):
+            continue
+        meta = verdict.get("metadata")
+        meta = meta if isinstance(meta, dict) else {}
+        rubric = meta.get("rubric")
+        rubric = rubric if isinstance(rubric, dict) else {}
+        judge = verdict.get("judge_type") or verdict.get("judge_name")
+        is_rubric = (
+            rubric_only
+            or judge == "llm_judge"
+            or bool(rubric)
+            or "rubric_id" in meta
+            or (not judge and isinstance(name, str) and name.startswith("llm:"))
+        )
+        kind = "rubric" if is_rubric else "rule"
+        if is_rubric:
+            name = (
+                rubric.get("id")
+                or meta.get("rubric_id")
+                or (name.removeprefix("llm:") if isinstance(name, str) else None)
+            )
+        key = None
+        item_id = None
+        if isinstance(name, str) and name.strip():
+            try:
+                encoded = name.encode("utf-8")
+            except UnicodeEncodeError:
+                encoded = b""
+            if encoded:
+                display_name = sanitize_credentials(name)
+                # Opaque suffixes keep arbitrary native IDs usable as route segments.
+                suffix = (
+                    name
+                    if display_name == name and _PUBLIC_NAME.fullmatch(name)
+                    else "~" + hashlib.sha256(encoded).hexdigest()
+                )
+                key = f"{kind}:{suffix}"
+                # File contents can contain host paths. Keep path-like IDs in the
+                # file preview, with their opaque identifier in the safe catalog.
+                item_id = (
+                    display_name
+                    if display_name.isprintable()
+                    and len(name) <= 256
+                    and not any(c in name for c in "/\\")
+                    else suffix
+                )
+        rows.append(
+            {
+                "index": index,
+                "type": kind,
+                "id": item_id,
+                "status": sanitize_credentials(status),
+                "score": _finite_number(verdict.get("score")),
+                "key": key,
+            }
+        )
+    counts = Counter(row["key"] for row in rows)
+    for row in rows:
+        if counts[row["key"]] > 1:
+            row["key"] = None
+    return rows
+
+
+def read_scoring_results(data_dir: Path, root: Path) -> list[dict]:
+    payload, _ = _read_json_optional(root, data_dir / SCORE_PATH)
+    return scoring_results(payload)
+
+
 def read_harbor_verifier_evidence(
     data_dir: Path,
     *,
@@ -138,7 +226,7 @@ def read_harbor_verifier_evidence(
     score_status: Literal["present", "missing", "malformed"] = "missing"
     try:
         score_payload, score_bytes = _read_json_optional(
-            containment_root, verifier_dir / "score.json"
+            containment_root, data_dir / SCORE_PATH
         )
         if score_payload is not None:
             score_status = "present"
@@ -235,6 +323,7 @@ def read_harbor_verifier_evidence(
         warnings=tuple(warnings),
         revision=digest.hexdigest(),
         grading=grading,
+        results=scoring_results(score_payload),
     )
 
 

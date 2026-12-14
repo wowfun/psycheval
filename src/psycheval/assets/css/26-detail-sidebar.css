@@ -97,10 +97,17 @@
 .detail-sidebar-panel [data-trial-panel=verification] { display:grid; }
 .detail-sidebar-panel [data-verification-browser] { min-width:0; min-height:0; height:100%; container:verification-pane / inline-size; }
 .verification-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 16px; margin:0; grid-column:1 / -1; }
+.detail-sidebar-panel > .detail-sidebar-head { container:trial-header / inline-size; }
+@container trial-header (min-width:520px) {
+  .verification-summary { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
 .verification-summary div { min-width:0; }
 .verification-summary dt { font:11px var(--mono); color:var(--muted); }
 .verification-summary dd { margin:2px 0 0; font:12px var(--mono); overflow-wrap:anywhere; }
 .verification-browser { display:grid; grid-template-columns:minmax(140px,32%) minmax(0,1fr); height:100%; min-height:0; container-type:inline-size; }
+.verification-browser.imported-results { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+.imported-results .verification-files, .imported-results .verification-file-head { display:none; }
+.imported-results .verification-notice { grid-row:2; }
 .verification-files { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); border-right:1px solid var(--rule); }
 .verification-files>input { min-width:0; width:100%; box-sizing:border-box; border:0; border-bottom:1px solid var(--rule); background:var(--surface); color:inherit; padding:10px; font:12px var(--mono); }
 .verification-files .harbor-file-tree { overflow:auto; padding:6px; }
@@ -111,6 +118,7 @@
 .verification-file-head strong { overflow-wrap:anywhere; min-width:0; }
 .verification-file-head>span { color:var(--muted); }
 .verification-file-head>div { display:flex; gap:6px; flex-wrap:wrap; margin-inline-start:auto; justify-content:flex-end; }
+.verification-file-head .toolbar-menu:has(> .toolbar-menu-panel:empty) { display:none; }
 .verification-notice { margin:0; padding:10px; font-size:12px; overflow-wrap:anywhere; }
 .verification-content { grid-row:3; min-height:0; min-width:0; overflow:auto; }
 .verification-content>img { display:block; max-width:100%; height:auto; }
@@ -138,16 +146,23 @@
 .verification-filters input { min-width:0; flex:1; }
 .verification-filters select { max-width:45%; }
 .verification-verdict { border-bottom:1px solid var(--rule); }
-.verification-verdict>summary { display:flex; gap:8px; padding:10px 12px; cursor:pointer; align-items:start; }
-.verification-verdict>summary>span:first-child { min-width:0; flex:1; overflow-wrap:anywhere; }
-.verification-verdict-name { display:flex; align-items:baseline; gap:8px; }
+.verification-verdict-heading { display:grid; grid-template-columns:minmax(0,1fr) fit-content(45%); gap:8px; padding:10px 12px; align-items:start; margin:0; font:inherit; }
+summary.verification-verdict-heading { cursor:pointer; }
+.verification-verdict-name { display:flex; min-width:0; align-items:baseline; gap:8px; }
 .verification-verdict-name>span { min-width:0; overflow-wrap:anywhere; }
 .verification-verdict-description { display:block; margin-top:3px; color:var(--muted); white-space:pre-wrap; }
 .verification-verdict-name>input { flex:none; margin:0; }
-.verification-verdict-result { font-family:var(--mono); flex-shrink:0; }
+.verification-verdict-result { min-width:0; text-align:end; overflow-wrap:anywhere; font-family:var(--mono); }
 .verification-verdict[data-status=fail], .verification-verdict[data-status=error], .verification-verdict[data-status=failed] { border-left:3px solid var(--fail); }
 .verification-verdict pre { margin:0; padding:4px 12px 12px; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.5 var(--mono); }
-.verification-verdict>button { margin:0 12px 10px; }
+.verification-verdict > .judge-actions { position:relative; margin:0 12px 10px; gap:8px; }
+.verification-verdict .judge-actions > .action-button { flex:0 1 auto; }
+.verification-verdict .toolbar-menu { margin-inline-start:auto; }
+.verification-verdict .toolbar-menu-panel button { overflow-wrap:anywhere; }
+@media (min-width:601px) {
+  .verification-verdict .toolbar-menu { position:static; }
+  .verification-verdict .toolbar-menu-panel { max-width:100%; }
+}
 .verification-pager { display:flex; justify-content:center; align-items:center; gap:12px; padding:12px; }
 @container verification-pane (max-width:520px) {
   .verification-browser { grid-template-columns:1fr; grid-template-rows:minmax(90px,30%) minmax(0,1fr); }

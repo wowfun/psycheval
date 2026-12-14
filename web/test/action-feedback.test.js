@@ -227,6 +227,23 @@ test("attached feedback and identical progress avoid repeated target lookup and 
   } finally { browser.cleanup(); }
 });
 
+test("an interrupted fill retains its partial outcome after catalog refresh", async () => {
+  const browser = installBrowserDom('<div id="operation"></div>', { fetch: async () => new Response(JSON.stringify({
+    state: "succeeded", kind: "review-fill", successes: [{ result: { changed: 3, remaining_sources: 2 } }],
+  })) });
+  try {
+    const { beginFeedback } = await import("../../src/psycheval/assets/web/modules/action-feedback.js");
+    const { watchOperation } = await import("../../src/psycheval/assets/web/modules/operation-feedback.js");
+    const feedback = beginFeedback("#operation");
+    await watchOperation("fill", { feedback, async onComplete({ successes }) {
+      const { changed, remaining_sources } = successes[0].result;
+      feedback.error(`${changed} changed, ${remaining_sources} remaining`);
+      return false;
+    } });
+    assert.match(document.querySelector("#operation").textContent, /3 changed, 2 remaining/);
+  } finally { browser.cleanup(); }
+});
+
 test("a failed operation without item diagnostics still identifies the failed operation", async () => {
   const browser = installBrowserDom('<div id="operation"></div>', { fetch: async () => new Response(JSON.stringify({
     state: "failed", kind: "source-import", failures: [],

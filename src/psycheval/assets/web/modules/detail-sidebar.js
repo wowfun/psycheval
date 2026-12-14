@@ -78,6 +78,7 @@ function detailSidebarState() {
 function openDetailSidebar(options = {}) {
   const sidebar = detailSidebarState();
   sidebar.tab = options.tab || (options.stepId !== null && options.stepId !== undefined ? "trajectory" : "verification");
+  sidebar.resultKey = options.resultKey || null;
   sidebar.open = true;
   sidebar.pendingOpener = options.opener || document.activeElement || null;
   sidebar.pendingOpenerSelector = options.openerSelector || null;
@@ -153,13 +154,13 @@ function renderDetailSidebar({ ifChanged = false } = {}) {
   renderTrialPanel(target, sidebar, state, root, rootMeta, sourceKey);
 }
 
-function openTrialInMain(opener, sidebar, root, rootMeta, sourceKey) {
+function openTrialInMain(opener, sidebar, root, rootMeta, sourceKey, { tab = sidebar.tab, evidencePath, taskPosition } = {}) {
   const workspace = opener.closest(".workspace-content")?.querySelector(".workspace-main");
   if (!workspace) return;
   const reader = {
-    open: true, tab: sidebar.tab, timingRequest: 0, sourceKey, scope: state.catalogQuery.metric_scope,
-    verificationPath: sidebar.verificationBrowser?.position(),
-    taskPosition: sidebar.tab === "task" ? sidebar.taskBrowser?.position() : null,
+    open: true, tab, timingRequest: 0, sourceKey, scope: state.catalogQuery.metric_scope,
+    verificationSelection: { preferredPath: evidencePath ?? sidebar.verificationBrowser?.position(), strictPreferred: Boolean(evidencePath) },
+    taskPosition: taskPosition ?? (tab === "task" ? sidebar.taskBrowser?.position() : null),
     comments: listValue(catalogRowForSourceKey(sourceKey)?.review_comments),
   };
   const selection = {
@@ -198,7 +199,7 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   }
   const timingStats = stepTimingStats(trial);
   const task = renderDetailSidebarTask(rootMeta, prefix);
-  const hasVerification = rootMeta.adapter === "harbor";
+  const hasVerification = rootMeta.adapter === "harbor" || Boolean(rootMeta.imported_evaluation);
   const tabs = [];
   if (hasVerification) tabs.push(["verification", t("verification", "Verification")]);
   if (task) tabs.push(["task", t("task", "Task")]);
@@ -212,7 +213,7 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   target.innerHTML = `
     <div class="detail-sidebar-panel" role="complementary" aria-labelledby="${prefix}detail-sidebar-title">
       <div class="detail-sidebar-head">
-        <h2 id="${prefix}detail-sidebar-title">${esc(rootMeta.trial_key || "-")}</h2>
+        <h2 id="${prefix}detail-sidebar-title">${esc(rootMeta.imported_evaluation?.id || rootMeta.trial_key || "-")}</h2>
         <div class="detail-sidebar-actions">
           ${actions}
         </div>
@@ -259,8 +260,24 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   bindTrajectoryNavigation(target, root, rootMeta, main ? selectMainTrajectory : undefined);
   if (hasVerification) {
     if (!sidebar.verificationBrowser) sidebar.verificationBrowser = createVerificationBrowser(main ? { canRunJudge: () => false } : {});
-    sidebar.verificationBrowser.setSource(sourceKey, rootMeta.verifier_evidence?.revision || rootMeta.evidence_revision || state.catalogPage?.generation);
-    sidebar.verificationBrowser.attach(target.querySelector("[data-verification-browser]"));
+    const evidenceRevision = rootMeta.verifier_evidence?.revision || rootMeta.evidence_revision;
+    sidebar.verificationBrowser.setSource(sourceKey, evidenceRevision || (rootMeta.imported_evaluation ? "" : state.catalogPage?.generation));
+    const taskRef = rootMeta.task_metadata?.task_ref;
+    sidebar.verificationBrowser.attach(target.querySelector("[data-verification-browser]"), {
+      onOpenEvidence: main ? null : (evidencePath, opener) =>
+        openTrialInMain(opener, sidebar, root, rootMeta, sourceKey, { tab: "verification", evidencePath }),
+      onOpenScoringItem: task && taskRef?.dataset_id && taskRef.task ? (scoringItem, opener) => {
+        const taskPosition = { scoringItem };
+        if (main) {
+          sidebar.taskPosition = taskPosition;
+          sidebar.taskBrowser?.clear();
+          activate("task");
+          target.querySelector('[data-trial-tab="task"]').focus({ preventScroll: true });
+        } else {
+          openTrialInMain(opener, sidebar, root, rootMeta, sourceKey, { tab: "task", taskPosition });
+        }
+      } : null,
+    });
   }
   mountTrialReviewComments(target, sourceKey, sidebar);
   target.querySelectorAll("[data-detail-sidebar-step-list] .step > summary").forEach(summary => {
@@ -297,7 +314,16 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
       } : undefined;
       loadTimingPanel(sidebar, target.querySelector("[data-trial-panel=timing]"), trajectory, trial, rootMeta, detail.depth, timing);
     }
-    if (id === "verification") void sidebar.verificationBrowser.load(rootMeta, sidebar.verificationPath);
+    if (id === "verification") {
+      const browser = sidebar.verificationBrowser;
+      const requested = sidebar.resultKey;
+      void browser.load(rootMeta, requested ? { preferredPath: "verifier/score.json" } : sidebar.verificationSelection).then(() => {
+        if (requested && sidebar.resultKey === requested) {
+          sidebar.resultKey = null;
+          void browser.focusResult(requested);
+        }
+      });
+    }
     if (id === "task") bindDetailSidebarTaskBrowser(target, rootMeta, sidebar);
     if (id === "trajectory") focusSelectedStep(target, selectedStepId);
     if (!main && notify) homeDetail.position({ tab: id });
@@ -391,13 +417,14 @@ function bindDetailSidebarTaskBrowser(target, trial, sidebar = detailSidebarStat
     preferredPath,
     preferredStep: position?.step || stepName || "",
     focusItemKey: position?.item,
+    scoringItem: position?.scoringItem,
     resource: position?.resource,
     strictPreferred: Boolean(preferredPath),
     unavailableMessage: position?.file ? t("task_file_unavailable", "Task file unavailable") : undefined,
     contextKey: `${trial.trial_key || ""}\u0000${taskRef.dataset_id || ""}\u0000${taskRef.task || ""}\u0000${stepName}`,
   });
   if (position) void loading.then(detail => {
-    if (detail) sidebar.taskPosition = null;
+    if (detail && sidebar.taskPosition === position) sidebar.taskPosition = null;
   });
 }
 

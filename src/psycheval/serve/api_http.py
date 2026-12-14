@@ -220,6 +220,11 @@ def operation_payload(operation: Any) -> dict[str, Any]:
     return {
         "id": operation.operation_id,
         "kind": operation.operation_type,
+        **(
+            {"item_progress": operation.item_progress}
+            if operation.item_progress
+            else {}
+        ),
         "state": state,
         "completed": operation.completed,
         "total": operation.total,

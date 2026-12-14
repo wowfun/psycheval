@@ -1,6 +1,6 @@
 import { $, esc, hasMetricValue, lower, renderComparisonPanels, sourceAliasFor, sourceDisplayFor, sourceIdentityFor, state, t } from "./runtime.js";
 import { timingSource } from "./timing-source.js";
-import { agentNameFor, bindDataTableSelection, selectionColumn } from "./data-tables.js";
+import { agentNameFor, bindDataTableSelection } from "./data-tables.js";
 import { renderRowSelection, leaderboardSelectionColumn } from "./leaderboard-table.js";
 import { bindServeSourceStateControls } from "./source-state-controls.js";
 import { catalogStepOutline, leaderboardRows, selectServeDetail } from "./serve-catalog.js";
@@ -29,8 +29,9 @@ function renderTrajectoryOverview(rows = leaderboardRows(), { allowDefer = false
   }
   if (allowDefer && deferredOverview.defer()) return;
   deferredOverview.clear();
-  const body = rows.length
-    ? rows.map(row => renderTrajectoryOverviewRow(row)).join("")
+  const sources = state.catalogQuery.flattened ? [...new Map(rows.map(row => [row.source_key, row])).values()] : rows;
+  const body = sources.length
+    ? sources.map(row => renderTrajectoryOverviewRow(row)).join("")
     : `<div class="trajectory-empty">${esc(t("no_matching_rows", "No matching rows"))}</div>`;
   const nextHtml = `
     <div class="panel-head"><h2 id="trajectory-overview-title">${esc(t("trajectory_overview", "Trajectory Overview"))}</h2></div>
@@ -87,7 +88,7 @@ function stepTitle(step, index, stepDuration = null, durationRatio = null) {
 function bindTrajectoryControls(target, rows = leaderboardRows()) {
   bindServeSourceStateControls(target);
   bindDataTableSelection(target, {
-    columns: [leaderboardSelectionColumn()],
+    columns: [leaderboardSelectionColumn(rows)],
     rows,
     onChange: () => renderComparisonPanels(),
   });

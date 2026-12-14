@@ -185,7 +185,7 @@ test("fingerprint conflicts require a fresh preview and do not retry", async () 
 test("rubric actions use metadata IDs and guest views omit execution", () => {
   const model = interpretVerificationFile("score.json", JSON.stringify({ verdicts: [{ item_id: "prefix:quality", judge_name: "llm_judge", status: "pass", metadata: { rubric: { id: "quality" } } }] }));
   const calls = [];
-  const view = renderVerificationDocument(model, null, { onPrompt: id => calls.push(id) });
+  const view = renderVerificationDocument(model, { judge: { onPrompt: id => calls.push(id) } });
   [...view.querySelectorAll('button')].find(node => node.textContent === "Actual prompt").click();
   assert.deepEqual(calls, ["quality"]);
   assert.ok(!view.textContent.includes("Try rubric"));
@@ -194,9 +194,9 @@ test("rubric actions use metadata IDs and guest views omit execution", () => {
 test("rubric selection sits before the heading and survives result filtering", () => {
   const model = interpretVerificationFile("score.json", JSON.stringify({ verdicts: [{ item_id: "llm:quality", judge_name: "llm_judge", status: "pass", metadata: { rubric: { id: "quality" } } }] }));
   const calls = [];
-  const view = renderVerificationDocument(model, null, { onPrompt() {}, onTry: ids => calls.push(ids) });
+  const view = renderVerificationDocument(model, { judge: { onPrompt() {}, onTry: ids => calls.push(ids) } });
   document.body.append(view);
-  const heading = view.querySelector('.verification-verdict summary');
+  const heading = view.querySelector('.verification-verdict-heading');
   const checkbox = heading.querySelector('input[type="checkbox"]');
   assert.equal(checkbox.nextSibling.textContent, "llm:quality");
   assert.equal(checkbox.getAttribute('aria-label'), "Select quality");
@@ -205,7 +205,7 @@ test("rubric selection sits before the heading and survives result filtering", (
   checkbox.click();
   const search = view.querySelector('input[type="search"]');
   search.value = "quality"; search.dispatchEvent(new window.Event("input"));
-  assert.equal(view.querySelector('summary input').checked, true);
+  assert.equal(view.querySelector('.verification-verdict-heading input').checked, true);
   [...view.querySelectorAll('button')].find(node => node.textContent === "Try selected").click();
   assert.deepEqual(calls, [["quality"]]);
   view.remove();

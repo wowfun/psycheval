@@ -178,15 +178,31 @@ def raw_get_json(port: int, path: str) -> tuple[int, dict]:
     return response.status, json.loads(raw)
 
 
-def wait_for_catalog_operation(port: int, operation_id: str) -> dict:
-    for _attempt in range(500):
-        status, operation = raw_get_json(port, f"/api/operations/{operation_id}")
-        if status != 200:
-            return operation
-        if operation.get("state") not in {"queued", "running"}:
-            return operation
+def _wait_until_settled(read_status):
+    deadline = time.monotonic() + 10
+    while True:
+        state, result = read_status()
+        if state not in {"queued", "running"}:
+            return result
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"Catalog operation did not finish: {result}")
         time.sleep(0.01)
-    raise AssertionError(f"catalog operation did not finish: {operation_id}")
+
+
+def wait_for_catalog_operation(port: int, operation_id: str) -> dict:
+    def read_status():
+        status, operation = raw_get_json(port, f"/api/operations/{operation_id}")
+        return operation.get("state") if status == 200 else None, operation
+
+    return _wait_until_settled(read_status)
+
+
+def wait_catalog_operation(catalog, operation_id: str):
+    def read_status():
+        operation = catalog.operation(operation_id)
+        return operation.state, operation
+
+    return _wait_until_settled(read_status)
 
 
 def hydrate_legacy_catalog_response(
@@ -297,16 +313,3 @@ def request_text(port: int, path: str) -> tuple[int, dict[str, str], str]:
 
 if __name__ == "__main__":
     unittest.main()
-
-
-def wait_catalog_operation(
-    catalog,
-    operation_id: str,
-):
-    deadline = time.monotonic() + 5
-    status = catalog.operation(operation_id)
-    while status.state in {"queued", "running"} and time.monotonic() < deadline:
-        time.sleep(0.01)
-        status = catalog.operation(operation_id)
-    assert status.state not in {"queued", "running"}, status.to_dict()
-    return status

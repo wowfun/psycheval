@@ -15,6 +15,22 @@ test("Chinese judge comparison translates known verdicts and preserves unknown r
       errors: { error: "服务不可用" }, reason: "未完成评估", diagnostics: {},
     } }));
     await page.locator(`.trajectory-row[data-source-key="${trial.source_key}"] .trajectory-label`).click();
+    const verdict = page.locator("#detail-sidebar .verification-verdict").filter({ hasText: "llm:fidelity" });
+    const prompt = verdict.getByRole("button", { name: "实际 Prompt", exact: true });
+    const run = verdict.getByRole("button", { name: "试跑此项", exact: true });
+    const references = verdict.getByText("引用", { exact: true });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(references).toBeVisible();
+      const [left, middle, right, row] = await Promise.all([prompt, run, references, verdict.locator(".judge-actions")].map(node => node.boundingBox()));
+      expect(Math.abs(left.y - right.y)).toBeLessThan(1);
+      expect(Math.abs(middle.y - right.y)).toBeLessThan(1);
+      expect(right.x).toBeGreaterThan(middle.x + middle.width);
+      expect(Math.abs(right.x + right.width - row.x - row.width)).toBeLessThan(1);
+    }
+    await references.click();
+    await expect(verdict.getByRole("button", { name: "report", exact: true })).toBeVisible();
+    await references.press("Escape");
     await page.getByRole('button', { name: '试跑 Rubric', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: '运行选中 Rubric', exact: true }).click();
@@ -43,11 +59,10 @@ test("session drafts, latest results, navigation, cancellation and profile setti
     };
     await page.locator(`.trajectory-row[data-source-key="${trial.source_key}"]`).click();
     const verdict = page.locator('.verification-verdict').filter({ hasText: 'llm:fidelity' });
-    const selected = verdict.locator('summary').getByRole('checkbox', { name: 'Select fidelity', exact: true });
+    const selected = verdict.getByRole('checkbox', { name: 'Select fidelity', exact: true });
     await selected.check();
-    await expect(verdict).not.toHaveAttribute('open', '');
+    await expect(verdict.getByRole('button', { name: 'Actual prompt', exact: true })).toBeVisible();
     await expect(verdict.locator('.judge-actions').getByRole('checkbox')).toHaveCount(0);
-    await verdict.locator('summary').getByText('llm:fidelity', { exact: true }).click();
     await expect(selected).toBeChecked();
     await verdict.screenshot({ path: testInfo.outputPath('rubric-selection.png') });
     await verdict.getByRole('button', { name: 'Actual prompt', exact: true }).click();

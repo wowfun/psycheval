@@ -183,3 +183,28 @@ test("custom column modal exposes annotator_editable in create and edit modes", 
   assert.equal(submitted.length, 2);
   assert.equal(submitted[1].annotatorEditable, false);
 });
+
+test("editing a Trial review column can retry a fill within the server limit", async () => {
+  const submitted = [];
+  const modal = custom.openCustomColumnModal({
+    trial: true, mode: "edit",
+    column: { rawKey: "review", granularity: "item", type: "text", options: [] },
+    scopeCounts: level => {
+      assert.equal(level, "item");
+      return { visible: 3, selected: 1, limit: 2 };
+    },
+    onSubmit: payload => { submitted.push(payload); return true; },
+  });
+  const form = modal.querySelector("form");
+  form.elements.default_value.value = "pending";
+  form.elements.default_value.dispatchEvent(new window.Event("input", { bubbles: true }));
+  form.elements.scope.value = "visible";
+  form.requestSubmit();
+  assert.equal(submitted.length, 0);
+  assert.match(modal.textContent, /at most 2 targets/);
+  form.elements.scope.value = "selected";
+  form.requestSubmit();
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(submitted[0].scope, "selected");
+  assert.equal(submitted[0].defaultValue, "pending");
+});

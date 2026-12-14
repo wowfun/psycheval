@@ -189,7 +189,7 @@ function renderTableHeader(tableId, column, controls, rows = []) {
   return `<th class="${column.numeric ? "num " : ""}table-value-${esc(valueType)}" data-value-type="${esc(valueType)}" data-table-column="${esc(column.key)}"${ariaSort}><div class="${contentClass}">${label}${filter}</div></th>`;
 }
 function renderFilterControl(tableId, column, rows) {
-  const numeric = tableValueType(column) === "number";
+  const numeric = tableValueType(column) === "number" && column.filterMode !== "choices";
   const selected = new Set(activeFilterValues(tableId, column.key));
   const choices = !numeric || Boolean(column.filterValues);
   const values = !choices ? [] : tableAdapters.get(tableId)?.filterOptions?.(column, rows) ?? rows.flatMap(row => filterValues(row, column));
@@ -198,14 +198,15 @@ function renderFilterControl(tableId, column, rows) {
   const applied = tableControls(tableId).filters[column.key];
   const count = selected.size + Number(numeric && Boolean(applied?.op || applied?.condition));
   const countText = count ? `<span class="filter-count">${esc(`${count} ${t("selected_count", "selected")}`)}</span>` : "";
-  const optionHtml = (numeric ? numericEditor(column.unit, column.metrics, column.label) : "") + (!choices ? "" : options.length
+  const editorId = `numeric-${encodeURIComponent(tableId)}:${encodeURIComponent(column.key)}`;
+  const optionHtml = (numeric ? numericEditor(editorId, column.label, column.unit, column.metrics) : "") + (!choices ? "" : options.length
     ? options.map(value => `<label class="filter-option"><input type="checkbox" data-filter-key="${esc(column.key)}" value="${esc(value)}" ${selected.has(value) ? "checked" : ""}><span>${esc(filterLabel(column, value))}</span></label>`).join("")
     : `<p class="filter-empty">${esc(t("no_matching_rows", "No matching rows"))}</p>`);
   return `<details class="filter-control ${count ? "active" : ""}" name="peval-table-filter" data-filter-menu="${esc(column.key)}"><summary class="filter-button" aria-label="${esc(t("filter", "Filter"))} ${esc(column.label)}"><span class="filter-icon">&#9662;</span>${countText}</summary><div class="filter-menu" popover="manual"><div class="filter-menu-head"><strong>${esc(column.label)}</strong><div class="filter-menu-actions"><button class="action-button compact filter-clear" type="button" data-filter-clear="${esc(column.key)}" ${count ? "" : "disabled"}>${esc(t("clear", "Clear"))}</button><button class="action-button compact primary filter-apply" type="button" data-filter-apply="${esc(column.key)}" disabled>${esc(t("apply", "Apply"))}</button></div></div><div class="filter-options">${optionHtml}</div></div></details>`;
 }
 function selectionSetForColumn(column) {
   const value = typeof column?.selectionSet === "function" ? column.selectionSet() : column?.selectionSet;
-  return value instanceof Set ? value : new Set();
+  return value?.has && value.add && value.delete ? value : new Set();
 }
 function selectionKeyForRow(row, column) {
   if (typeof column?.selectable === "function" && !column.selectable(row)) return "";
@@ -358,6 +359,12 @@ function bindDataTableControls(root, options = {}) {
     bindTableFilterPopup(menu, () => resetDataTableFilterDraft(menu, tableId));
     menu.addEventListener("toggle", () => resetDataTableFilterDraft(menu, tableId));
     menu.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing && event.target.matches("[data-numeric-expression]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.target.reportValidity()) menu.querySelector("[data-filter-apply]").click();
+        return;
+      }
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
@@ -869,7 +876,7 @@ function resetDataTableFilterDraft(menu, tableId) {
   const key = menu.dataset.filterMenu;
   const editor = menu.querySelector?.("[data-numeric-editor]");
   const filter = tableControls(tableId).filters[key];
-  if (editor) setNumericEditor(editor, Array.isArray(filter?.values) ? filter.condition : filter);
+  if (editor) setNumericEditor(editor, Array.isArray(filter) ? null : filter?.values ? filter.condition : filter);
   const selected = new Set(activeFilterValues(tableId, key));
   menu.querySelectorAll?.("[data-filter-key]").forEach(input => { input.checked = selected.has(input.value); });
   syncDataTableFilterDraft(menu, tableId, key);

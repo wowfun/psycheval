@@ -8,7 +8,7 @@ import { noteColumn, reportsColumn, createCollectionSidebar } from "./collection
 import { createRegistryManager } from "./registry-manager.js";
 import { taskColumns, taskRowIdentity, taskSearchText, renderTaskTable, flattenTaskRows } from "./task-table.js";
 import {
-  customCellValue,
+  customCellValue, customColumnEditor, UNCHANGED_METADATA_SENTINEL,
   discoverCustomColumns,
   encodeCustomColumnKey,
   formatCustomColumnValue,
@@ -28,7 +28,7 @@ import { disposeMainDetail, openMainDetail } from "./main-detail.js";
 import { createTaskBrowser } from "./harbor-task-browser.js";
 
 const HARBOR_TABLE_ID = "harbor-datasets";
-const UNCHANGED_METADATA_SENTINEL = "\u0001peval-unchanged";
+
 const OVERVIEW_OVERLAY_SELECTOR = "[data-harbor-overview] [data-table-cell-editor], [data-harbor-overview] details[open], [data-task-summary] details[open], [data-task-scoring-actions] details[open], [data-harbor-overview] [popover]:popover-open, [data-task-summary] [popover]:popover-open";
 const REGISTRY_OVERLAY_SELECTOR = "[data-table-cell-editor], details[open], [popover]:popover-open";
 const trackedWorkbenchOperations = new Set();
@@ -852,63 +852,8 @@ function harborColumns() {
     customColumns: workbenchState.showTrash ? [] : activeCustomColumns(),
     canEditCustomMetadata,
     customColumnSuggestions,
-    editCustomMetadata: (row, col, raw) => {
-      if (col.type === "enum") {
-        const options = [{ value: "", label: t("task_custom_unset", "Unset") }];
-        if (raw == null) {
-          for (const option of col.options) options.push({ value: option, label: option });
-          return { value: "", options, commit: (_r, value) => commitTaskMetadataCell(row, col, value) };
-        }
-        if (typeof raw === "string" && col.options.includes(raw)) {
-          for (const option of col.options) options.push({ value: option, label: option });
-          return { value: raw, options, commit: (_r, value) => commitTaskMetadataCell(row, col, value) };
-        }
-        const label = formatCustomColumnValue(raw, "text") || String(raw);
-        let matched = false;
-        for (const option of col.options) {
-          if (!matched && option === label) {
-            matched = true;
-            options.push({ value: UNCHANGED_METADATA_SENTINEL, label: option });
-          } else {
-            options.push({ value: option, label: option });
-          }
-        }
-        if (!matched) options.splice(1, 0, { value: UNCHANGED_METADATA_SENTINEL, label });
-        return { value: UNCHANGED_METADATA_SENTINEL, options, commit: (_r, value) => commitTaskMetadataCell(row, col, value) };
-      }
-      if (col.type === "boolean") {
-        const options = [
-          { value: "", label: t("task_custom_unset", "Unset") },
-          { value: "true", label: t("yes", "Yes") },
-          { value: "false", label: t("no", "No") },
-        ];
-        if (raw == null || typeof raw === "boolean") {
-          const current = typeof raw === "boolean" ? String(raw) : "";
-          return { value: current, options, commit: (_r, value) => commitTaskMetadataCell(row, col, value) };
-        }
-        const label = formatCustomColumnValue(raw, "text") || String(raw);
-        options.splice(1, 0, { value: UNCHANGED_METADATA_SENTINEL, label });
-        return { value: UNCHANGED_METADATA_SENTINEL, options, commit: (_r, value) => commitTaskMetadataCell(row, col, value) };
-      }
-      if (col.type === "list") {
-        return {
-          value: Array.isArray(raw) ? raw : raw != null ? [String(raw)] : [],
-          suggestions: () => customColumnSuggestions(col),
-          commit: (_r, value) => commitTaskMetadataCell(row, col, value),
-        };
-      }
-      if (col.type === "number") {
-        return {
-          value: raw ?? "",
-          commit: (_r, value) => commitTaskMetadataCell(row, col, value),
-        };
-      }
-      return {
-        value: raw ?? "",
-        suggestions: () => customColumnSuggestions(col),
-        commit: (_r, value) => commitTaskMetadataCell(row, col, value),
-      };
-    },
+    editCustomMetadata: (row, col, raw) => customColumnEditor(col, raw,
+      (_row, value) => commitTaskMetadataCell(row, col, value), () => customColumnSuggestions(col)),
     editRuleCount: row => {
       if (!canEditRuleCount(row)) return null;
       const writeCount = registryManager.taskRuleCountWriter(row.datasetId, row.taskName);

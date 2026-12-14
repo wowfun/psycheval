@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from psycheval.state.constants import EVALUATION_FILE
 from psycheval.state.harbor_evidence import HarborEvidence
 from psycheval.state.harbor_verifier_evidence import HarborVerifierEvidence
 
@@ -43,6 +44,7 @@ HARBOR_OVERLAY_FILES = (
     "state.json",
     "notes.md",
     "review_comments.json",
+    "result_annotations.json",
     "analysis.json",
     "analysis.md",
 )
@@ -56,11 +58,13 @@ HARBOR_OVERLAY_STATE_FIELDS = frozenset(
     }
 )
 LOCAL_FINGERPRINT_FILES = (
+    EVALUATION_FILE,
     "agent/trajectory.json",
     "agent/trajectory_meta.json",
     ".peval/state.json",
     "notes.md",
     "review_comments.json",
+    "result_annotations.json",
     "analysis.json",
     "analysis.md",
 )

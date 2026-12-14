@@ -38,6 +38,7 @@ for (const locale of ["en", "zh-CN"]) {
       const verification = sidebar.locator('[data-trial-panel="verification"]');
       await expect(verification).toBeVisible();
       const verReveal = verification.locator("[data-file-reveal]");
+      await verification.getByText(locale === "en" ? "Actions" : "操作", { exact: true }).click();
       await expect(verReveal).toBeVisible();
       await expect(verReveal).toHaveText(expectedLabel);
       await verReveal.click();

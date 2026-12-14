@@ -1,3 +1,5 @@
+import { catalogReviewsChanged, manageColumn } from "./result-annotations.js";
+import { reviewColumnKey } from "../app/workspace-view-contract.js";
 import { bindToolbarMenus } from "./toolbar-menu.js";
 import { metricDefinitions, selectedMetricIds } from "./metric-presentation.js";
 import { preflightHomeChange } from "./home-location.js";
@@ -5,7 +7,7 @@ import { beginFeedback } from "./action-feedback.js";
 import { watchOperation } from "./operation-feedback.js";
 import { adminMode, currentServeSourceMode, esc, hasMetricValue, homeDetail, isAnalysisArtifactPath, listValue, lower, normalizeServeSourceMode, render, renderComparison, renderComparisonPanels, renderReportNotes, renderSummaryPanel, selectedIndex, selectedKey, state, syncViewMetaOverlay, synthesizedReportRow, t } from "./runtime.js";
 import { filterValues, tableControls } from "./data-tables.js";
-import { renderLeaderboardColumnControls, renderLeaderboardExportControls } from "./leaderboard-table.js";
+import { displayLeaderboardColumns, renderLeaderboardColumnControls, renderLeaderboardExportControls } from "./leaderboard-table.js";
 import { firstUserStepSelection } from "./export.js";
 import { downloadBlob } from "./download.js";
 import { closeDetailSidebar, openDetailSidebar, renderDetailSidebar, requestDetailSidebarLocation } from "./detail-sidebar.js";
@@ -139,6 +141,8 @@ function visibleSelectedSourceKeys(rows = leaderboardRows()) {
 
 function filterOptions(column, rows) {
   const facetKey = ({ dataset_id: "datasets", source_category: "categories", source_tags: "tags", agent: "agents", model: "models", task_name: "tasks", job_name: "jobs", model_provider: "providers", status: "results", review_comments: "review_comments" })[column.key];
+  if (column.key === "result_comments") return ["commented", "uncommented"];
+  if (reviewColumnKey(column.key)) return state.catalogPage?.facets?.[column.key]?.map(item => item.value) || [];
   if (!facetKey) {
     const values = rows.flatMap(row => filterValues(row, column));
     return Array.from(new Set(values)).sort((left, right) => left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }));
@@ -147,7 +151,7 @@ function filterOptions(column, rows) {
 }
 
 function renderLeaderboardPanelControls(rows) {
-  const selectedCount = state.rowSelection.size;
+  const selectedCount = state.catalogQuery.flattened ? state.resultSelection.size : state.rowSelection.size;
   const progress = catalogProgressText();
   return `<div class="leaderboard-actions">
     <div class="leaderboard-action-row">${adminMode() ? `<button class="action-button" type="button" data-catalog-refresh ${state.workspaceWriteBusy ? 'disabled aria-busy="true" data-busy-previous-disabled="false"' : ""}>${esc(t("serve_refresh", "Refresh"))}</button>` : ""}${renderLeaderboardColumnControls(rows)}${renderLeaderboardViewMenu()}${adminMode() ? `<details class="toolbar-menu toolbar-actions-menu"><summary class="action-button">${esc(t("actions", "Actions"))}</summary><div class="toolbar-menu-panel">${renderAttachWorkspaceReportAction(rows)}${renderSourceStateActions(rows)}</div></details>` : ""}${renderLeaderboardExportControls()}</div>
@@ -167,6 +171,7 @@ function renderLeaderboardViewMenu() {
   const scope = state.catalogQuery?.metric_scope || "family";
   return `<details class="toolbar-menu toolbar-view-menu"><summary class="action-button">${esc(t("view_options", "View"))}</summary><div class="toolbar-menu-panel">
     <fieldset><legend>${esc(t("metric_scope", "Metric scope"))}</legend>${[["family", t("scope_family", "Main and sub-sessions")], ["root", t("scope_root", "Main session")]].map(([value, label]) => `<label class="toolbar-menu-check"><input type="radio" name="metric-scope" data-metric-scope value="${value}" ${scope === value ? "checked" : ""}><span>${esc(label)}</span></label>`).join("")}</fieldset>
+    <label class="toolbar-menu-check"><input type="checkbox" data-flatten-results ${state.catalogQuery.flattened ? "checked" : ""}>${esc(t("task_flatten", "Flatten scoring items"))}</label>
     ${renderSourceStateToggle()}<hr>${renderWorkspaceViewControls()}
   </div></details>`;
 }
@@ -189,9 +194,22 @@ function catalogPageLabel() {
   return `${start}-${catalogPageEnd()} / ${total}`;
 }
 
+function manageReviewColumn(opener, id = null, remove = false) {
+  const columns = state.catalogPage.trial_columns || [];
+  const previous = columns.find(c => c.id === id) || null;
+  return manageColumn(opener, previous, { columns, query: { ...state.catalogQuery, ...workspaceViewQueryPayload() },
+    selected: [...state.rowSelection], selectedItems: state.catalogQuery.flattened ? state.resultSelection.targets() : null, refresh: changes => loadCatalogPage(changes, { force: true }), remove });
+}
+
 function bindLeaderboardCatalogControls(target) {
   if (!target) return;
   target.querySelector("[data-catalog-refresh]")?.addEventListener("click", () => refreshServeSourcesFromServer());
+  target.querySelector("[data-flatten-results]")?.addEventListener("change", event => {
+    const flattened = event.currentTarget.checked;
+    const sort = state.catalogQuery.sort;
+    const reset = !flattened && (sort?.startsWith("item:") || ["result_id", "result_type", "result_status", "result_score"].includes(sort));
+    void loadCatalogPage({ flattened, page: 1, ...(reset ? { sort: "last_turn_end", direction: "desc" } : {}) });
+  });
   bindWorkspaceViewControls(target);
   target.querySelectorAll("[data-metric-scope]").forEach(input => input.addEventListener("change", async () => {
     await loadCatalogPage({ metric_scope: input.value, page: 1 });
@@ -228,6 +246,7 @@ function leaderboardConditionsAreDefault() {
     && !listValue(query.providers).length
     && !listValue(query.datasets).length
     && !listValue(query.results).length
+    && !Object.keys(query.review_filters || {}).length
     && !Object.keys(query.numeric || {}).length
     && !listValue(query.review_comments).length
     && catalogSortKey(query.sort) === "last_turn_end"
@@ -271,6 +290,7 @@ function requestCatalogFacets() {
     datasets: listValue(filters.dataset_id),
     results: listValue(filters.status),
     review_comments: listValue(filters.review_comments),
+    review_filters: Object.fromEntries(Object.entries(filters).filter(([k,v]) => (["result_comments", "item_comments"].includes(k) || reviewColumnKey(k)) && Array.isArray(v) && v.length)),
     numeric: Object.fromEntries(Object.entries(filters).filter(([, v]) => v?.op)),
   }, { force: true });
 }
@@ -311,6 +331,8 @@ function catalogQueryString(surface = "leaderboard") {
   listValue(query.providers).forEach(value => params.append("provider", value));
   listValue(query.datasets).forEach(value => params.append("dataset", value));
   listValue(query.results).forEach(value => params.append("result", value));
+  if (query.flattened) params.set("flattened", "true");
+  if (Object.keys(query.review_filters || {}).length) params.set("review_filters", JSON.stringify(query.review_filters));
   listValue(query.review_comments).forEach(value => params.append("review_comment", value));
   if (Object.keys(query.numeric || {}).length) params.set("numeric", JSON.stringify(query.numeric));
   listValue(query.views).forEach(value => params.append("view", value));
@@ -334,6 +356,8 @@ function leaderboardSummaryQueryPayload(groupBy = state.leaderboardSummaryGroupB
     datasets: listValue(query.datasets),
     results: listValue(query.results),
     review_comments: listValue(query.review_comments),
+    ...(query.flattened ? { flattened: true } : {}),
+    ...(Object.keys(query.review_filters || {}).length ? { review_filters: query.review_filters } : {}),
     ...(Object.keys(query.numeric || {}).length ? { numeric: query.numeric } : {}),
     views: listValue(applied.views),
     browser_views: listValue(applied.browser_views),
@@ -350,7 +374,7 @@ function normalizedSummaryValue(value) {
   }
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
-    Object.keys(value).sort().map(key => [key, normalizedSummaryValue(value[key])]),
+    Object.keys(value).sort().map(key => [key, key === "group_by" ? value[key] : normalizedSummaryValue(value[key])]),
   );
 }
 
@@ -617,6 +641,9 @@ async function loadCatalogPage(changes = {}, options = {}) {
     if (!options.force && !Object.keys(changes).length) return;
     catalogAbort?.abort();
   }
+  if ("flattened" in changes && Boolean(changes.flattened) !== Boolean(state.catalogQuery.flattened)) {
+    state.rowSelection.clear();
+  }
   state.catalogQuery = { ...state.catalogQuery, ...changes };
   if (Object.keys(changes).length) workspaceLocationChanged("home");
   state.catalogQuery.state = normalizeServeSourceMode(state.catalogQuery.state);
@@ -658,6 +685,7 @@ async function loadCatalogPage(changes = {}, options = {}) {
           datasets: listValue(state.catalogQuery.datasets),
           results: listValue(state.catalogQuery.results),
           review_comments: listValue(state.catalogQuery.review_comments),
+          flattened: Boolean(state.catalogQuery.flattened), review_filters: state.catalogQuery.review_filters || {},
           ...(Object.keys(state.catalogQuery.numeric || {}).length ? { numeric: state.catalogQuery.numeric } : {}),
           ...applied,
         },
@@ -665,7 +693,9 @@ async function loadCatalogPage(changes = {}, options = {}) {
       : await serveApi(`/api/catalog?${queryString}`, { signal: controller.signal });
     if (isStale()) return;
     const visibilityChanged = (state.catalogPage?.job_visibility_revision || "") !== (page.job_visibility_revision || "");
+    const refreshReviews = state.catalogPage.generation !== page.generation || state.catalogPage.trial_columns_revision !== page.trial_columns_revision;
     state.catalogPage = page;
+    if (refreshReviews) catalogReviewsChanged(page);
     catalogReadCompleted = true;
     if (page.effective_sort && page.effective_sort !== catalogSortKey(state.catalogQuery.sort)) {
       state.catalogQuery.sort = page.effective_sort; state.catalogQuery.direction = "desc";
@@ -851,6 +881,7 @@ function applyServeDetailSelection(sourceKey, report, artifactRevision, selectio
       openDetailSidebar({
         trialKey,
         stepId: selectedStep?.stepId,
+        resultKey: selection.resultKey,
         opener: selection.opener,
         openerSelector: selection.openerSelector,
         tab: selection.tab,
@@ -1040,6 +1071,7 @@ function exportCurrentScope(kind) {
   if (kind === "xlsx") {
     serveDownload("xlsx", {
       kind: "xlsx",
+      review_columns: displayLeaderboardColumns().map(c => c.key).filter(reviewColumnKey),
       query: { ...state.catalogQuery, ...applied, sort: catalogSortKey(state.catalogQuery.sort), page: undefined, page_size: undefined }
     });
     return;
@@ -1120,7 +1152,7 @@ export {
   loadLeaderboardSummary,
   loadServeSourceReport,
   loadedServeDetailIsCurrent,
-  metaFor,
+  manageReviewColumn, metaFor,
   normalizeCatalogRow,
   pollCatalogOperation,
   startCatalogStatusObservation,

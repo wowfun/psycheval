@@ -1,4 +1,5 @@
 import { SUBMENU_DETAILS_SELECTOR, OPEN_SUBMENU_DETAILS_SELECTOR, closeOpenSubmenus } from "./toolbar-menu.js";
+import { createTrialSelection } from "./result-annotations.js";
 import { SUMMARY_DEFAULTS } from "../app/workspace-view-contract.js";
 import { configureLeaderboardDataTables, renderLeaderboard } from "./leaderboard-table.js";
 import { bindServeExportControls, bindTrialSelection } from "./export.js";
@@ -6,7 +7,7 @@ import { renderLeaderboardSummary } from "./leaderboard-summary.js";
 import { clearTrajectoryOverviewCache, renderTrajectoryOverview } from "./trajectory-trace.js";
 import { renderDetailSidebar } from "./detail-sidebar.js";
 import { bindHomeControls } from "./home-controls.js";
-import { bindLeaderboardCatalogControls, catalogSortKey, filterOptions, leaderboardRows, metaFor, renderLeaderboardPanelControls, renderLeaderboardSearchControls, reportRows, requestCatalogFacets, requestCatalogSort, rowAnalysisCount, sourceForTrialIndex, sourceForTrialKey, syncSelectionWithVisibleRows, trajectoryFor } from "./serve-catalog.js";
+import { bindLeaderboardCatalogControls, manageReviewColumn, catalogSortKey, filterOptions, leaderboardRows, metaFor, renderLeaderboardPanelControls, renderLeaderboardSearchControls, reportRows, requestCatalogFacets, requestCatalogSort, rowAnalysisCount, sourceForTrialIndex, sourceForTrialKey, syncSelectionWithVisibleRows, trajectoryFor } from "./serve-catalog.js";
 import { bindServeSourceStateControls } from "./source-state-controls.js";
 import { bindLeaderboardSearchControls, commitSourceCellEdit, existingSourceCategoryOptions, existingSourceTagOptions, openReviewCommentsModal } from "./serve-effects.js";
 import { bindWorkspaceReportLeaderboardControls, workspaceReportLeaderboardColumn } from "./workspace-reports.js";
@@ -27,7 +28,8 @@ function initialAdapterDefaults() {
 function adapterDefaults() {
   return state.adapterDefaults || {};
 }
-const state = { view: null, selectedTrial: null, selectedStep: null, selectedTrajectory: null, detailSidebar: { open: false, pendingOpener: null, pendingOpenerSelector: null }, rowSelection: new Set(), tables: {}, boundGlobalControls: false, serveSources: [], sourceCategoryOptions: [], catalogRows: [], catalogPage: { generation: 0, total: 0, page: 1, page_size: 100, facets: {}, checking: Boolean(RENDER_OPTIONS?.loading) }, catalogQuery: { metric_scope: "family", state: "active", page: 1, page_size: 100, search: "", sort: "last_turn_end", direction: "desc", categories: [], tags: [], agents: [], models: [], tasks: [], jobs: [], providers: [], datasets: [], results: [], review_comments: [], views: [] }, catalogLoading: false, catalogSearchTimer: null, selectedArtifactRevision: null, workspaceReports: reportStore.reports, reportReader: reportStore.reader, workspaceViews: [], workspaceViewSummaries: [], workspaceViewsLoaded: false, workspaceViewsLoading: false, workspaceViewsRefreshPromise: null, workspaceViewsRefreshQueued: false, workspaceViewsRefreshVersion: 0, workspaceViewSummaryGeneration: null, workspaceViewTableOpen: new Set(), workspaceViewSelection: new Set(), workspaceAppliedViewNames: new Set(), workspaceViewSave: { opener: null }, workspaceViewsClosed: false, workspaceViewScroll: { analysisTop: 0, indexTop: 0, indexLeft: 0, cardsTop: 0 }, selectedSourceKey: null, serveSourceMode: "active", serveReportCache: {}, adapterDefaults: initialAdapterDefaults(), notesEditor: null, search: { query: "", scope: "visible", normalSourceMode: "active" } };
+const { rowSelection, resultSelection } = createTrialSelection();
+const state = { view: null, selectedTrial: null, selectedStep: null, selectedTrajectory: null, detailSidebar: { open: false, pendingOpener: null, pendingOpenerSelector: null }, rowSelection, resultSelection, tables: {}, boundGlobalControls: false, serveSources: [], sourceCategoryOptions: [], catalogRows: [], catalogPage: { generation: 0, total: 0, page: 1, page_size: 100, facets: {}, checking: Boolean(RENDER_OPTIONS?.loading) }, catalogQuery: { metric_scope: "family", state: "active", page: 1, page_size: 100, search: "", sort: "last_turn_end", direction: "desc", categories: [], tags: [], agents: [], models: [], tasks: [], jobs: [], providers: [], datasets: [], results: [], review_comments: [], views: [] }, catalogLoading: false, catalogSearchTimer: null, selectedArtifactRevision: null, workspaceReports: reportStore.reports, reportReader: reportStore.reader, workspaceViews: [], workspaceViewSummaries: [], workspaceViewsLoaded: false, workspaceViewsLoading: false, workspaceViewsRefreshPromise: null, workspaceViewsRefreshQueued: false, workspaceViewsRefreshVersion: 0, workspaceViewSummaryGeneration: null, workspaceViewTableOpen: new Set(), workspaceViewSelection: new Set(), workspaceAppliedViewNames: new Set(), workspaceViewSave: { opener: null }, workspaceViewsClosed: false, workspaceViewScroll: { analysisTop: 0, indexTop: 0, indexLeft: 0, cardsTop: 0 }, selectedSourceKey: null, serveSourceMode: "active", serveReportCache: {}, adapterDefaults: initialAdapterDefaults(), notesEditor: null, search: { query: "", scope: "visible", normalSourceMode: "active" } };
 Object.defineProperty(state, "workspaceReports", {
   configurable: true,
   enumerable: true,
@@ -56,6 +58,7 @@ configureLeaderboardDataTables({
   existingSourceCategoryOptions,
   existingSourceTagOptions,
   bindLeaderboardCatalogControls,
+  manageReviewColumn,
   catalogSortKey,
   filterOptions,
   leaderboardRows,
@@ -246,7 +249,7 @@ function trialIndexForView(trialKey, view = state.view) {
 }
 function editableNotesSource(trialKey) {
   const source = sourceForTrialKey(trialKey);
-  if (!source || source.refreshable === false || source.snapshot) return null;
+  if (!source || !source.import_platform && (source.refreshable === false || source.snapshot)) return null;
   return source;
 }
 function sourceAliasFor(row) {
@@ -259,13 +262,16 @@ function sourceDisplayFor(row) {
   return sourceAliasFor(row) || String(row?.task_name || "").trim() || sourceIdentityFor(row);
 }
 function sessionAliasValue(row) {
-  return sourceAliasFor(row) || String(row?.task_name || "").trim() || "-";
+  return sourceAliasFor(row) || String(row?.task_name || "").trim() || (row?.import_platform && row.trial_name) || "-";
 }
 function renderTaskAlias(row) {
   const alias = sourceAliasFor(row);
   const task = String(row?.task_name || "").trim();
   if (alias && task) return `<span class="task-alias"><strong>${esc(alias)}</strong><small>${esc(task)}</small></span>`;
-  const value = alias || task;
+  if (row?.import_platform && row.trial_name && task && !alias && row.trial_name !== task) {
+    return `<span class="task-alias"><strong>${esc(task)}</strong><small>${esc(row.trial_name)}</small></span>`;
+  }
+  const value = alias || task || (row?.import_platform && row.trial_name);
   return value ? `<span class="task-alias"><strong>${esc(value)}</strong></span>` : `<span class="muted">-</span>`;
 }
 function sourceCategoryForMeta(meta, source = null) {

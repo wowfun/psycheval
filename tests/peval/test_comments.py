@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import io
 import json
-import zipfile
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from psycheval.config import (
-    HarborDataset,
-    HarborMount,
     load_config,
-    write_workspace_harbor_config,
 )
 from psycheval.serve import ServeAccess, ServeRuntime
 from psycheval.serve.api import create_app
@@ -30,68 +25,9 @@ from psycheval.state.comments import (
     resolve_dataset_comment_key,
     validate_comment_body,
 )
-from tests.fixtures.judge_task import YAML
-from tests.peval.cli_inputs_support import write_trial_cell_artifacts
+from tests.peval.comment_support import setup_review_workspace, xlsx_shared_text
+from tests.peval.serve_state_support import wait_catalog_operation
 from tests.peval.test_harbor_evidence import write_evidence_trial, write_task
-from tests.peval.test_workbuddy_datasets import _write_workbuddy_bundle
-
-
-def _xlsx_shared_text(payload: bytes) -> str:
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        chunks = []
-        for name in archive.namelist():
-            if name.endswith(".xml"):
-                chunks.append(archive.read(name).decode("utf-8", errors="ignore"))
-        return "\n".join(chunks)
-
-
-def _setup_workspace(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
-    (tmp_path / "peval.toml").write_text(
-        'locale = "en"\nanalysis_eval_slug = "default"\n', encoding="utf-8"
-    )
-    native = tmp_path / "native"
-    scored = native / "scored"
-    write_task(scored, "org/scored")
-    (scored / "tests/grader.json").write_text(
-        json.dumps(
-            {
-                "custom_checks": ["answer", "output"],
-                "scoring": {"descriptions": {"custom:answer": "Check answer."}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (scored / "tests/judge.yaml").write_text(YAML, encoding="utf-8")
-
-    office = _write_workbuddy_bundle(tmp_path / "office")
-    (office / "tasks/office-one/tests/judge.yaml").write_text(YAML, encoding="utf-8")
-
-    jobs = tmp_path / "jobs"
-    trial = jobs / "eval-job" / "office-trial"
-    write_evidence_trial(
-        trial,
-        config_task={"path": str(office / "tasks/office-one")},
-        result={
-            "task_name": "workbuddy/office-one",
-            "verifier_result": {"rewards": {"reward": 0.5}},
-        },
-    )
-
-    write_trial_cell_artifacts(
-        tmp_path / "runs/default/psychevo/local-session/local-trial",
-        session_id="local-session",
-        trial_key="local-trial",
-    )
-
-    write_workspace_harbor_config(
-        tmp_path / "peval.toml",
-        (
-            HarborDataset(id="native", path=str(native)),
-            HarborDataset(id="office", path=str(office), format="workbuddy.v1"),
-        ),
-        (HarborMount(id="jobs", path=str(jobs), dataset_ids=("office",)),),
-    )
-    return native, office, jobs, trial
 
 
 def test_comment_body_validation_and_store_ownership(tmp_path: Path) -> None:
@@ -276,7 +212,7 @@ def test_source_comment_store_leaves_notes_untouched_and_cleans_harbor_overlay(
 
 
 def test_manual_minimal_review_comments_json_and_catalog_sync(tmp_path: Path) -> None:
-    _native, _office, _jobs, _trial = _setup_workspace(tmp_path)
+    _native, _office, _jobs, _trial = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     runtime.catalog.reconcile()
@@ -396,7 +332,7 @@ def test_manual_minimal_review_comments_json_and_catalog_sync(tmp_path: Path) ->
 def test_manual_minimal_scoring_comments_json_and_task_detail_sync(
     tmp_path: Path,
 ) -> None:
-    native, office, _jobs, _trial = _setup_workspace(tmp_path)
+    native, office, _jobs, _trial = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     runtime.catalog.reconcile()
@@ -564,7 +500,7 @@ def test_manual_minimal_scoring_comments_json_and_task_detail_sync(
                 headers=origin,
             )
             assert flat_xlsx.status_code == 200
-            xlsx_xml = _xlsx_shared_text(flat_xlsx.content)
+            xlsx_xml = xlsx_shared_text(flat_xlsx.content)
             assert "Bare map scoring comment" in xlsx_xml
             assert "[admin @" in xlsx_xml
 
@@ -617,7 +553,7 @@ def test_manual_minimal_scoring_comments_json_and_task_detail_sync(
 def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
     tmp_path: Path,
 ) -> None:
-    native, office, _jobs, _trial = _setup_workspace(tmp_path)
+    native, office, _jobs, _trial = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     runtime.catalog.reconcile()
@@ -742,7 +678,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
                 json={**request, "kind": "xlsx"},
                 headers=origin,
             )
-            assert "Whole Task" in _xlsx_shared_text(sheet.content)
+            assert "Whole Task" in xlsx_shared_text(sheet.content)
             assert alice.delete(member, headers=headers).status_code == 200
 
             admin_route_as_annotator = alice.get("/api/config")
@@ -793,7 +729,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
             assert (
                 alice.put(
                     "/api/views/blocked",
-                    json={"filters": {}, "group_by": "agent", "notes": ""},
+                    json={"filters": {}, "group_by": ["agent"], "notes": ""},
                     headers=origin,
                 ).status_code
                 == 403
@@ -946,7 +882,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
                 headers=origin,
             )
             assert flat_xlsx.status_code == 200
-            xlsx_xml = _xlsx_shared_text(flat_xlsx.content)
+            xlsx_xml = xlsx_shared_text(flat_xlsx.content)
             assert "[alice @" in xlsx_xml
             assert "] 已补充边界说明" in xlsx_xml
             assert "[bob @" in xlsx_xml
@@ -1069,7 +1005,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
                 headers=origin,
             )
             assert xlsx_res.status_code == 200
-            lb_xml = _xlsx_shared_text(xlsx_res.content)
+            lb_xml = xlsx_shared_text(xlsx_res.content)
             assert "Comments" in lb_xml
             assert "[alice @" in lb_xml
             assert "] 漏判核心图表误差" in lb_xml
@@ -1145,7 +1081,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
                 "browser_views": [],
                 "inline_views": [],
                 "metric_scope": "family",
-                "group_by": "overall",
+                "group_by": [],
             }
             for review_comments_filter, expected_count in (
                 ([], 2),
@@ -1163,7 +1099,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
                 "/api/views/commented-only",
                 json={
                     "filters": {"review_comments": ["commented"]},
-                    "group_by": "overall",
+                    "group_by": [],
                     "notes": "",
                 },
                 headers=origin,
@@ -1188,7 +1124,7 @@ def test_http_annotator_least_privilege_scoring_and_source_comments_e2e(
 def test_rename_reports_corrupt_overlay_and_preserves_both_files(
     tmp_path, corrupt, invalid
 ):
-    native, *_ = _setup_workspace(tmp_path)
+    native, *_ = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     key = resolve_dataset_comment_key(native, dataset_id="native")
@@ -1224,7 +1160,7 @@ def test_rename_reports_corrupt_overlay_and_preserves_both_files(
 def test_delete_purge_and_failed_rename_maintain_scoring_comment_integrity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    native, _office, _jobs, _trial = _setup_workspace(tmp_path)
+    native, _office, _jobs, _trial = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     runtime.catalog.reconcile()
@@ -1373,9 +1309,8 @@ def test_delete_purge_and_failed_rename_maintain_scoring_comment_integrity(
 def test_targeted_trial_overlay_mutations_do_not_discover_new_external_trials(
     tmp_path: Path,
 ) -> None:
-    from tests.peval.serve_state_support import wait_catalog_operation
 
-    _native, office, jobs, _trial = _setup_workspace(tmp_path)
+    _native, office, jobs, _trial = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     access = ServeAccess("admin-secret", annotator_password="ann-secret")
@@ -1488,7 +1423,7 @@ def test_deleting_last_comment_on_missing_retained_trial_returns_200_and_prunes_
 ) -> None:
     import shutil
 
-    _native, _office, _jobs, trial = _setup_workspace(tmp_path)
+    _native, _office, _jobs, trial = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     access = ServeAccess("admin-secret")
@@ -1556,7 +1491,7 @@ def test_deleting_last_comment_on_missing_retained_trial_returns_200_and_prunes_
     "dataset,task", [("native", "scored"), ("office", "office-one")]
 )
 def test_task_mutation_returns_current_comment_threads(tmp_path, dataset, task):
-    _setup_workspace(tmp_path)
+    setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     try:
@@ -1624,7 +1559,7 @@ def test_standalone_task_comment_envelope_survives_scoring_mutation(
 
 
 def test_task_review_thread_is_separate_from_items_and_follows_renames(tmp_path):
-    native, office, _, _ = _setup_workspace(tmp_path)
+    native, office, _, _ = setup_review_workspace(tmp_path)
     state = open_workspace_state(str(tmp_path))
     runtime = ServeRuntime(state, load_config(workspace_root=tmp_path))
     try:

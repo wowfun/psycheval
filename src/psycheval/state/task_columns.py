@@ -4,6 +4,7 @@ import hashlib
 import json
 from functools import lru_cache
 from typing import Any
+from uuid import uuid4
 
 from psycheval.file_access import blocking_file_lease, file_change_stamp
 from psycheval.jobs.storage import read_bytes, safe_path, write_text
@@ -12,6 +13,7 @@ from psycheval.state.collections import CollectionConflict
 
 def _normalize_column(item: dict[str, Any]) -> dict[str, Any]:
     return {
+        **({"id": item["id"]} if "id" in item else {}),
         "key": item["key"],
         "granularity": item.get("granularity", "task"),
         "type": item["type"],
@@ -20,16 +22,19 @@ def _normalize_column(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class TaskColumns:
+class ColumnDefinitions:
+    filename: str
+    list_key: str
+    assign_ids = False
     byte_limit = 1024 * 1024
 
     def __init__(self, workspace):
-        self.path = safe_path(workspace, ".peval", "collections", "task-columns.json")
+        self.path = safe_path(workspace, ".peval", "collections", self.filename)
 
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_snapshot(path, stamp):
-        raw = read_bytes(path, TaskColumns.byte_limit)
+        raw = read_bytes(path, ColumnDefinitions.byte_limit)
         columns = tuple(_normalize_column(item) for item in json.loads(raw))
         return columns, hashlib.sha256(raw).hexdigest()
 
@@ -48,8 +53,8 @@ class TaskColumns:
     def snapshot(self):
         columns, digest = self._load()
         return {
-            "task_columns": [_normalize_column(item) for item in columns],
-            "task_columns_revision": digest,
+            self.list_key: [_normalize_column(item) for item in columns],
+            self.list_key + "_revision": digest,
         }
 
     def find(self, key: str, granularity: str = "task") -> dict[str, Any] | None:
@@ -66,9 +71,9 @@ class TaskColumns:
         normalized_column = _normalize_column(column) if column is not None else None
         identity = normalized_column or normalized_previous
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with blocking_file_lease(self.path.with_suffix(".lock"), label="Task columns"):
+        with blocking_file_lease(self.path.with_suffix(".lock"), label=self.list_key):
             snapshot = self.snapshot()
-            columns = snapshot["task_columns"]
+            columns = snapshot[self.list_key]
             index = next(
                 (
                     i
@@ -85,6 +90,8 @@ class TaskColumns:
                 raise CollectionConflict(
                     "Column definition changed; reopen it to review the current definition"
                 )
+            if normalized_column is not None and self.assign_ids:
+                normalized_column["id"] = current["id"] if current else uuid4().hex
             if normalized_column is None:
                 columns.pop(index)
             elif index is None:
@@ -98,10 +105,21 @@ class TaskColumns:
             raw = text.encode()
             if len(raw) > self.byte_limit:
                 raise ValueError(
-                    "Task column definitions exceed the workspace storage limit"
+                    "Column definitions exceed the workspace storage limit"
                 )
             write_text(self.path, text)
             return {
-                "task_columns": columns,
-                "task_columns_revision": hashlib.sha256(raw).hexdigest(),
+                self.list_key: columns,
+                self.list_key + "_revision": hashlib.sha256(raw).hexdigest(),
             }
+
+
+class TaskColumns(ColumnDefinitions):
+    filename = "task-columns.json"
+    list_key = "task_columns"
+
+
+class TrialColumns(ColumnDefinitions):
+    assign_ids = True
+    filename = "trial-columns.json"
+    list_key = "trial_columns"

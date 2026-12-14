@@ -40,7 +40,7 @@ test("clearing query conditions preserves summary presentation, including noncan
   state.leaderboardSummaryChartType = "radar";
   state.leaderboardSummaryMetrics = ["tool_success_rate", "tps", "score", "duration_ms", "cache_hit_rate", "ttft_ms"];
   state.leaderboardSummaryComparisonGroups = ["chosen-model"];
-  state.leaderboardSummaryGroupBy = "model";
+  state.leaderboardSummaryGroupBy = ["model"];
   state.leaderboardSummaryStatistic = "p95";
   state.leaderboardSummaryTableOpen = true;
   assert.equal(catalog.leaderboardConditionsAreDefault(), true);
@@ -339,7 +339,7 @@ test("a stale conflict cannot overwrite a newer catalog after refreshing Saved V
   let releaseViews;
   let refreshing;
   const enteredRefresh = new Promise(resolve => { refreshing = resolve; });
-  const saved = { name: "Saved", filters: {}, group_by: "agent" };
+  const saved = { name: "Saved", filters: {}, group_by: ["agent"] };
   globalThis.fetch = path => {
     if (String(path).startsWith("/api/catalog?")) {
       const search = new URL(path, "http://localhost").searchParams.get("search");

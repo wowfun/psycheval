@@ -51,7 +51,7 @@ async function watchOperation(id, { feedback, committed = false, showProgress = 
     setBusy(true);
     feedback.pending(t("loading", "Loading"));
     try {
-      await onComplete(operation);
+      if (await onComplete(operation) === false) { stop(); return; }
       if (stopped) return;
       const failures = operation.failures || [];
       if (operation.state === "failed" || failures.length) {

@@ -21,6 +21,19 @@ FIELDS = {
 }
 
 
+def visibility_inputs(row):
+    """Inputs to root_field and physical family membership for one catalog row."""
+    return (
+        row["source_key"],
+        row.get("last_status") == "missing",
+        row.get("dataset_id"),
+        *(row.get(key) for key in FIELDS.values()),
+        row.get("step_name"),
+        row.get("harbor_trial_evaluation"),
+        row.get("root_agent"),
+    )
+
+
 def root_field(field):
     if field == "dataset":
         return "cells.dataset"

@@ -2,12 +2,21 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from psycheval.config import FileDownloadPolicy
 from psycheval.judge_runs.configuration import JudgeProfiles
 from psycheval.serve.path_inputs import required_path_token, source_path_lines
+from psycheval.state.catalog_queries import parse_review_filters
 from psycheval.timezones import validate_timezone
+from psycheval.trial_importers import Identifier, Platform
 
 BrowserPath = Annotated[str, AfterValidator(required_path_token)]
 ScoringItemKey = Annotated[str, Field(min_length=1, max_length=1024)]
@@ -32,6 +41,16 @@ class LoginRequest(StrictRequest):
     user_id: str | None = None
 
 
+def _validated_review_filters(value):
+    parse_review_filters(value)
+    return value
+
+
+ReviewFilters = Annotated[
+    dict[str, list[str]], BeforeValidator(_validated_review_filters)
+]
+
+
 class CatalogQueryRequest(StrictRequest):
     metric_scope: Literal["root", "family"] = "family"
     state: str
@@ -52,6 +71,9 @@ class CatalogQueryRequest(StrictRequest):
     jobs: list[str] = Field(default_factory=list)
     providers: list[str] = Field(default_factory=list)
     datasets: list[str] = Field(default_factory=list)
+    flattened: bool = False
+    review_filters: ReviewFilters = Field(default_factory=dict)
+    numeric: dict[str, Any] = Field(default_factory=dict)
     review_comments: list[str] = Field(default_factory=list)
 
 
@@ -68,11 +90,14 @@ class CatalogSummaryRequest(StrictRequest):
     providers: list[str]
     datasets: list[str]
     results: list[str]
+    flattened: bool = False
+    review_filters: ReviewFilters = Field(default_factory=dict)
+    numeric: dict[str, Any] = Field(default_factory=dict)
     review_comments: list[str] = Field(default_factory=list)
     views: list[str]
     browser_views: list[dict[str, Any]]
     inline_views: list[dict[str, Any]] = Field(default_factory=list)
-    group_by: str
+    group_by: list[str]
 
 
 class SourceKeysRequest(StrictRequest):
@@ -81,6 +106,12 @@ class SourceKeysRequest(StrictRequest):
 
 class SourceStateOperationRequest(SourceKeysRequest):
     active: bool
+
+
+class TrialImportRequest(StrictRequest):
+    path: BrowserPath
+    platform: Platform
+    batch_id: Identifier | None = None
 
 
 class SourceImportRequest(StrictRequest):
@@ -121,6 +152,7 @@ class SourcePatchRequest(StrictRequest):
 
 
 class ExportRequest(StrictRequest):
+    review_columns: list[str] | None = None
     kind: str
     query: dict[str, Any] | None = None
     source_keys: list[str] | None = None
@@ -165,7 +197,7 @@ class BrowserViewsRequest(StrictRequest):
 
 class ViewPutRequest(StrictRequest):
     filters: dict[str, Any]
-    group_by: str
+    group_by: list[str]
     notes: str = ""
     overwrite: bool = False
 

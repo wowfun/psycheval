@@ -45,11 +45,13 @@ from psycheval.state.verification_files import (
 
 
 def register_verification_routes(app: FastAPI) -> None:
-    def verification_location(runtime: ServeRuntime, source_key: str):
-        row = runtime.catalog.row_for_key(source_key)
+    def source_location(runtime: ServeRuntime, row):
         if row.get("kind") != "harbor-trial":
             return None
         return runtime.catalog.sources.verification_file_location(row["source_ref"])
+
+    def verification_location(runtime: ServeRuntime, source_key: str):
+        return source_location(runtime, runtime.catalog.row_for_key(source_key))
 
     def verification_file_location(
         request: Request, source_key: str, file_id: str

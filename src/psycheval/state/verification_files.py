@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import json
 import os
 import stat
 from pathlib import Path, PurePosixPath
@@ -14,11 +15,14 @@ from psycheval.redaction import protect_retained_bytes, redact_retained_text
 from .harbor_verifier_evidence import (
     _IMAGE_TYPES,
     ARTIFACT_DOWNLOAD_MAX_BYTES,
+    JSON_MAX_BYTES,
+    SCORE_PATH,
     HarborVerifierArtifact,
     _assert_contained,
     _is_link,
     _media_type,
     _open_regular,
+    scoring_results,
 )
 from .media_types import FILE_TREE_ENTRY_LIMIT, preview_kind_for_suffix
 
@@ -240,11 +244,21 @@ def read_verification_file(
         raise ValueError("verification file is not UTF-8 text") from exc
     if "\x00" in text:
         raise ValueError("verification file contains binary data")
-    return {
+    preview = {
         "path": entry["path"],
         "content": redact_retained_text(text.replace("\r\n", "\n").replace("\r", "\n")),
         "truncated": truncated,
     }
+    if entry["path"] == SCORE_PATH and not truncated and len(content) <= JSON_MAX_BYTES:
+        try:
+            score = json.loads(text)
+        except (ValueError, RecursionError):
+            score = None
+        if isinstance(score, dict):
+            preview["result_keys"] = {
+                str(item["index"]): item["key"] for item in scoring_results(score)
+            }
+    return preview
 
 
 def read_verification_raw_file(

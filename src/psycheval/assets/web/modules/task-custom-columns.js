@@ -325,7 +325,68 @@ function fieldError(message, field) {
   return error;
 }
 
+const UNCHANGED_METADATA_SENTINEL = "\u0001peval-unchanged";
+
+function customColumnEditor(col, raw, commit, suggestions = () => []) {
+  if (col.type === "enum") {
+    const options = [{ value: "", label: t("task_custom_unset", "Unset") }];
+    if (raw == null) {
+      for (const option of col.options) options.push({ value: option, label: option });
+      return { value: "", options, commit };
+    }
+    if (typeof raw === "string" && col.options.includes(raw)) {
+      for (const option of col.options) options.push({ value: option, label: option });
+      return { value: raw, options, commit };
+    }
+    const label = formatCustomColumnValue(raw, "text") || String(raw);
+    let matched = false;
+    for (const option of col.options) {
+      if (!matched && option === label) {
+        matched = true;
+        options.push({ value: UNCHANGED_METADATA_SENTINEL, label: option });
+      } else {
+        options.push({ value: option, label: option });
+      }
+    }
+    if (!matched) options.splice(1, 0, { value: UNCHANGED_METADATA_SENTINEL, label });
+    return { value: UNCHANGED_METADATA_SENTINEL, options, commit };
+  }
+  if (col.type === "boolean") {
+    const options = [
+      { value: "", label: t("task_custom_unset", "Unset") },
+      { value: "true", label: t("yes", "Yes") },
+      { value: "false", label: t("no", "No") },
+    ];
+    if (raw == null || typeof raw === "boolean") {
+      const current = typeof raw === "boolean" ? String(raw) : "";
+      return { value: current, options, commit };
+    }
+    const label = formatCustomColumnValue(raw, "text") || String(raw);
+    options.splice(1, 0, { value: UNCHANGED_METADATA_SENTINEL, label });
+    return { value: UNCHANGED_METADATA_SENTINEL, options, commit };
+  }
+  if (col.type === "list") {
+    return {
+      value: Array.isArray(raw) ? raw : raw != null ? [String(raw)] : [],
+      suggestions,
+      commit,
+    };
+  }
+  if (col.type === "number") {
+    return {
+      value: raw ?? "",
+      commit,
+    };
+  }
+  return {
+    value: raw ?? "",
+    suggestions,
+    commit,
+  };
+}
+
 function openCustomColumnModal({
+  trial = false,
   mode = "create",
   column = null,
   keyExists = () => false,
@@ -360,7 +421,7 @@ function openCustomColumnModal({
   form.innerHTML = `
     <h3>${esc(title)}</h3>
     ${isEdit ? "" : `<label><span>${esc(t("column_granularity", "Granularity"))}</span>
-      <select name="granularity"><option value="task">${esc(t("task", "Task"))}</option>
+      <select name="granularity"><option value="${trial ? "trial" : "task"}">${esc(trial ? t("trial", "Trial") : t("task", "Task"))}</option>
       <option value="item">${esc(t("scoring_item", "Scoring item"))}</option></select></label>
       <p class="action-form-hint" data-custom-item-hint hidden>${esc(t("task_custom_item_view_hint", "Creating this column opens the scoring-item view. It is visible in that view only."))}</p>`}
     <label>
@@ -379,8 +440,8 @@ function openCustomColumnModal({
       <input name="annotator_editable" type="checkbox" ${initialAnnotatorEditable ? "checked" : ""}>
       <span>${esc(t("task_custom_column_annotator_editable", "Allow annotators to edit cells"))}</span>
     </label>
-    <p class="action-form-hint">${esc(t("task_custom_column_annotator_hint", "Signed-in annotators can edit or clear values in this column for writable native Harbor Tasks (persisted to task.toml)."))}</p>
-    ${isEdit ? "" : `
+    <p class="action-form-hint">${esc(trial ? t("trial_column_edit_hint", "Annotators can edit or clear cells in this column.") : t("task_custom_column_annotator_hint", "Signed-in annotators can edit or clear values in this column for writable native Harbor Tasks (persisted to task.toml)."))}</p>
+    ${isEdit && !trial ? "" : `
       <label data-custom-default-field>
         <span>${esc(t("task_custom_column_default", "Default value (optional)"))}</span>
         <span data-custom-default-host></span>
@@ -414,17 +475,20 @@ function openCustomColumnModal({
   let counts;
   function updateScopes() {
     if (!scopeSelect) return;
-    const items = granularitySelect.value === "item";
-    form.querySelector("[data-custom-item-hint]").hidden = !items;
-    counts = scopeCounts(granularitySelect.value);
+    const granularity = column?.granularity || granularitySelect.value;
+    const items = granularity === "item";
+    if (!isEdit) form.querySelector("[data-custom-item-hint]").hidden = !items;
+    counts = scopeCounts(granularity);
     const previous = scopeSelect.value;
+    const selectedLabel = trial ? ["trial_selected_count", "Selected ({count})"]
+      : items ? ["task_custom_selected_items", "Items of selected Tasks ({count})"]
+        : ["task_custom_scope_selected", "Selected editable Tasks ({count})"];
+    const visibleLabel = trial ? ["trial_matching_count", "Matching ({count})"]
+      : items ? ["task_custom_visible_items", "Visible editable scoring items ({count})"]
+        : ["task_custom_scope_visible", "Visible editable Tasks ({count})"];
     const choices = [];
-    if (counts.selected) choices.push(["selected", items
-      ? formatMessage("task_custom_selected_items", "Items of selected Tasks ({count})", { count: counts.selected })
-      : formatMessage("task_custom_scope_selected", "Selected editable Tasks ({count})", { count: counts.selected })]);
-    choices.push(["visible", items
-      ? formatMessage("task_custom_visible_items", "Visible editable scoring items ({count})", { count: counts.visible })
-      : formatMessage("task_custom_scope_visible", "Visible editable Tasks ({count})", { count: counts.visible })]);
+    if (counts.selected) choices.push(["selected", formatMessage(selectedLabel[0], selectedLabel[1], { count: counts.selected })]);
+    choices.push(["visible", formatMessage(visibleLabel[0], visibleLabel[1], { count: counts.visible })]);
     scopeSelect.replaceChildren(...choices.map(([value, label]) => {
       const option = document.createElement("option");
       option.value = value; option.textContent = label;
@@ -470,7 +534,7 @@ function openCustomColumnModal({
   }
 
   function syncScopeVisibility() {
-    if (isEdit || !scopeField) return;
+    if (!scopeField) return;
     const hasDefault = Boolean(String(defaultControl?.value ?? "").trim());
     scopeField.hidden = !hasDefault;
     if (!readOnlyHint) return;
@@ -483,7 +547,7 @@ function openCustomColumnModal({
   }
 
   function renderDefaultInput(preserveValue = "") {
-    if (isEdit || !defaultHost) return;
+    if (!defaultHost) return;
     const type = typeSelect.value;
     let control;
     if (type === "boolean") {
@@ -583,7 +647,7 @@ function openCustomColumnModal({
       }
       let defaultValue = null;
       const scope = scopeSelect?.value || "visible";
-      if (!isEdit && defaultControl) {
+      if (defaultControl) {
         try {
           defaultValue = parseCustomColumnInput(type, defaultControl.value, options);
         } catch (err) {
@@ -591,6 +655,9 @@ function openCustomColumnModal({
         }
         if (defaultValue !== null) {
           const targetCount = counts[scope];
+          if (targetCount > counts.limit) {
+            throw fieldError(formatMessage("review_fill_limit", "Select at most {count} targets per fill.", { count: counts.limit }), scopeSelect || defaultControl);
+          }
           if (targetCount < 1) {
             throw fieldError(granularity === "item" ? t("no_scoring_items", "No matching scoring items") : t("task_custom_no_writable_tasks", "No editable Tasks in the selected scope to write default values."), scopeSelect || defaultControl);
           }
@@ -625,6 +692,7 @@ function openCustomColumnModal({
 }
 
 export {
+  customColumnEditor, UNCHANGED_METADATA_SENTINEL,
   MAX_DISCOVERED_CUSTOM_COLUMNS,
   customCellValue,
   customColumnGroupKeys,

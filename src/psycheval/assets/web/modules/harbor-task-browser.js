@@ -212,6 +212,17 @@ function createTaskBrowser(options = {}) {
       api.showResources(selection.resource, { notify: false });
       return browser.detail;
     }
+    if (selection.scoringItem) {
+      const { type, id } = selection.scoringItem;
+      const unavailableMessage = `${t("task_scoring_item_unavailable", "Scoring item definition unavailable")} · ${id}`;
+      const definition = listValue(browser.detail?.task?.scoring_items).find(entry =>
+        entry.step === selection.preferredStep && entry.type === type && entry.id === id);
+      if (!definition) {
+        showUnavailable(null, unavailableMessage);
+        return browser.detail;
+      }
+      selection = { ...selection, preferredPath: definition.path, focusItemKey: definition.key, strictPreferred: true, unavailableMessage };
+    }
     const tree = listValue(browser.detail?.tree);
     const item = selectFile(tree, {
       preferredPath: selection.preferredPath,
@@ -300,6 +311,10 @@ function createTaskBrowser(options = {}) {
     try {
       const payload = await browser.readFile(browser.taskRef, item.path);
       if (!isCurrent() || browser.filePath !== item.path) return null;
+      if (options.scoringItem && !payload?.preview?.items?.some(entry => entry.id === options.scoringItem.id)) {
+        showUnavailable(item.path, options.unavailableMessage, item);
+        return null;
+      }
       browser.fileRevision = payload?.revision || null;
       browser.savedText = String(payload?.content ?? "");
       browser.draftText = browser.savedText;
@@ -310,6 +325,9 @@ function createTaskBrowser(options = {}) {
       browser.previewStatus = "ready";
       browser.previewMessage = "";
       render();
+      if (options.scoringItem && !browser.root?.closest("[hidden]")) {
+        node(".task-scoring-preview-item.is-focused")?.focus({ preventScroll: true });
+      }
       const editor = node("[data-harbor-editor]");
       if (editor) {
         showFileText(editor, browser.savedText);

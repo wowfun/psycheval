@@ -49,6 +49,7 @@ function createScoringPreview(preview, commentOptions = null) {
     article.dataset.scoringItemKey = itemKey;
     if (commentOptions?.focusItemKey && commentOptions.focusItemKey === itemKey) {
       article.classList.add("is-focused");
+      article.tabIndex = -1;
       focusedArticle = article;
     }
     text(article, "h3", item.id);

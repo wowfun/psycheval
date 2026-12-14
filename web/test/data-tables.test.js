@@ -278,7 +278,7 @@ test("Leaderboard renders the complete-query summary returned by the server", ()
   const previousTotal = runtime.state.catalogPage.total;
   try {
     const metricValues = { ttft_ms: 500, tokens: 0 };
-    runtime.state.leaderboardSummaryGroupBy = "agent";
+    runtime.state.leaderboardSummaryGroupBy = ["agent"];
     runtime.state.leaderboardSummaryTableOpen = true;
     runtime.state.catalogPage.total = 125;
     runtime.state.leaderboardSummary = {
@@ -287,7 +287,7 @@ test("Leaderboard renders the complete-query summary returned by the server", ()
         matched_count: 125,
         groups: [{
           key: "agent-a",
-          label: "agent-a",
+          label: "agent-a", values: ["agent-a"],
           count: 125,
           metrics: definitions.map(definition => {
             const measured = Object.hasOwn(metricValues, definition.key);
@@ -336,7 +336,7 @@ test("Saved View summaries hide metrics with no measured Trials", () => {
     groups: [
       {
         key: "agent-a",
-        label: "agent-a",
+        label: "agent-a", values: ["agent-a"],
         count: 1,
         metrics: [
           { key: "tokens", type: "number", count: 0, mean: null, distribution: null },
@@ -345,7 +345,7 @@ test("Saved View summaries hide metrics with no measured Trials", () => {
       },
       {
         key: "agent-b",
-        label: "agent-b",
+        label: "agent-b", values: ["agent-b"],
         count: 1,
         metrics: [
           { key: "tokens", type: "number", count: 1, mean: 0, distribution: { min: 0, q1: 0, p50: 0, q3: 0, p95: 0, max: 0 } },
@@ -355,8 +355,8 @@ test("Saved View summaries hide metrics with no measured Trials", () => {
     ],
   };
 
-  const table = views.renderWorkspaceViewTable(summary, "agent");
-  const charts = views.renderWorkspaceViewCharts(summary, "agent");
+  const table = views.renderWorkspaceViewTable(summary, ["agent"]);
+  const charts = views.renderWorkspaceViewCharts(summary, ["agent"]);
 
   assert.match(table, /Tokens/);
   assert.doesNotMatch(table, /Turns/);
@@ -981,7 +981,7 @@ test("pending and failed saves preserve the editor value, error, and focus", asy
 
 test("saved views close and reopen without losing independent scroll state", async () => {
   const toolbar = document.createElement("section"); toolbar.id = "leaderboard"; document.body.append(toolbar);
-  runtime.state.workspaceViews = [{ name: "One", filters: {}, group_by: "agent", notes: "" }];
+  runtime.state.workspaceViews = [{ name: "One", filters: {}, group_by: ["agent"], notes: "" }];
   runtime.state.workspaceViewSummaries = [{ name: "One", matched_count: 0, groups: [] }];
   runtime.state.workspaceViewsLoaded = true;
   runtime.state.workspaceViewsClosed = false;
@@ -1023,7 +1023,7 @@ test("saved views close and reopen without losing independent scroll state", asy
 test("Saved View cells navigate on single click and edit on double click", context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const previous = runtime.state.workspaceViews;
-  runtime.state.workspaceViews = [{ name: "Navigation", filters: {}, group_by: "agent", notes: "" }];
+  runtime.state.workspaceViews = [{ name: "Navigation", filters: {}, group_by: ["agent"], notes: "" }];
   views.renderWorkspaceViewRail();
   try {
     const cell = document.querySelector('#workspace-views [data-table-column-key="name"]');
@@ -1067,7 +1067,7 @@ test("Leaderboard and saved-view adapters keep persistence behind the shared edi
     if (path === "/api/sources") return response({ generation: 2, sources: [{ source_key: "source-1" }] });
     if (path.includes("/api/catalog?")) return response({ items: [], page: 1, page_size: 100, total: 0, generation: 0, checking: false, facets: { categories: [{ value: "Evaluation", count: 1 }] } });
     if (path === "/api/views/Daily") {
-      const updated = { name: "Daily", filters: { tags: ["daily", "nightly"], results: ["passed"] }, group_by: "agent", notes: "Note" };
+      const updated = { name: "Daily", filters: { tags: ["daily", "nightly"], results: ["passed"] }, group_by: ["agent"], notes: "Note" };
       return response(updated);
     }
     if (path === "/api/views") return response(runtime.state.workspaceViews);
@@ -1099,7 +1099,7 @@ test("Leaderboard and saved-view adapters keep persistence behind the shared edi
     body: { category: "Evaluation" },
   });
 
-  runtime.state.workspaceViews = [{ name: "Daily", filters: { results: ["passed"] }, group_by: "agent", notes: "Note" }];
+  runtime.state.workspaceViews = [{ name: "Daily", filters: { results: ["passed"] }, group_by: ["agent"], notes: "Note" }];
   runtime.state.workspaceViewsLoaded = true;
   runtime.state.workspaceViewsRefreshVersion = 0;
   runtime.state.workspaceViewsRefreshPromise = null;
@@ -1140,7 +1140,7 @@ test("Leaderboard and saved-view adapters keep persistence behind the shared edi
     ["tasks", "list"],
     ["jobs", "list"],
     ["providers", "list"],
-    ["group_by", "enum"],
+    ["group_by", "list"],
     ["other_conditions", "yaml"],
     ["notes", "markdown"],
   ]);
@@ -1155,7 +1155,7 @@ test("Saved View Category editing preserves a scalar value containing a comma", 
   const view = {
     name: "Comma category",
     filters: { categories: ["Safety, Eval"] },
-    group_by: "category",
+    group_by: ["category"],
     notes: "",
   };
   const response = payload => ({

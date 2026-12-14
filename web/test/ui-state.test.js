@@ -25,6 +25,7 @@ const tables = await import("../../src/psycheval/assets/web/modules/data-tables.
 const configuration = await import("../../src/psycheval/assets/web/modules/configuration.js");
 const sourceStateControls = await import("../../src/psycheval/assets/web/modules/source-state-controls.js");
 const catalog = await import("../../src/psycheval/assets/web/modules/serve-catalog.js");
+const { groupLabel } = await import("../../src/psycheval/assets/web/modules/summary-dimensions.js");
 const leaderboardSummary = await import("../../src/psycheval/assets/web/modules/leaderboard-summary.js");
 const modals = await import("../../src/psycheval/assets/web/modules/modal-surfaces.js");
 const reports = await import("../../src/psycheval/assets/web/modules/workspace-reports.js");
@@ -56,6 +57,65 @@ test("shared conditions are included by default and excluded only by an explicit
     assert.deepEqual(views.workspaceViewQueryPayload({ ids: [] }).inline_views, [{ models: ["mimo"] }]);
     assert.equal(views.workspaceViewQueryPayload({ ids: [], includeShared: false }).inline_views, undefined);
   } finally { runtime.state.sharedViewSnapshots = previous; }
+});
+
+test("Saved View preview and details show scoring filters and the editor's numeric units", () => {
+  const { state } = runtime;
+  const { catalogPage, catalogQuery } = state;
+  const id = "f".repeat(32);
+  try {
+    state.catalogPage = {
+      ...catalogPage, metric_revision: "",
+      trial_columns: [{ id, key: "Priority", granularity: "item" }],
+      metric_descriptions: [{ key: "duration_ms", column_key: "duration", label: "Duration", unit: "ms" }],
+    };
+    state.catalogQuery = { ...catalogQuery, flattened: true, numeric: { duration: { op: "gt", value: 1500 } },
+      review_filters: { result_comments: ["commented"], ["item:" + id]: ["High"] } };
+    const root = document.createElement("div");
+    root.innerHTML = "<dl data-view-current-configuration></dl>";
+    views.renderWorkspaceViewCurrentConfiguration(root);
+    const labels = [...root.querySelectorAll("dt")].map(dt => dt.textContent + ": " + dt.nextElementSibling.textContent);
+    const saved = views.workspaceViewConfigurationParts({ filters: views.currentWorkspaceViewFilters(), group_by: ["agent"] });
+    for (const text of ["Duration (s): x>1.5", "Scoring comments: Commented", "Priority · Scoring item: High"]) {
+      assert.ok(labels.includes(text), text);
+      assert.ok(saved.includes(text), text);
+    }
+  } finally {
+    Object.assign(state, { catalogPage, catalogQuery });
+  }
+});
+
+test("reselecting a Trial restores its visible result selection in the same trajectory controls", async () => {
+  const { state } = runtime;
+  const { bindTrajectoryControls } = await import("../../src/psycheval/assets/web/modules/trajectory-trace.js");
+  const { resultSelectionKey, createTrialSelection } = await import("../../src/psycheval/assets/web/modules/result-annotations.js");
+  const { catalogQuery, rowSelection, resultSelection } = state;
+  const rows = ["rule:a", "rule:b"].map(key => ({ source_key: "s1", trial_key: "s1", scoring_result: { key } }));
+  const keys = rows.map(resultSelectionKey);
+  const root = document.createElement("div");
+  try {
+    state.catalogQuery = { ...catalogQuery, flattened: true };
+    Object.assign(state, createTrialSelection());
+    for (const key of keys) state.resultSelection.add(key);
+    root.innerHTML = leaderboardTables.renderRowSelection(rows[0]);
+    document.body.append(root);
+    bindTrajectoryControls(root, rows);
+    const checkbox = root.querySelector("input");
+    assert.equal(checkbox.checked, true);
+    checkbox.click();
+    assert.equal(state.resultSelection.size, 0);
+    checkbox.click();
+    assert.deepEqual([...state.resultSelection], keys);
+    assert.deepEqual([...state.rowSelection], ["s1"]);
+    state.resultSelection.delete(keys[0]);
+    assert.deepEqual(state.resultSelection.targets(), [["s1", "rule:b"]]);
+    assert.equal(state.rowSelection.has("s1"), true);
+    state.rowSelection.delete("s1");
+    assert.equal(state.resultSelection.size, 0);
+  } finally {
+    root.remove();
+    Object.assign(state, { catalogQuery, rowSelection, resultSelection });
+  }
 });
 
 test("Home location restoration retains unsaved note text without sharing it", async () => {
@@ -272,9 +332,9 @@ test("an expired administrator export reloads into guest state", async () => {
 });
 
 test("Saved View Category groups preserve a literal overall category", () => {
-  const group = { key: "overall", label: "overall" };
-  assert.equal(views.workspaceViewGroupLabel(group, "category"), "overall");
-  assert.equal(views.workspaceViewGroupLabel(group, "overall"), "Overall");
+  const group = { key: "overall", label: "overall", values: ["overall"] };
+  assert.equal(groupLabel(["category"], group), "overall");
+  assert.equal(groupLabel([], group), "Overall");
 });
 
 test("Configuration loads workspace configuration and prompt assets without a source catalog page", async () => {
@@ -880,7 +940,7 @@ test("Category suggestions refresh when the initial catalog scan completes", asy
         stale: generation === 0,
         summary: {
           name: "Leaderboard Summary",
-          group_by: "agent",
+          group_by: ["agent"],
           matched_count: 0,
           groups: [],
         },
@@ -975,7 +1035,7 @@ test("Category summary preserves server groups for missing and literal dash valu
   };
   try {
     runtime.state.catalogPage.total = 2;
-    runtime.state.leaderboardSummaryGroupBy = "category";
+    runtime.state.leaderboardSummaryGroupBy = ["category"];
     runtime.state.leaderboardSummaryTableOpen = true;
     runtime.state.leaderboardSummaryLoading = false;
     runtime.state.leaderboardSummaryError = null;
@@ -984,8 +1044,8 @@ test("Category summary preserves server groups for missing and literal dash valu
       summary: {
         matched_count: 2,
         groups: [
-          { key: null, label: "-", count: 1, metrics: [{ key: "score", type: "number", count: 1, mean: 1 }] },
-          { key: "-", label: "-", count: 1, metrics: [{ key: "score", type: "number", count: 1, mean: 1 }] },
+          { key: null, label: "-", values: [null], count: 1, metrics: [{ key: "score", type: "number", count: 1, mean: 1 }] },
+          { key: "-", label: "-", values: ["-"], count: 1, metrics: [{ key: "score", type: "number", count: 1, mean: 1 }] },
         ],
       },
     };
@@ -993,8 +1053,8 @@ test("Category summary preserves server groups for missing and literal dash valu
     const rows = target.querySelectorAll('[data-summary-metric="score"]');
     assert.equal(rows.length, 2);
     assert.deepEqual(
-      Array.from(rows, row => row.querySelector(".summary-group-cell").textContent.trim()),
-      ["-n=1", "-n=1"],
+      Array.from(rows, cell => cell.closest("tr").querySelector(".summary-group-cell").textContent.trim()),
+      ["—", "-"],
     );
   } finally {
     runtime.state.leaderboardSummary = previous.summary;

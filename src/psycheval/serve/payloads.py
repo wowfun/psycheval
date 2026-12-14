@@ -24,7 +24,8 @@ from psycheval.serve.path_inputs import (
     validate_path_token,
 )
 from psycheval.state import CatalogQuery, ServeStateStore
-from psycheval.state.catalog_queries import parse_numeric_filters
+from psycheval.state.catalog_queries import parse_numeric_filters, parse_review_filters
+from psycheval.state.catalog_summaries import grouping_fields
 from psycheval.state.numeric_filters import NumericFilter
 from psycheval.workspace_views import (
     BROWSER_VIEW_LIMIT,
@@ -32,9 +33,6 @@ from psycheval.workspace_views import (
     browser_views_from_payload,
 )
 
-SUMMARY_GROUP_BY_VALUES = frozenset(
-    {"overall", "agent", "model", "category", "task", "job", "provider"}
-)
 SUMMARY_STATISTIC_VALUES = frozenset({"mean", "min", "q1", "p50", "q3", "p95", "max"})
 
 
@@ -47,7 +45,7 @@ class SummaryExportPayload:
     query: CatalogQuery | None = None
     query_views: tuple[str, ...] = ()
     views: tuple[str, ...] = ()
-    group_by: str = "agent"
+    group_by: tuple[str, ...] = ("agent",)
     statistic: str = "mean"
     browser_views: tuple[WorkspaceView, ...] = ()
     inline_views: tuple[CatalogQuery, ...] = ()
@@ -58,7 +56,7 @@ class CatalogSummaryPayload:
     query: CatalogQuery
     views: tuple[str, ...]
     browser_views: tuple[WorkspaceView, ...]
-    group_by: str
+    group_by: tuple[str, ...]
     inline_views: tuple[CatalogQuery, ...] = ()
 
 
@@ -103,6 +101,8 @@ def catalog_post_query_payload(
     }
     optional_fields = {
         "numeric",
+        "review_filters",
+        "flattened",
         "tasks",
         "jobs",
         "providers",
@@ -124,6 +124,8 @@ def catalog_post_query_payload(
     try:
         query = CatalogQuery(
             state=_required_text(value.get("state"), "query state"),
+            flattened=value.get("flattened", False),
+            review_filters=parse_review_filters(value.get("review_filters", {})),
             numeric=parse_numeric_filters(value.get("numeric", {})),
             metric_scope=_required_text(
                 value.get("metric_scope", "family"), "metric scope"
@@ -169,13 +171,22 @@ def _strict_catalog_summary_query_payload(
         raise HttpError(400, "query must be an object")
     if (
         set(query_value)
-        - {"inline_views", "metric_scope", "review_comments", "numeric"}
+        - {
+            "inline_views",
+            "metric_scope",
+            "review_comments",
+            "numeric",
+            "review_filters",
+            "flattened",
+        }
         != _CATALOG_SUMMARY_QUERY_FIELDS
     ):
         raise HttpError(400, "catalog query fields are invalid")
     try:
         query = CatalogQuery(
             state=_required_text(query_value.get("state"), "query state"),
+            flattened=query_value.get("flattened", False),
+            review_filters=parse_review_filters(query_value.get("review_filters", {})),
             numeric=parse_numeric_filters(query_value.get("numeric", {})),
             metric_scope=_required_text(
                 query_value.get("metric_scope", "family"), "metric scope"
@@ -223,10 +234,11 @@ def catalog_summary_payload(value: Any) -> CatalogSummaryPayload:
         "metric_scope",
         "review_comments",
         "numeric",
+        "review_filters",
+        "flattened",
     } != _CATALOG_SUMMARY_QUERY_FIELDS | {"group_by"}:
         raise HttpError(400, "catalog summary fields are invalid")
-    group_by = value.get("group_by")
-    _validate_summary_group_by(group_by)
+    group_by = _summary_group_by(value.get("group_by"))
     query, views, browser_views, inline_views = _strict_catalog_summary_query_payload(
         {key: item for key, item in value.items() if key != "group_by"}
     )
@@ -255,13 +267,19 @@ def inline_view_queries(value: Any) -> tuple[CatalogQuery, ...]:
     fields = (_CATALOG_SUMMARY_QUERY_FIELDS - {"views", "browser_views"}) | {
         "review_comments",
         "numeric",
+        "review_filters",
+        "flattened",
     }
     queries = []
     for filters in value:
         if not isinstance(filters, dict) or not set(filters).issubset(fields):
             raise HttpError(400, "inline view filter fields are invalid")
         payload = {
-            **{key: [] for key in fields - {"state", "search", "numeric"}},
+            **{
+                key: []
+                for key in fields
+                - {"state", "search", "numeric", "review_filters", "flattened"}
+            },
             "state": "active",
             "search": "",
             **filters,
@@ -335,7 +353,7 @@ def summary_export_payload(value: Any) -> SummaryExportPayload:
                 400,
                 "leaderboard summary fields must be scope, query, group_by, statistic, metrics, and comparison_groups",
             )
-        group_by = value.get("group_by")
+        group_by = _summary_group_by(value.get("group_by"))
         groups = value["comparison_groups"]
         if groups is not None and (
             not isinstance(groups, list)
@@ -349,7 +367,6 @@ def summary_export_payload(value: Any) -> SummaryExportPayload:
                 "comparison_groups must be null or an array of string/null group keys",
             )
         statistic = value.get("statistic")
-        _validate_summary_group_by(group_by)
         if not isinstance(statistic, str) or statistic not in SUMMARY_STATISTIC_VALUES:
             raise HttpError(
                 400,
@@ -412,12 +429,11 @@ def summary_export_payload(value: Any) -> SummaryExportPayload:
     raise HttpError(400, "summary scope must be leaderboard or saved_views")
 
 
-def _validate_summary_group_by(value: object) -> None:
-    if not isinstance(value, str) or value not in SUMMARY_GROUP_BY_VALUES:
-        raise HttpError(
-            400,
-            "group_by must be overall, agent, model, category, task, job, or provider",
-        )
+def _summary_group_by(value: object) -> tuple[str, ...]:
+    try:
+        return grouping_fields(value)
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from exc
 
 
 def _ordered_string_values(

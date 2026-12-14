@@ -437,3 +437,30 @@ test("step-scoped scoring files round-trip without parsed scoring items", async 
   taskBrowser.showResources("skills");
   assert.deepEqual(taskBrowser.position(), { file: path, step: "first" });
 });
+
+test("a Trial definition jump resolves the rule ID within its step and effective scoring file", async () => {
+  const root = document.querySelector("[data-task-browser]");
+  const data = detail();
+  const rule = { step: "two", type: "rule", id: "shared", path: "tests/grader.json" };
+  const key = JSON.stringify([rule.step, rule.type, rule.id]);
+  data.task.scoring_items = [
+    { ...rule, step: "one", path: "steps/one/tests/grader.json" },
+    { ...rule, type: "rubric", path: "steps/two/tests/judge.yaml" },
+    { ...rule, key },
+  ];
+  data.tree.push({ path: rule.path, kind: "file", previewable: true });
+  let items = [{ id: "shared", description: "Rule for step two", weight: 1 }];
+  const paths = [];
+  const taskBrowser = createTaskBrowser({ root, readFile: async (_ref, path) => {
+    paths.push(path);
+    return { content: "{}", preview: { kind: "grader", items } };
+  } });
+  const selection = { preferredStep: "two", scoringItem: { type: "rule", id: "shared" } };
+  await taskBrowser.setTaskDetail(data, selection);
+  assert.deepEqual(paths, [rule.path]);
+  assert.equal(root.querySelector(".is-focused").dataset.scoringItemKey, key);
+  items = [];
+  await taskBrowser.setTaskDetail(data, selection);
+  assert.match(root.querySelector("[data-harbor-editor]").value, /definition unavailable.*shared/);
+  assert.equal(root.querySelector(".is-focused"), null);
+});

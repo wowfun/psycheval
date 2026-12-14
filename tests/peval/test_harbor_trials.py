@@ -778,9 +778,9 @@ class HarborTrialTests(unittest.TestCase):
                     rows["multi-reward"]["rewards"],
                     {"accuracy": 0.6, "safety": 1.0},
                 )
-                summary = catalog.summarize_saved_views(
-                    [("all", CatalogQuery(), "overall")]
-                )["views"][0]
+                summary = catalog.summarize_saved_views([("all", CatalogQuery(), [])])[
+                    "views"
+                ][0]
                 score_metric = next(
                     metric
                     for metric in summary["groups"][0]["metrics"]
@@ -887,6 +887,18 @@ class HarborTrialTests(unittest.TestCase):
             write_trial(
                 trial / "steps" / "second", trajectory=atif_trajectory("second")
             )
+            for step in ("first", "second"):
+                evidence_dir = trial / "steps" / step / "verifier"
+                evidence_dir.mkdir(exist_ok=True)
+                (evidence_dir / "score.json").write_text(
+                    json.dumps(
+                        {
+                            "verdicts": [
+                                {"item_id": "shared", "status": "pass", "score": 1}
+                            ]
+                        }
+                    )
+                )
             result = completed_result(reward=0.5)
             result["step_results"] = [
                 {
@@ -918,11 +930,31 @@ class HarborTrialTests(unittest.TestCase):
                 self.assertEqual(rows["first"]["score"], 0.8)
                 self.assertEqual(rows["second"]["score"], 0.2)
                 source_ref = rows["first"]["source_ref"]
+                from psycheval.state.comments import ResultAnnotations
+
+                ResultAnnotations(store.paths.root, source_ref).comment(
+                    "rule:shared",
+                    "POST",
+                    "Check first Step",
+                    None,
+                    "annotator",
+                    "reader",
+                    None,
+                )
                 catalog.sources.write_overlay(
                     source_ref,
                     {"source_alias": "First phase"},
                 )
                 catalog.reconcile()
+                flattened = catalog.query(CatalogQuery(state="all", flattened=True))
+                step_comments = {
+                    r.payload["result_step"]: r.payload["scoring_result"]["comments"]
+                    for r in flattened.items
+                }
+                self.assertEqual(
+                    [c["body"] for c in step_comments["first"]], ["Check first Step"]
+                )
+                self.assertEqual(step_comments["second"], [])
                 detail = catalog.load_detail(rows["first"]["source_key"]).report
                 self.assertEqual(
                     detail["trajectory_meta"][0]["harbor_step"],

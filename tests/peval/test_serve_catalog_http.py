@@ -553,7 +553,7 @@ class ServeCatalogHttpTests(CatalogHttpTestCase):
                         "/api/views/Blocked%20during%20snapshot",
                         {
                             "filters": {},
-                            "group_by": "agent",
+                            "group_by": ["agent"],
                             "notes": "",
                             "overwrite": False,
                         },
