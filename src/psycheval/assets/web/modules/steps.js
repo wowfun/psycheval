@@ -2,6 +2,7 @@ import { esc, fmtMs, fmtNum, hasMetricValue, listValue, lower, stepMeta, t } fro
 import { stepPreviewText } from "./trajectory-trace.js";
 import { metricExtra, timeGradientClass, timeGradientStyle, timeTitle, timingRatio } from "./analysis-metrics.js";
 import { bindCopyButton } from "./clipboard.js";
+import { renderMarkdown } from "./markdown.js";
 import { timingSource } from "./timing-source.js";
 import { rowToolSuccessRate } from "./data-tables.js";
 
@@ -23,8 +24,10 @@ function renderStep(step, meta, timingStats, options = {}) {
 function renderBlocks(step, meta, timingStats, childIds = new Set()) {
   let html = "";
   if (step.reasoning_content) html += block("Reasoning", step.reasoning_content, "reasoning-block");
-  const message = valuePreview(step.message);
-  if (message.trim()) html += block(step.source === "system" ? "System Prompt" : "Message", message, "message-block");
+  const message = step.message;
+  if (message != null && (typeof message !== "string" || message.trim())) {
+    html += block(step.source === "system" ? "System Prompt" : "Message", message, "message-block");
+  }
   html += renderStepActivityBlocks(step, meta, timingStats, childIds);
   return html || `<p class="copy">No visible content.</p>`;
 }
@@ -72,11 +75,23 @@ function blockHeader(title, content, headingClass = "") {
   const copyLabel = canCopy ? t("copy_block_content", "Copy block content") : t("no_block_content_to_copy", "No block content to copy");
   return `<div class="block-head"><h4 class="${esc(headingClass)}">${esc(title)}</h4><button class="block-copy" type="button" data-block-copy title="${esc(copyLabel)}" aria-label="${esc(`${copyLabel}: ${title}`)}" aria-live="polite"${canCopy ? "" : " disabled"}>${esc(t("copy", "Copy"))}</button></div>`;
 }
-function block(title, content, cls) { return `<div class="block ${cls}">${blockHeader(title, content)}<pre>${esc(content)}</pre></div>`; }
-function bindBlockCopyControls(target) {
+function block(title, value, cls) {
+  const content = valuePreview(value);
+  const body = typeof value === "string"
+    ? `<div class="note-body">${renderMarkdown(content)}</div>`
+    : `<pre>${esc(content)}</pre>`;
+  return `<div class="block ${cls}">${blockHeader(title, content)}${body}</div>`;
+}
+function bindBlockCopyControls(target, steps) {
+  const stepsById = new Map(steps.map(step => [String(step.step_id), step]));
   target.querySelectorAll("[data-block-copy]").forEach(button => {
     const card = button.closest(".block");
-    bindCopyButton(button, () => card.querySelector("pre")?.textContent || "", card.querySelector("h4")?.textContent || "");
+    const step = stepsById.get(card.closest(".step").dataset.step);
+    bindCopyButton(button, () => {
+      if (card.classList.contains("reasoning-block")) return step.reasoning_content;
+      if (card.classList.contains("message-block")) return valuePreview(step.message);
+      return card.querySelector(":scope > pre")?.textContent || "";
+    }, card.querySelector(".block-head h4").textContent);
   });
 }
 function fmtRailTokens(value) {

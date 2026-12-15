@@ -72,6 +72,7 @@
   margin-top:12px;
 }
 .step {
+  min-width:0;
   border:1px solid var(--rule);
   border-radius:var(--radius);
   background:#faf8f2;
@@ -231,16 +232,11 @@
   gap:10px;
 }
 .block {
+  min-width:0;
   border-radius:var(--radius);
   background:var(--surface-2);
   padding:12px;
   border-left:4px solid var(--rule);
-}
-.block h4 {
-  margin:0 0 8px;
-  font:700 14px/1 var(--mono);
-  letter-spacing:.05em;
-  text-transform:uppercase;
 }
 .block-head {
   display:flex;
@@ -252,6 +248,9 @@
 .block-head h4 {
   min-width:0;
   margin:0;
+  font:700 14px/1 var(--mono);
+  letter-spacing:.05em;
+  text-transform:uppercase;
 }
 .block-copy {
   flex:none;
@@ -274,8 +273,11 @@
   opacity:.5;
   cursor:default;
 }
-.block p {
+.block>p {
   margin:0 0 8px;
+}
+.block .note-body :is(code,.note-code) {
+  background:var(--surface);
 }
 pre:where(:not(.aui-root *)) {
   margin:8px 0 0;

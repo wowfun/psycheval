@@ -248,7 +248,7 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   sidebar.pendingOpener = null;
   sidebar.pendingOpenerSelector = null;
   bindStepToggle(target, "[data-detail-sidebar-step-list]");
-  bindBlockCopyControls(target);
+  bindBlockCopyControls(target, steps);
   if (!main) bindServeSourceStateControls(target);
   target.querySelector("[data-open-main]")?.addEventListener("click", event => openTrialInMain(event.currentTarget, sidebar, root, rootMeta, sourceKey));
   function selectMainTrajectory(id, stepId) {

@@ -215,11 +215,14 @@ step's message, without changing the selected trajectory. It copies the original
 message text (text blocks in order for multimodal messages), excluding reasoning
 and tool results. A missing or blank final Agent message disables the action;
 it does not fall back to an earlier response. Copy success or failure is visible.
-Each step block also has a right-aligned Copy action for its displayed body:
-Message, System Prompt, Reasoning, tool arguments, or observation content.
-Structured bodies copy as the displayed formatted JSON. Headings, tool metadata,
-and navigation controls are excluded; blank bodies disable Copy. Copying a block
-preserves the selected trajectory and step expansion state.
+In both the Trial sidebar and the main reader, the Trajectory tab renders
+Reasoning and text messages (including System Prompt) as Markdown. Embedded HTML
+remains text. Each block's right-aligned Copy action copies the original body,
+preserving Markdown syntax, indentation and line breaks. Multimodal messages
+and other structured bodies display and copy as formatted JSON. Tool arguments
+and observations retain their plain-text or JSON presentation. Copy excludes
+block labels, tool metadata and navigation controls, and preserves the selected
+trajectory and step expansion state. Blank bodies disable Copy.
 Direct ATIF inspection projects portable runtime metadata for the complete
 embedded family through the same sidecar projector as workspace reads. Report
 inspection fills child metadata from ATIF while retaining existing sidecar

@@ -172,10 +172,17 @@ test("Claude project selection imports one family and navigates children without
   await sidebar.getByRole("button", { name: "Parent agent" }).click();
   await expect(sidebar.locator("[data-trajectory-node][aria-current]")).toHaveAttribute("data-trajectory-id", "claude:root-session:agent:child-0");
   await expect(sidebar.locator('.step[data-step="2"]')).toHaveAttribute("open", "");
+  const reasoning = "- Check `child`\n- Compare **results**";
+  const message = [
+    "# Refreshed child evidence", "", "```text", `  ${"long-line".repeat(20)}`, "```", "",
+    "| Before | After |", "| --- | --- |", `| ${"before ".repeat(15)} | ${"after ".repeat(15)} |`,
+  ].join("\n");
   await appendFile(join(project, "root-session/subagents/agent-child-0.jsonl"), `${JSON.stringify({
-    type: "user", sessionId: "root-session", agentId: "child-0", isSidechain: true,
+    type: "assistant", sessionId: "root-session", agentId: "child-0", isSidechain: true,
     uuid: "child-refresh", timestamp: "2026-01-01T00:00:59.000Z",
-    message: { role: "user", content: "Refreshed child evidence" },
+    message: { role: "assistant", id: "child-response", content: [
+      { type: "thinking", thinking: reasoning }, { type: "text", text: message },
+    ] },
   })}\n`);
   await sidebar.getByRole("tab", { name: "Info", exact: true }).click();
   await sidebar.getByRole("button", { name: "Refresh source", exact: true }).click();
@@ -196,6 +203,19 @@ test("Claude project selection imports one family and navigates children without
   await sidebar.getByRole("tab", { name: "Info", exact: true }).click();
   await sidebar.getByRole("button", { name: "Refresh source", exact: true }).click();
   await sidebar.getByRole("tab", { name: "Trajectory", exact: true }).click();
+  async function checkMarkdownStep(step) {
+    await expect(step.locator(".reasoning-block li code")).toHaveText("child");
+    const heading = step.locator(".message-block .markdown-heading");
+    await expect(heading).toHaveText("Refreshed child evidence");
+    await expect(heading).toHaveCSS("text-transform", "none");
+    await expect(step.locator(".message-block .note-code")).toBeVisible();
+    await expect(step.locator(".message-block table")).toBeVisible();
+    for (const [selector, raw] of [[".reasoning-block", reasoning], [".message-block", message]]) {
+      await step.locator(`${selector} [data-block-copy]`).click();
+      await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))).toBe(raw);
+      await expect(step).toHaveAttribute("open", "");
+    }
+  }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     await sidebar.locator('[data-trajectory-node][data-trajectory-id="claude:root-session"]').click();
@@ -222,16 +242,17 @@ test("Claude project selection imports one family and navigates children without
     await expect(sidebar.locator(".step")).toHaveCount(3);
     const refreshedStep = sidebar.locator('.step[data-step="3"]');
     await refreshedStep.locator("summary").click();
+    await checkMarkdownStep(refreshedStep);
+    expect(await sidebar.locator("[data-detail-sidebar-step-list]").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     const block = refreshedStep.locator(".message-block");
-    const blockCopy = block.locator("[data-block-copy]");
-    await blockCopy.click();
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Refreshed child evidence");
-    await expect(refreshedStep).toHaveAttribute("open", "");
-    const headerBounds = await block.locator("h4").boundingBox();
-    const buttonBounds = await blockCopy.boundingBox();
-    const bodyBounds = await block.locator("pre").boundingBox();
+    const headerBounds = await block.locator(".block-head h4").boundingBox();
+    const buttonBounds = await block.locator("[data-block-copy]").boundingBox();
+    const bodyBounds = await block.locator(".note-body").boundingBox();
     expect(buttonBounds.x).toBeGreaterThanOrEqual(headerBounds.x + headerBounds.width);
     expect(buttonBounds.y + buttonBounds.height).toBeLessThanOrEqual(bodyBounds.y);
     expect(buttonBounds.x + buttonBounds.width).toBeLessThanOrEqual(viewport.width);
   }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await sidebar.locator("[data-open-main]").click();
+  await checkMarkdownStep(page.locator('#main-trial-reader .step[data-step="3"]'));
 });
