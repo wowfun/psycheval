@@ -143,19 +143,6 @@
     opacity: 1;
     cursor: progress;
   }
-  .aui-icon--spinner {
-    animation: aui-composer-sending 800ms linear infinite;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .aui-icon--spinner {
-      animation: none;
-    }
-  }
-  @keyframes aui-composer-sending {
-    to {
-      transform: rotate(360deg);
-    }
-  }
   .aui-composer__add {
     background: var(--aui-surface-layer-2);
     color: var(--aui-ink-primary);

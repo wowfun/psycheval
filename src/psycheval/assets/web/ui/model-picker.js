@@ -30,7 +30,11 @@ export function isModelConfigOption(
 }
 
 /**
- * @typedef {{ readonly modelSettings?: string; readonly searchModels?: string; readonly noMatchingModels?: string; }} PickerLabels
+ * @typedef {{ readonly modelSettings?: string; readonly searchModels?: string; readonly noMatchingModels?: string; readonly loadingModels?: string; }} ModelPickerLabels
+ */
+
+/**
+ * @typedef {{ readonly onOpen?: () => void | Promise<void>; }} MountModelPickerOptions
  */
 
 /**
@@ -72,13 +76,15 @@ function samePickerCatalog(
 
 /**
  * @param {Document} doc
- * @param {PickerLabels | undefined} labels
+ * @param {ModelPickerLabels | undefined} labels
  * @param {(id: string, value: string) => Promise<boolean>} choose
+ * @param {MountModelPickerOptions} [options]
  */
 export function mountModelPicker(
   doc,
   labels,
   choose,
+  options,
 ) {
   const element = doc.createElement("div");
   element.className = "aui-composer__model";
@@ -103,8 +109,48 @@ export function mountModelPicker(
   /** @type {string | undefined} */
   let currentId;
   let busy = false;
+  let loading = false;
+  /** @type {Promise<void> | null} */
+  let activeLoadPromise = null;
   let query = "";
   let generation = 0;
+
+  function triggerOnOpen() {
+    if (!options?.onOpen || activeLoadPromise) return;
+    /** @type {void | Promise<void>} */
+    let maybePromise;
+    try {
+      maybePromise = options.onOpen();
+    } catch {
+      return;
+    }
+    if (
+      maybePromise &&
+      typeof (/** @type {PromiseLike<void>} */ (maybePromise)).then === "function"
+    ) {
+      loading = true;
+      panel.setAttribute("aria-busy", "true");
+      const tracked = Promise.resolve(maybePromise).finally(() => {
+        if (activeLoadPromise !== tracked) return;
+        activeLoadPromise = null;
+        loading = false;
+        panel.setAttribute("aria-busy", String(busy));
+        for (const el of Array.from(
+          panel.querySelectorAll('[data-loading-models="true"]'),
+        )) {
+          el.remove();
+        }
+        /** @type {HTMLElement | null} */ (panel
+          .querySelector(".aui-picker-choices"))
+          ?.removeAttribute("aria-busy");
+        if (overlay.isOpen) {
+          overlay.updatePosition();
+        }
+      });
+      activeLoadPromise = tracked;
+    }
+  }
+
   const overlay = bindPopoverBehavior({
     trigger,
     surface: panel,
@@ -116,7 +162,10 @@ export function mountModelPicker(
       generation++;
       currentId = undefined;
       query = "";
-      if (open) showPane();
+      if (open) {
+        triggerOnOpen();
+        showPane();
+      }
     },
   });
 
@@ -160,6 +209,16 @@ export function mountModelPicker(
    */
   function showPane(focusId) {
     const field = fields.find((item) => item.config.id === currentId);
+    const prevSearch =
+      doc.activeElement instanceof
+        (doc.defaultView?.HTMLInputElement ?? HTMLInputElement) &&
+      panel.contains(doc.activeElement) &&
+      doc.activeElement.classList.contains("aui-picker-search")
+        ? doc.activeElement
+        : undefined;
+    const prevSelStart = prevSearch?.selectionStart ?? null;
+    const prevSelEnd = prevSearch?.selectionEnd ?? null;
+    const prevSelDir = prevSearch?.selectionDirection ?? undefined;
     panel.replaceChildren();
     if (!field) {
       currentId = undefined;
@@ -169,6 +228,7 @@ export function mountModelPicker(
           if (isFieldReadOnly) return;
           currentId = entry.config.id;
           query = "";
+          if (entry.isModel) triggerOnOpen();
           showPane();
         });
         button.dataset["field"] = entry.config.id;
@@ -181,6 +241,13 @@ export function mountModelPicker(
           button.append(createIcon({ doc, name: "chevron-right", size: 12 }));
         }
         panel.append(button);
+      }
+      if (loading) {
+        const loadingRow = doc.createElement("div");
+        loadingRow.className = "aui-picker-provider";
+        loadingRow.dataset["loadingModels"] = "true";
+        loadingRow.textContent = labels?.loadingModels ?? "Loading models…";
+        panel.append(loadingRow);
       }
       (
         Array.from(panel.querySelectorAll("button")).find(
@@ -321,29 +388,53 @@ export function mountModelPicker(
       field.isModel &&
       isSearchableModelCatalog(field.config.options?.length ?? 0)
     ) {
-      search = doc.createElement("input");
-      search.type = "search";
-      search.className = "aui-input aui-picker-search";
-      search.placeholder = labels?.searchModels ?? "Search models";
-      search.setAttribute("aria-label", search.placeholder);
-      search.value = query;
+      search = prevSearch ?? doc.createElement("input");
+      if (!prevSearch) {
+        search.type = "search";
+        search.className = "aui-input aui-picker-search";
+        search.placeholder = labels?.searchModels ?? "Search models";
+        search.setAttribute("aria-label", search.placeholder);
+        search.value = query;
+      }
       search.oninput = () => {
         query = /** @type {HTMLInputElement} */ (search).value;
         draw();
       };
       panel.append(search);
     }
+    if (field.isModel && loading) {
+      const loadingRow = doc.createElement("div");
+      loadingRow.className = "aui-picker-provider";
+      loadingRow.dataset["loadingModels"] = "true";
+      loadingRow.textContent = labels?.loadingModels ?? "Loading models…";
+      panel.append(loadingRow);
+      list.setAttribute("aria-busy", "true");
+    }
     panel.append(list, empty);
     draw();
     const rows = Array.from(list.querySelectorAll("button"));
     const focused = rows.find((item) => item.dataset["value"] === focusId);
-    (
+    const focusTarget =
+      (prevSearch && search ? search : undefined) ??
       focused ??
       search ??
       /** @type {HTMLElement | null} */ (list.querySelector('[aria-selected="true"]')) ??
       rows[0] ??
-      back
-    ).focus();
+      back;
+    if (doc.activeElement !== focusTarget) {
+      focusTarget.focus({ preventScroll: true });
+    }
+    if (
+      focusTarget === search &&
+      prevSelStart !== null &&
+      prevSelEnd !== null
+    ) {
+      try {
+        search.setSelectionRange(prevSelStart, prevSelEnd, prevSelDir);
+      } catch {
+        // Ignore input types that reject selection ranges in legacy hosts.
+      }
+    }
     overlay.updatePosition();
   }
 
@@ -468,7 +559,18 @@ export function mountModelPicker(
         ? summaryLabel
         : [title, summaryLabel].filter(Boolean).join(" — ");
       trigger.setAttribute("aria-label", trigger.title);
-      panel.setAttribute("aria-busy", String(busy));
+      if (
+        loading &&
+        !sameCatalog &&
+        fields.some(
+          (field) =>
+            field.isModel &&
+            (field.config.options ?? []).some((opt) => opt.id !== ""),
+        )
+      ) {
+        loading = false;
+      }
+      panel.setAttribute("aria-busy", String(busy || loading));
       if (overlay.isOpen) {
         if (!sameCatalog) {
           const active = /** @type {HTMLElement | null} */ (doc.activeElement);

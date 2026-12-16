@@ -50,11 +50,11 @@ import { mountTurnNavigator } from "./turn-navigator.js";
  */
 
 /**
- * @typedef {ActivityLabels & CodeBlockLabels & ToolCardLabels & InteractionCardLabels & ComposerLabels & { readonly newSession?: string; readonly resetSession?: string; readonly reconnect?: string; readonly sessionOptionPrefix?: string; readonly historyOmitted?: string; readonly emptyHeroTitle?: string; readonly emptyHeroSubtitle?: string; readonly turnSteps?: string; readonly conversationTurns?: string; readonly turnLabel?: (index: number) => string; readonly turnStarted?: string; readonly turnCompleted?: string; readonly turnCancelled?: string; readonly turnFailed?: string; readonly reasoning?: string; readonly jumpToLatest?: string; readonly searchModels?: string; readonly modelSettings?: string; readonly noMatchingModels?: string; readonly earlierNotices?: (count: number) => string; readonly turnCompletedIn?: (seconds: number) => string; readonly imageUnavailable?: string; readonly configLabel?: (cfg: { readonly id: string; readonly name: string; readonly category?: string; }) => string; readonly phaseLabel?: (phase: string) => string; readonly connectionLabel?: (phase: string) => string; readonly loadMoreOutput?: string; readonly loadingOutput?: string; }} ChatPanelLabels
+ * @typedef {ActivityLabels & CodeBlockLabels & ToolCardLabels & InteractionCardLabels & ComposerLabels & { readonly newSession?: string; readonly resetSession?: string; readonly reconnect?: string; readonly sessionOptionPrefix?: string; readonly historyOmitted?: string; readonly emptyHeroTitle?: string; readonly emptyHeroSubtitle?: string; readonly turnSteps?: string; readonly conversationTurns?: string; readonly turnLabel?: (index: number) => string; readonly turnStarted?: string; readonly turnCompleted?: string; readonly turnCancelled?: string; readonly turnFailed?: string; readonly reasoning?: string; readonly jumpToLatest?: string; readonly searchModels?: string; readonly modelSettings?: string; readonly noMatchingModels?: string; readonly loadingModels?: string; readonly earlierNotices?: (count: number) => string; readonly turnCompletedIn?: (seconds: number) => string; readonly imageUnavailable?: string; readonly configLabel?: (cfg: { readonly id: string; readonly name: string; readonly category?: string; }) => string; readonly phaseLabel?: (phase: string) => string; readonly connectionLabel?: (phase: string) => string; readonly loadMoreOutput?: string; readonly loadingOutput?: string; }} ChatPanelLabels
  */
 
 /**
- * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly theme?: "light" | "dark" | "system" | "host"; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly enablePromptQueue?: boolean; readonly slots?: ChatPanelSlots; readonly topbar?: HTMLElement | null; readonly actionsHost?: HTMLElement | null; readonly composerActions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly markdownDelegates?: MarkdownRenderDelegates; readonly labels?: ChatPanelLabels; readonly onSend: (sessionKey: SessionKey) => void | TurnSubmission; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly onLoadMoreTurnOutput?: ( sessionKey: SessionKey, turnId: string, afterByteOffset: number, ) => void | Promise<void>; readonly onNewSession?: () => void; readonly onResetSession?: (sessionKey: SessionKey) => void; readonly onReconnect?: () => void; readonly onSetConfigOption?: ( sessionKey: SessionKey, configId: string, value: string | boolean, ) => void | Promise<void>; }} MountChatPanelOptions
+ * @typedef {{ readonly container: HTMLElement; readonly store: ConversationStore; readonly theme?: "light" | "dark" | "system" | "host"; readonly allowImages?: boolean; readonly allowFiles?: boolean; readonly enablePromptQueue?: boolean; readonly slots?: ChatPanelSlots; readonly topbar?: HTMLElement | null; readonly actionsHost?: HTMLElement | null; readonly composerActions?: readonly ComposerActionDescriptor[]; readonly slashCommands?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly references?: ( query: string, meta: ComposerPopupTriggerMeta, ) => readonly ComposerPopupItem[] | Promise<readonly ComposerPopupItem[]>; readonly markdownDelegates?: MarkdownRenderDelegates; readonly labels?: ChatPanelLabels; readonly onSend: (sessionKey: SessionKey) => void | TurnSubmission; readonly onSteer?: (sessionKey: SessionKey, expectedTurnId?: string) => void; readonly onInterrupt?: ( sessionKey: SessionKey, expectedTurnId?: string, ) => void; readonly onLoadMoreTurnOutput?: ( sessionKey: SessionKey, turnId: string, afterByteOffset: number, ) => void | Promise<void>; readonly onNewSession?: () => void; readonly onResetSession?: (sessionKey: SessionKey) => void; readonly onReconnect?: () => void; readonly onSetConfigOption?: ( sessionKey: SessionKey, configId: string, value: string | boolean, ) => void | Promise<void>; readonly onRequestModelCatalog?: ( sessionKey: SessionKey, ) => void | Promise<void>; }} MountChatPanelOptions
  */
 
 /**
@@ -435,7 +435,12 @@ export function mountChatPanel(
 
   const composerHeaderHost = createElement(doc, "div");
   const modeHost = createElement(doc, "div", "aui-composer__mode");
-  const modelPicker = mountModelPicker(doc, labels, applyConfig);
+  const modelPicker = mountModelPicker(doc, labels, applyConfig, {
+    onOpen: () =>
+      configSessionKey
+        ? options.onRequestModelCatalog?.(configSessionKey)
+        : undefined,
+  });
   bag.add(modelPicker);
   /**
    * @param {HTMLElement[]} [agentNodes]
@@ -1656,7 +1661,9 @@ export function mountChatPanel(
 
     const projection = projectSessionTurns(session, projectionCache);
     const isHero =
-      session.items.length === 0 && session.pendingInteractions.length === 0;
+      session.items.length === 0 &&
+      projection.turns.length === 0 &&
+      session.pendingInteractions.length === 0;
     emptyHero.hidden = !isHero;
     container.dataset["empty"] = String(isHero);
 
@@ -1753,8 +1760,14 @@ export function mountChatPanel(
         turn.isNormalCompletion && turn.durationMs !== undefined
           ? formatTurnDurationLabel(turn.durationMs)
           : "";
+      const closingEntryIndex = closing
+        ? turn.entries.findIndex(
+            (entry) => entry.kind === "assistant" && entry.item === closing,
+          )
+        : -1;
       let firstPostUserIndex = -1;
-      for (const entry of turn.entries) {
+      for (let entryIdx = 0; entryIdx < turn.entries.length; entryIdx += 1) {
+        const entry = /** @type {TurnEntry} */ (turn.entries[entryIdx]);
         const node = renderTurnEntry(
           entry,
           turn,
@@ -1769,6 +1782,9 @@ export function mountChatPanel(
         if (
           fold &&
           (entry.kind === "process-group" ||
+            (entry.kind === "notice" &&
+              closingEntryIndex !== -1 &&
+              entryIdx < closingEntryIndex) ||
             (work.foldReplies &&
               entry.kind === "assistant" &&
               entry.item !== closing))
@@ -1861,7 +1877,9 @@ export function mountChatPanel(
         turn.turnId === lastTurnId &&
         session.phase === "running" &&
         session.pendingInteractions.length === 0 &&
-        !turn.entries.some((entry) => entry.kind !== "user");
+        !turn.entries.some(
+          (entry) => entry.kind !== "user" && entry.kind !== "notice",
+        );
       if (isWaitingFirstOutput) {
         const thinking = (mounted.thinking ??= (() => {
           const el = createElement(doc, "div", "aui-turn__thinking");

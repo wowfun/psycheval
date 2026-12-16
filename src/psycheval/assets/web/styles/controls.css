@@ -250,6 +250,22 @@
     vertical-align: middle;
   }
 
+  .aui-icon--spinner {
+    animation: aui-icon-spin 800ms linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .aui-icon--spinner {
+      animation: none;
+    }
+  }
+
+  @keyframes aui-icon-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   @media (forced-colors: active) {
     .aui-to-bottom {
       border: 1px solid CanvasText;

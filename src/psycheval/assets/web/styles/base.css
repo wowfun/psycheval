@@ -95,6 +95,19 @@
     }
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    :root,
+    .aui-root,
+    [data-color-scheme],
+    [data-theme],
+    [data-aui-resolved-theme],
+    [data-aui-theme] {
+      --aui-duration-state-change: 0.01ms;
+      --aui-duration-surface-enter: 0.01ms;
+      --aui-duration-surface-exit: 0.01ms;
+    }
+  }
+
   .aui-sr-only,
   .aui-root .visually-hidden:where(:not(:focus-within, :active)) {
     position: absolute;

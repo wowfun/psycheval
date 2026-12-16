@@ -195,6 +195,9 @@ export function createToolCard(options) {
       if (
         !item.title ||
         item.title === presentation.command ||
+        (presentation.command !== undefined &&
+          item.title.length >= 256 &&
+          presentation.command.startsWith(item.title)) ||
         item.title === "tool" ||
         item.title === "commandExecution"
       ) {

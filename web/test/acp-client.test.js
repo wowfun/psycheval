@@ -293,6 +293,8 @@ test("background errors remain scoped and bounded", async () => {
   await controller.openSession(first);
   const notice = snapshot(controller).notices.find(item => item.tone === "error");
   assert.ok(notice);
+  assert.equal(notice.turnId, undefined);
+  await waitFor(() => document.querySelector('.aui-banner[role="alert"]:not([hidden])')?.textContent.startsWith(backgroundErrorPrefix));
   assert.ok(notice.text.length <= 16 * 1024);
   assert.ok(notice.text.startsWith(backgroundErrorPrefix));
   assert.equal(notice.text.endsWith("tail"), false);

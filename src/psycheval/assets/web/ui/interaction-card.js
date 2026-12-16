@@ -556,7 +556,11 @@ export function createInteractionCard(
           const input = createTextInput(q.isSecret, q.placeholder ?? "Other…");
           input.setAttribute("aria-label", `${q.question} (other)`);
           input.addEventListener("input", () => {
-            if (input.value.trim()) answers[q.id] = input.value;
+            if (input.value.trim()) {
+              answers[q.id] = input.value;
+            } else {
+              sync();
+            }
           });
           pageEl.append(input);
         }

@@ -1088,6 +1088,9 @@ their intermediate steps behind a disclosure. Local submission and final-answer
 times remain visible across session switches when known. History replay supplies no substitute for
 missing original times.
 
+Copilot reports workspace and connection errors as alerts for the affected
+session. They stay outside the collapsible work details of individual turns.
+
 Transcript Markdown is rendered incrementally. It supports headings, flat lists
 and read-only task checkboxes, quotes, fenced code, tables and explicit links.
 Raw HTML is text, and Markdown image references do not load remote images.

@@ -15,7 +15,7 @@ import { createMenu } from "./menu.js";
 import { createStateDot } from "./state-dot.js";
 
 /**
- * @typedef {{ readonly id: string; readonly copyId?: string; readonly title?: string; readonly subtitle?: string; readonly groupKey?: string; readonly badges?: readonly string[]; readonly canOpenInSplit?: boolean; readonly phase?: SessionPhase; readonly pendingInteractionCount?: number; readonly updatedAt?: number; readonly pinned?: boolean; readonly archived?: boolean; readonly active?: boolean; readonly closable?: boolean; readonly deletable?: boolean; readonly renamable?: boolean; }} SessionOrganizerRow
+ * @typedef {{ readonly id: string; readonly copyId?: string; readonly title?: string; readonly subtitle?: string; readonly groupKey?: string; readonly badges?: readonly string[]; readonly canOpenInSplit?: boolean; readonly phase?: SessionPhase; readonly pendingInteractionCount?: number; readonly updatedAt?: number; readonly pinned?: boolean; readonly archived?: boolean; readonly active?: boolean; readonly closable?: boolean; readonly deletable?: boolean; readonly renamable?: boolean; readonly pinnable?: boolean; readonly archivable?: boolean; }} SessionOrganizerRow
  */
 
 /**
@@ -23,7 +23,7 @@ import { createStateDot } from "./state-dot.js";
  */
 
 /**
- * @typedef {{ readonly label: string; readonly active: boolean; readonly count?: number; }} SessionOrganizerFilterToggle
+ * @typedef {{ readonly label: string; readonly active: boolean; readonly defaultActive?: boolean; readonly count?: number; }} SessionOrganizerFilterToggle
  */
 
 /**
@@ -31,11 +31,11 @@ import { createStateDot } from "./state-dot.js";
  */
 
 /**
- * @typedef {{ readonly activeId?: string | null; readonly activeGroupKey?: string | null; readonly activeTitle?: string; readonly activeBadges?: readonly string[]; readonly filterKey?: string; readonly readOnly?: boolean; readonly hideTrigger?: boolean; readonly rows: readonly SessionOrganizerRow[]; readonly groups?: readonly SessionOrganizerGroup[]; readonly searchQuery?: string; readonly filterToggle?: SessionOrganizerFilterToggle; readonly hasMore?: boolean; readonly nativeRows?: readonly SessionOrganizerNativeRow[]; readonly includeDeletedNative?: boolean; }} SessionOrganizerData
+ * @typedef {{ readonly activeId?: string | null; readonly activeGroupKey?: string | null; readonly activeTitle?: string; readonly activeBadges?: readonly string[]; readonly filterKey?: string; readonly readOnly?: boolean; readonly hideTrigger?: boolean; readonly rows: readonly SessionOrganizerRow[]; readonly groups?: readonly SessionOrganizerGroup[]; readonly searchQuery?: string; readonly filterToggle?: SessionOrganizerFilterToggle; readonly hasMore?: boolean; readonly nativeRows?: readonly SessionOrganizerNativeRow[]; readonly nativeScopeHint?: string; readonly nativeHasMore?: boolean; readonly includeDeletedNative?: boolean; }} SessionOrganizerData
  */
 
 /**
- * @typedef {{ readonly dialogTitle?: string; readonly historyButton?: string; readonly archivedToggle?: string; readonly closeDialog?: string; readonly untitledSession?: string; readonly renameSession?: string; readonly renameTitleAria?: (title: string) => string; readonly renameHintTitle?: (title: string) => string; readonly save?: string; readonly cancel?: string; readonly pinSession?: string; readonly unpinSession?: string; readonly pinnedBadge?: string; readonly archiveSession?: string; readonly restoreSession?: string; readonly closeSession?: string; readonly deleteSession?: string; readonly confirmDelete?: (title: string) => string; readonly confirmDeleteAction?: string; readonly rowActionsAria?: (title: string) => string; readonly loadMore?: string; readonly emptyActive?: string; readonly emptyArchived?: string; readonly emptySearch?: string; readonly awaitingUser?: string; readonly pendingInteractions?: (count: number) => string; readonly phaseLabel?: (phase: string) => string; readonly importHeading?: string; readonly importButton?: string; readonly emptyImport?: string; readonly includeDeletedNative?: string; readonly searchPlaceholder?: string; readonly workspacesHeading?: string; readonly searchToggle?: string; readonly clearSearch?: string; readonly viewOptions?: string; readonly addWorkspace?: string; readonly newInGroup?: (label: string) => string; readonly hideGroup?: string; readonly groupActionsAria?: (label: string) => string; readonly openInSplit?: string; readonly copySessionId?: string; readonly showMoreInGroup?: string; readonly ageNow?: string; readonly ageMinute?: (minutes: number) => string; readonly ageHour?: (hours: number) => string; readonly ageDay?: (days: number) => string; readonly ageMonth?: (months: number) => string; readonly ageYear?: (years: number) => string; readonly actionFailed?: (detail: string) => string; }} SessionOrganizerLabels
+ * @typedef {{ readonly dialogTitle?: string; readonly historyButton?: string; readonly archivedToggle?: string; readonly closeDialog?: string; readonly untitledSession?: string; readonly renameSession?: string; readonly renameTitleAria?: (title: string) => string; readonly renameHintTitle?: (title: string) => string; readonly save?: string; readonly cancel?: string; readonly pinSession?: string; readonly unpinSession?: string; readonly pinnedBadge?: string; readonly archiveSession?: string; readonly restoreSession?: string; readonly closeSession?: string; readonly deleteSession?: string; readonly confirmDelete?: (title: string) => string; readonly confirmDeleteAction?: string; readonly rowActionsAria?: (title: string) => string; readonly loadMore?: string; readonly emptyActive?: string; readonly emptyArchived?: string; readonly emptySearch?: string; readonly awaitingUser?: string; readonly pendingInteractions?: (count: number) => string; readonly phaseLabel?: (phase: string) => string; readonly importHeading?: string; readonly importButton?: string; readonly emptyImport?: string; readonly includeDeletedNative?: string; readonly searchPlaceholder?: string; readonly workspacesHeading?: string; readonly searchToggle?: string; readonly clearSearch?: string; readonly viewOptions?: string; readonly addWorkspace?: string; readonly newInGroup?: (label: string) => string; readonly hideGroup?: string; readonly groupActionsAria?: (label: string) => string; readonly openInSplit?: string; readonly copySessionId?: string; readonly copiedSessionId?: string; readonly showMoreInGroup?: string; readonly ageNow?: string; readonly ageMinute?: (minutes: number) => string; readonly ageHour?: (hours: number) => string; readonly ageDay?: (days: number) => string; readonly ageMonth?: (months: number) => string; readonly ageYear?: (years: number) => string; readonly actionFailed?: (detail: string) => string; }} SessionOrganizerLabels
  */
 
 /**
@@ -43,7 +43,7 @@ import { createStateDot } from "./state-dot.js";
  */
 
 /**
- * @typedef {{ readonly doc?: Document; readonly layout?: "dialog" | "tree"; readonly treeHost?: HTMLElement | null; readonly initialGroupWatermark?: number; readonly dialogHost?: HTMLElement; readonly identityHost: HTMLElement; readonly triggerHost?: HTMLElement | null; readonly initialData?: SessionOrganizerData; readonly readOnly?: boolean; readonly hideTrigger?: boolean; readonly labels?: SessionOrganizerLabels; readonly onOpen?: () => void | Promise<void>; readonly onSelect: (id: string) => void | Promise<void>; readonly onRename?: (id: string, nextTitle: string) => void | Promise<void>; readonly onTogglePin?: ( id: string, nextPinned: boolean, ) => void | Promise<void>; readonly onToggleArchive?: ( id: string, nextArchived: boolean, ) => void | Promise<void>; readonly onClose?: (id: string) => void | Promise<void>; readonly onDelete?: (id: string, title: string) => void | Promise<void>; readonly confirmDelete?: ( id: string, title: string, ) => boolean | Promise<boolean>; readonly onLoadMore?: () => void | Promise<void>; readonly onSearchChange?: (query: string) => void; readonly onToggleFilter?: (nextActive: boolean) => void; readonly onToggleShowArchived?: ( showArchived: boolean, ) => void | Promise<void>; readonly onAddWorkspace?: ( trigger: HTMLButtonElement, ) => void | Promise<void>; readonly onNewInGroup?: (groupKey: string) => void | Promise<void>; readonly onHideGroup?: (groupKey: string) => void | Promise<void>; readonly onLoadMoreGroup?: (groupKey: string) => void | Promise<void>; readonly onOpenInSplit?: (id: string) => void | Promise<void>; readonly copySessionId?: boolean; readonly onCopySessionId?: ( id: string, copiedValue: string, copied: boolean, ) => void | Promise<void>; readonly onImportNative?: ( nativeRow: SessionOrganizerNativeRow, ) => void | Promise<void>; readonly onLoadNativeSessions?: () => void | Promise<void>; readonly onToggleIncludeDeletedNative?: ( includeDeleted: boolean, ) => void | Promise<void>; readonly onReportError?: (message: string) => void; }} MountSessionOrganizerOptions
+ * @typedef {{ readonly doc?: Document; readonly layout?: "dialog" | "tree"; readonly treeHost?: HTMLElement | null; readonly initialGroupWatermark?: number; readonly dialogHost?: HTMLElement; readonly identityHost: HTMLElement; readonly triggerHost?: HTMLElement | null; readonly initialData?: SessionOrganizerData; readonly readOnly?: boolean; readonly hideTrigger?: boolean; readonly labels?: SessionOrganizerLabels; readonly onOpen?: () => void | Promise<void>; readonly onSelect: (id: string) => void | Promise<void>; readonly onRename?: (id: string, nextTitle: string) => void | Promise<void>; readonly onTogglePin?: ( id: string, nextPinned: boolean, ) => void | Promise<void>; readonly onToggleArchive?: ( id: string, nextArchived: boolean, ) => void | Promise<void>; readonly onClose?: (id: string) => void | Promise<void>; readonly onDelete?: (id: string, title: string) => void | Promise<void>; readonly confirmDelete?: ( id: string, title: string, ) => boolean | Promise<boolean>; readonly onLoadMore?: () => void | Promise<void>; readonly onSearchChange?: (query: string) => void; readonly onToggleFilter?: (nextActive: boolean) => void; readonly onToggleShowArchived?: ( showArchived: boolean, ) => void | Promise<void>; readonly onAddWorkspace?: ( trigger: HTMLButtonElement, ) => void | Promise<void>; readonly onNewInGroup?: (groupKey: string) => void | Promise<void>; readonly onHideGroup?: (groupKey: string) => void | Promise<void>; readonly onLoadMoreGroup?: (groupKey: string) => void | Promise<void>; readonly onOpenInSplit?: (id: string) => void | Promise<void>; readonly copySessionId?: boolean; readonly onCopySessionId?: ( id: string, copiedValue: string, copied: boolean, ) => void | Promise<void>; readonly onImportNative?: ( nativeRow: SessionOrganizerNativeRow, ) => void | Promise<void>; readonly onLoadNativeSessions?: () => void | Promise<void>; readonly onLoadMoreNativeSessions?: () => void | Promise<void>; readonly onToggleIncludeDeletedNative?: ( includeDeleted: boolean, ) => void | Promise<void>; readonly onReportError?: (message: string) => void; }} MountSessionOrganizerOptions
  */
 
 /**
@@ -211,6 +211,7 @@ export function mountSessionOrganizer(
   /** @type {Set<string>} */
   const loadingGroupKeys = new Set();
   let loadingMore = false;
+  let loadingMoreNative = false;
   /** @type {string | null} */
   let importingNativeKey = null;
   /** @type {string | null} */
@@ -287,6 +288,16 @@ export function mountSessionOrganizer(
     labels?.dialogTitle ?? "Sessions",
   );
   const headerControls = createElement(doc, "div", "aui-session__controls");
+  const dialogFilterToggle = createGhostButton(
+    "Filter",
+    () => {
+      if (!data.filterToggle || !options.onToggleFilter) return;
+      options.onToggleFilter(!data.filterToggle.active);
+    },
+    "sliders",
+  );
+  dialogFilterToggle.dataset["dialogAction"] = "filter-toggle";
+  dialogFilterToggle.hidden = true;
   const archivedToggle = createGhostButton(
     labels?.archivedToggle ?? "Archived",
     () => {
@@ -308,7 +319,7 @@ export function mountSessionOrganizer(
   closeBtn.type = "button";
   setButtonIcon(closeBtn, "close", labels?.closeDialog ?? "Close");
   closeBtn.autofocus = true;
-  headerControls.append(archivedToggle, closeBtn);
+  headerControls.append(dialogFilterToggle, archivedToggle, closeBtn);
   header.append(heading, headerControls);
 
   const errorBanner = createElement(doc, "div", "aui-banner");
@@ -410,7 +421,11 @@ export function mountSessionOrganizer(
   const dialogImport = buildImportDisclosure();
   body.append(errorBanner, rowsHost, loadMoreBtn, dialogImport.detailsEl);
   dialog.append(header, body);
-  (options.dialogHost ?? doc.body).appendChild(dialog);
+  const hostRoot = options.dialogHost ?? doc.body;
+  const liveStatusEl = createElement(doc, "span", "aui-sr-only");
+  liveStatusEl.setAttribute("role", "status");
+  liveStatusEl.setAttribute("aria-live", "polite");
+  hostRoot.append(dialog, liveStatusEl);
 
   // Optional persistent left-rail workspace-grouped tree surface (`layout: "tree"` / `treeHost`)
   /** @type {HTMLElement | null} */
@@ -1251,6 +1266,21 @@ export function mountSessionOrganizer(
   };
 
   const syncFooterControls = () => {
+    const ft = data.filterToggle;
+    const showFilterToggle = Boolean(ft && options.onToggleFilter);
+    dialogFilterToggle.hidden = !showFilterToggle;
+    if (ft && showFilterToggle) {
+      const ftLabel =
+        ft.count && ft.count > 0 ? `${ft.label} (${ft.count})` : ft.label;
+      if (dialogFilterToggle.getAttribute("aria-label") !== ftLabel) {
+        setButtonIcon(dialogFilterToggle, "sliders", ftLabel);
+        dialogFilterToggle.title = ftLabel;
+      }
+      dialogFilterToggle.setAttribute(
+        "aria-pressed",
+        String(Boolean(ft.active)),
+      );
+    }
     archivedToggle.setAttribute("aria-pressed", String(showArchived));
     loadMoreBtn.hidden = !options.onLoadMore || !data.hasMore || showArchived;
     loadMoreBtn.disabled = loadingMore;
@@ -1259,8 +1289,10 @@ export function mountSessionOrganizer(
       dialogImport.deletedCheckbox.checked = Boolean(data.includeDeletedNative);
     }
     if (treeViewOptionsBtn) {
-      const hasActiveFilter =
-        showArchived || Boolean(data.filterToggle?.active);
+      const filterDiffersFromDefault = ft
+        ? Boolean(ft.active) !== Boolean(ft.defaultActive)
+        : false;
+      const hasActiveFilter = showArchived || filterDiffersFromDefault;
       treeViewOptionsBtn.dataset["filtered"] = String(hasActiveFilter);
     }
     if (treeAddWorkspaceBtn) {
@@ -1287,7 +1319,11 @@ export function mountSessionOrganizer(
   ) => {
     if (!options.onImportNative) return;
     const nativeRows = data.nativeRows ?? [];
-    const nextSig = `${importingNativeKey ?? ""}\u0000${nativeRows
+    const scopeHint = data.nativeScopeHint?.trim() ?? "";
+    const hasMoreNative = Boolean(
+      data.nativeHasMore && options.onLoadMoreNativeSessions,
+    );
+    const nextSig = `${importingNativeKey ?? ""}\u0000${scopeHint}\u0000${hasMoreNative ? 1 : 0}\u0000${loadingMoreNative ? 1 : 0}\u0000${nativeRows
       .map(
         (r) =>
           `${r.agentId}:${r.nativeSessionId}:${r.title ?? ""}:${r.agentLabel ?? ""}:${r.updatedAt ?? ""}`,
@@ -1296,6 +1332,11 @@ export function mountSessionOrganizer(
     if (lastNativeSigByList.get(targetListEl) === nextSig) return;
     lastNativeSigByList.set(targetListEl, nextSig);
     targetListEl.replaceChildren();
+    if (scopeHint) {
+      targetListEl.appendChild(
+        createElement(doc, "p", "aui-organizer__native-scope", scopeHint),
+      );
+    }
     if (nativeRows.length === 0) {
       targetListEl.appendChild(
         createElement(
@@ -1384,6 +1425,30 @@ export function mountSessionOrganizer(
       });
       rowEl.append(titleSpan, meta, importBtn);
       targetListEl.appendChild(rowEl);
+    }
+    if (hasMoreNative && options.onLoadMoreNativeSessions) {
+      const moreNativeBtn = createElement(
+        doc,
+        "button",
+        "aui-btn aui-btn--ghost aui-organizer__native-more",
+        labels?.showMoreInGroup ?? "Show more",
+      );
+      moreNativeBtn.type = "button";
+      moreNativeBtn.disabled = loadingMoreNative;
+      moreNativeBtn.addEventListener("click", () => {
+        if (loadingMoreNative || !options.onLoadMoreNativeSessions) return;
+        loadingMoreNative = true;
+        renderNativeLists();
+        void Promise.resolve(options.onLoadMoreNativeSessions())
+          .catch((/** @type {unknown} */ err) => {
+            if (!bag.isDestroyed) reportActionError(err);
+          })
+          .finally(() => {
+            loadingMoreNative = false;
+            if (!bag.isDestroyed) renderNativeLists();
+          });
+      });
+      targetListEl.appendChild(moreNativeBtn);
     }
   };
 
@@ -1806,7 +1871,9 @@ export function mountSessionOrganizer(
     const allowSplitOpen =
       Boolean(options.onOpenInSplit) && row.canOpenInSplit !== false;
     const allowCopyId = options.copySessionId !== false;
-    const structuralSig = `${showArchived}|${allowSplitOpen}|${allowCopyId}|${Boolean(row.pinned)}|${Boolean(row.closable)}|${row.deletable !== false}|${row.renamable !== false}|${Boolean(row.subtitle && surface === "dialog")}`;
+    const canPinRow = row.pinnable !== false;
+    const canArchiveRow = row.archivable !== false;
+    const structuralSig = `${showArchived}|${allowSplitOpen}|${allowCopyId}|${Boolean(row.pinned)}|${Boolean(row.closable)}|${row.deletable !== false}|${row.renamable !== false}|${canPinRow}|${canArchiveRow}|${Boolean(row.subtitle && surface === "dialog")}`;
     const existing = cache.get(id);
     if (existing && existing.structuralSig === structuralSig) {
       syncCachedRow(existing, row, activeId, surface);
@@ -1874,13 +1941,33 @@ export function mountSessionOrganizer(
 
     if (allowCopyId) {
       const copyIdLabel = labels?.copySessionId ?? "Copy session ID";
+      const copiedLabel = labels?.copiedSessionId ?? "Session ID copied.";
       menuEntries.push({ id: "copy-id", label: copyIdLabel });
       menuActions.set("copy-id", () => {
         const targetId = cachedEntry.row.copyId?.trim() || id;
         void copyTextWithFallback(targetId, doc).then((copied) => {
-          if (!bag.isDestroyed) {
-            void options.onCopySessionId?.(id, targetId, copied);
+          if (bag.isDestroyed) return;
+          if (copied) {
+            liveStatusEl.textContent = "";
+            queueMicrotask(() => {
+              if (!bag.isDestroyed) liveStatusEl.textContent = copiedLabel;
+            });
+            const triggerBtn = cachedEntry.moreBtn;
+            if (triggerBtn) {
+              const prevAria =
+                triggerBtn.getAttribute("aria-label") ?? "More actions";
+              setButtonIcon(triggerBtn, "check", copiedLabel);
+              triggerBtn.dataset["copied"] = "true";
+              setTimeout(() => {
+                if (!bag.isDestroyed && triggerBtn.isConnected) {
+                  delete triggerBtn.dataset["copied"];
+                  setButtonIcon(triggerBtn, "more", prevAria);
+                  triggerBtn.title = prevAria;
+                }
+              }, 1400);
+            }
           }
+          void options.onCopySessionId?.(id, targetId, copied);
         });
       });
     }
@@ -1892,7 +1979,7 @@ export function mountSessionOrganizer(
       ? (labels?.restoreSession ?? "Restore session")
       : (labels?.archiveSession ?? "Archive session");
 
-    if (!showArchived && options.onTogglePin) {
+    if (!showArchived && options.onTogglePin && canPinRow) {
       const doPin = () =>
         runRowMutation(
           id,
@@ -1902,7 +1989,7 @@ export function mountSessionOrganizer(
       menuEntries.push({ id: "pin", label: pinLabel });
       menuActions.set("pin", doPin);
     }
-    if (options.onToggleArchive) {
+    if (options.onToggleArchive && canArchiveRow) {
       const doArchive = () =>
         runRowMutation(id, () => /** @type {(id: string, nextArchived: boolean) => void | Promise<void>} */ (options.onToggleArchive)(id, !showArchived), {
           focusAfter: true,
@@ -2040,7 +2127,7 @@ export function mountSessionOrganizer(
     }
 
     if (surface === "dialog") {
-      if (options.onToggleArchive) {
+      if (options.onToggleArchive && canArchiveRow) {
         const archiveBtn = createGhostButton(
           archiveLabel,
           () => menuActions.get("archive")?.(),
@@ -2050,7 +2137,7 @@ export function mountSessionOrganizer(
         archiveBtn.dataset["rowAction"] = "archive";
         controls.appendChild(archiveBtn);
       }
-      if (!showArchived && options.onTogglePin) {
+      if (!showArchived && options.onTogglePin && canPinRow) {
         const pinBtn = createGhostButton(
           pinLabel,
           () => menuActions.get("pin")?.(),
@@ -2655,6 +2742,7 @@ export function mountSessionOrganizer(
       bag.destroy();
       confirmDialogEl?.remove();
       dialog.remove();
+      liveStatusEl.remove();
       treeRoot?.remove();
       treeRowCache.clear();
       dialogRowCache.clear();

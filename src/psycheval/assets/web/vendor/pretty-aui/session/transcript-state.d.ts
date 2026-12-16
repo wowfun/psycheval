@@ -112,6 +112,7 @@ export interface SessionNoticeInput {
     readonly tone: "info" | "warn" | "error";
     readonly text: string;
     readonly turnId?: string;
+    readonly afterItemId?: string | null;
     readonly kind?: SessionNoticeKind;
     readonly origin?: "parent" | "ui";
     readonly requestId?: string;
