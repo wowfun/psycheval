@@ -9,8 +9,18 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const [input, mode, ...extra] = process.argv.slice(2);
+const web = fileURLToPath(new URL("../src/psycheval/assets/web", import.meta.url));
+const managed = ["ui", "styles", "vendor/pretty-aui"];
+const lockFile = new URL("./pretty-aui.lock.json", import.meta.url);
+if (input === "--check-installed" && !mode) {
+  const pin = JSON.parse(readFileSync(lockFile, "utf8"));
+  if (syncDigest(web, pin) !== pin.syncSha256) {
+    throw new Error("Installed pretty-aui files or CLI pin differ from the verified sync");
+  }
+  process.exit(0);
+}
 if (!input || input.startsWith("-") || extra.length || ![undefined, "--check", "--overwrite", "--print-pin"].includes(mode)) {
-  throw new Error("usage: pnpm run vendor:pretty-aui <pretty-aui.mjs> [--check | --overwrite | --print-pin]");
+  throw new Error("usage: pnpm run vendor:pretty-aui --check-installed | <pretty-aui.mjs> [--check | --overwrite | --print-pin]");
 }
 
 function* files(root, name, exclude = []) {
@@ -24,13 +34,17 @@ function* files(root, name, exclude = []) {
   } else throw new Error("Unexpected file or symlink in " + join(root, name));
 }
 
-function digest(root, paths) {
-  const hash = createHash("sha256");
+function digest(root, paths, prefix = "") {
+  const hash = createHash("sha256").update(prefix);
   for (const path of paths) {
     const data = readFileSync(join(root, path));
     hash.update(JSON.stringify([path, data.length])).update(data);
   }
   return hash.digest("hex");
+}
+
+function syncDigest(base, { version, sha256 }) {
+  return digest(base, managed.flatMap(path => [...files(base, path)]), JSON.stringify([version, sha256]));
 }
 
 const cli = realpathSync(input);
@@ -44,11 +58,9 @@ if (mode === "--print-pin") {
   console.log(JSON.stringify({ version, sha256 }, null, 2));
   process.exit(0);
 }
-const pin = JSON.parse(readFileSync(new URL("./pretty-aui.lock.json", import.meta.url), "utf8"));
+const pin = JSON.parse(readFileSync(lockFile, "utf8"));
 if (version !== pin.version || sha256 !== pin.sha256) throw new Error("pretty-aui version or SHA-256 mismatch");
 
-const web = fileURLToPath(new URL("../src/psycheval/assets/web", import.meta.url));
-const managed = ["ui", "styles", "vendor/pretty-aui"];
 const scratch = mkdtempSync(join(mode === "--check" ? tmpdir() : dirname(web), "peval-pretty-aui-"));
 const run = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd: scratch, stdio: "inherit" });
 
@@ -104,7 +116,12 @@ try {
   collectEntries(entries, web, files(web, "", managed));
   if (!entries.size) throw new Error("Missing pretty-aui entry points");
   run("vendor", "vendor/pretty-aui", "--entries", [...entries].sort().join(","));
+  const syncSha256 = syncDigest(scratch, pin);
   install();
+  if (syncSha256 !== pin.syncSha256) {
+    if (mode === "--check") throw new Error("pretty-aui sync digest differs from the lock file");
+    writeFileSync(lockFile, JSON.stringify({ ...pin, syncSha256 }, null, 2) + "\n");
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

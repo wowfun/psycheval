@@ -1,3 +1,5 @@
 # Keep the generated third-party bundle byte-for-byte identical to its package.
+src/psycheval/assets/web/ui/** text eol=lf
+src/psycheval/assets/web/styles/** text eol=lf
 src/psycheval/assets/web/vendor/pretty-aui/** -text -whitespace
 docs/user/peval/*.md text eol=lf

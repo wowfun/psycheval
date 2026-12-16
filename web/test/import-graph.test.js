@@ -86,6 +86,13 @@ test("Copilot ships only its connected recipes and omits trajectory and HTTP dep
   }
 });
 
+const vendorScript = fileURLToPath(new URL("../../scripts/vendor-pretty-aui.mjs", import.meta.url));
+
+test("installed Copilot recipes and runtime match the pinned sync without an upstream checkout", () => {
+  const result = spawnSync(process.execPath, [vendorScript, "--check-installed"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("vendor sync rejects a modified CLI before execution", t => {
   const dir = mkdtempSync(resolve(tmpdir(), "peval-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -96,8 +103,7 @@ test("vendor sync rejects a modified CLI before execution", t => {
   for (const name of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) writeFileSync(resolve(dir, name), "");
   const cli = resolve(dir, "bin/pretty-aui.mjs");
   writeFileSync(cli, 'throw new Error("CLI executed")');
-  const script = fileURLToPath(new URL("../../scripts/vendor-pretty-aui.mjs", import.meta.url));
-  const result = spawnSync(process.execPath, [script, cli, "--check"], {encoding: "utf8"});
+  const result = spawnSync(process.execPath, [vendorScript, cli, "--check"], {encoding: "utf8"});
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /SHA-256 mismatch/);
   assert.doesNotMatch(result.stderr, /CLI executed/);

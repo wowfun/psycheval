@@ -27,8 +27,16 @@ which generate `tokens.css`. The sync script verifies the CLI version and
 SHA-256 digest of its packaged code and assets against `scripts/pretty-aui.lock.json`
 before executing it. After inspecting upstream changes, use
 `node scripts/vendor-pretty-aui.mjs /path/to/package/bin/pretty-aui.mjs --print-pin`
-to obtain the replacement JSON without executing the CLI. Sync stages all
-three generated directories before replacing changed ones. Only the dialog
+to obtain the version and digest without executing the CLI. Record the source
+tarball or checkout in the lock file alongside those fields. For a modified
+checkout, identify the base commit and mark it modified. Reproducing that
+build requires the local changes as well.
+
+Sync stages all three generated directories before replacing changed ones.
+It records a SHA-256 digest covering the CLI pin and the installed files.
+The Node tests run `node scripts/vendor-pretty-aui.mjs --check-installed`
+offline to catch drift in either. Use `--check` with the trusted CLI to verify
+that it actually regenerates the same files. Only the dialog
 organizer is used, so the optional workbench layout stylesheet is omitted.
 Review recipe diffs before passing `--overwrite` to adopt upstream changes.
 
