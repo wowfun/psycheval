@@ -1,6 +1,6 @@
 import { esc, fmtMs, fmtNum, hasMetricValue, listValue, lower, stepMeta, t } from "./runtime.js";
 import { stepPreviewText } from "./trajectory-trace.js";
-import { metricExtra, timeGradientClass, timeGradientStyle, timeTitle, timingRatio } from "./analysis-metrics.js";
+import { metricExtra, stepTimingStats, timeGradientClass, timeGradientStyle, timeTitle, timingRatio } from "./analysis-metrics.js";
 import { bindCopyButton } from "./clipboard.js";
 import { renderMarkdown } from "./markdown.js";
 import { timingSource } from "./timing-source.js";
@@ -19,47 +19,51 @@ function valuePreview(value) {
 function renderStep(step, meta, timingStats, options = {}) {
   const sm = stepMeta(meta, step.step_id);
   const preview = stepPreviewText(step) || "(No Message)";
-  return `<details class="step" data-step="${esc(step.step_id)}"${options.open ? " open" : ""}><summary><div class="step-row"><span class="step-id">#${esc(step.step_id)}</span><span class="role ${esc(step.source)}">${esc(step.source)}</span><span class="preview">${esc(preview)}</span></div><div class="rail">${renderStepRail(step, sm, timingStats)}</div></summary><div class="step-body">${renderBlocks(step, sm, timingStats, options.childIds)}</div></details>`;
+  return `<details class="step" data-step="${esc(step.step_id)}"${options.open ? " open" : ""}><summary><div class="step-row"><span class="step-id">#${esc(step.step_id)}</span><span class="role ${esc(step.source)}">${esc(step.source)}</span><span class="preview">${esc(preview)}</span></div><div class="rail">${renderStepRail(step, sm, timingStats)}</div></summary></details>`;
 }
-function renderBlocks(step, meta, timingStats, childIds = new Set()) {
-  let html = "";
-  if (step.reasoning_content) html += block("Reasoning", step.reasoning_content, "reasoning-block");
-  const message = step.message;
-  if (message != null && (typeof message !== "string" || message.trim())) {
-    html += block(step.source === "system" ? "System Prompt" : "Message", message, "message-block");
+function createStepBody(step, meta, timingStats, childIds) {
+  const body = document.createElement("div");
+  body.className = "step-body";
+  for (const [title, value, cls] of [
+    ["Reasoning", step.reasoning_content, "reasoning-block"],
+    [step.source === "system" ? "System Prompt" : "Message", step.message, "message-block"],
+  ]) {
+    const content = valuePreview(value);
+    if (content.trim()) body.append(createBlock(title, cls, content, { markdown: typeof value === "string" }));
   }
-  html += renderStepActivityBlocks(step, meta, timingStats, childIds);
-  return html || `<p class="copy">No visible content.</p>`;
-}
-function renderStepActivityBlocks(step, meta, timingStats, childIds = new Set()) {
   const entries = [];
-  (step.tool_calls || []).forEach(tool => {
+  for (const tool of step.tool_calls || []) {
     const toolMeta = toolMetaFor(meta, tool.tool_call_id);
     entries.push({
       timestamp: blockTimestamp(toolMeta?.timestamp_ms),
       order: entries.length,
-      html: renderToolCallBlock(tool, toolMeta, timingStats),
+      block: createToolCallBlock(tool, toolMeta, timingStats),
     });
-  });
-  ((step.observation && step.observation.results) || []).forEach(observation => {
+  }
+  for (const observation of step.observation?.results || []) {
     const observationMeta = observationMetaFor(meta, observation.source_call_id);
     entries.push({
       timestamp: blockTimestamp(observationMeta?.timestamp_ms),
       order: entries.length,
-      html: renderObservationBlock(observation, observationMeta, childIds),
+      block: createObservationBlock(observation, observationMeta, childIds),
     });
-  });
-  return entries.sort(compareStepActivityBlocks).map(entry => entry.html).join("");
+  }
+  for (const entry of entries.sort(compareStepActivityBlocks)) body.append(entry.block);
+  if (!body.childElementCount) body.innerHTML = '<p class="copy">No visible content.</p>';
+  return body;
 }
-function renderToolCallBlock(tool, toolMeta, timingStats) {
+function createToolCallBlock(tool, toolMeta, timingStats) {
   const ratio = timingRatio(toolMeta?.execution_duration_ms, timingStats?.maxToolExecutionMs);
-  const content = valuePreview(tool.arguments || {});
-  return `<div class="block tool-block">${blockHeader("Tool Calls", content)}<p>${renderToolNameChip(tool, toolMeta, "", ratio)} <span class="muted">ID: ${esc(tool.tool_call_id || "-")}${toolMeta?.status ? ` / ${esc(toolMeta.status)}` : ""}${renderToolTiming(toolMeta)}</span></p><pre>${esc(content)}</pre></div>`;
+  return createBlock("Tool Calls", "tool-block", valuePreview(tool.arguments || {}), {
+    metadata: `<p>${renderToolNameChip(tool, toolMeta, "", ratio)} <span class="muted">ID: ${esc(tool.tool_call_id || "-")}${toolMeta?.status ? ` / ${esc(toolMeta.status)}` : ""}${renderToolTiming(toolMeta)}</span></p>`,
+  });
 }
-function renderObservationBlock(observation, observationMeta, childIds = new Set()) {
-  const children = (observation.subagent_trajectory_ref || []).filter(ref => childIds.has(ref.trajectory_id)).map(ref => `<button class="action-button" type="button" data-trajectory-id="${esc(ref.trajectory_id)}">${esc(t("view_subagent", "View subagent"))}</button>`).join("");
-  const content = valuePreview(observation.content);
-  return `<div class="block observation-block">${blockHeader("Observations", content, observationMeta?.tool_error ? "danger" : "")}<p class="muted">Result for: ${esc(observation.source_call_id || "-")}${observationMeta?.status ? ` / ${esc(observationMeta.status)}` : ""}</p><pre>${esc(content)}</pre>${children}</div>`;
+function createObservationBlock(observation, observationMeta, childIds = new Set()) {
+  return createBlock("Observations", "observation-block", valuePreview(observation.content), {
+    headingClass: observationMeta?.tool_error ? "danger" : "",
+    metadata: `<p class="muted">Result for: ${esc(observation.source_call_id || "-")}${observationMeta?.status ? ` / ${esc(observationMeta.status)}` : ""}</p>`,
+    children: (observation.subagent_trajectory_ref || []).filter(ref => childIds.has(ref.trajectory_id)).map(ref => `<button class="action-button" type="button" data-trajectory-id="${esc(ref.trajectory_id)}">${esc(t("view_subagent", "View subagent"))}</button>`).join(""),
+  });
 }
 function compareStepActivityBlocks(a, b) {
   if (a.timestamp !== null && b.timestamp !== null && a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
@@ -75,24 +79,15 @@ function blockHeader(title, content, headingClass = "") {
   const copyLabel = canCopy ? t("copy_block_content", "Copy block content") : t("no_block_content_to_copy", "No block content to copy");
   return `<div class="block-head"><h4 class="${esc(headingClass)}">${esc(title)}</h4><button class="block-copy" type="button" data-block-copy title="${esc(copyLabel)}" aria-label="${esc(`${copyLabel}: ${title}`)}" aria-live="polite"${canCopy ? "" : " disabled"}>${esc(t("copy", "Copy"))}</button></div>`;
 }
-function block(title, value, cls) {
-  const content = valuePreview(value);
-  const body = typeof value === "string"
-    ? `<div class="note-body">${renderMarkdown(content)}</div>`
+function createBlock(title, cls, content, { markdown = false, metadata = "", children = "", headingClass = "" } = {}) {
+  const card = document.createElement("div");
+  card.className = `block ${cls}`;
+  const body = markdown
+    ? `<div class="note-body">${renderMarkdown(content, { preserveLines: true, headingLevel: 5 })}</div>`
     : `<pre>${esc(content)}</pre>`;
-  return `<div class="block ${cls}">${blockHeader(title, content)}${body}</div>`;
-}
-function bindBlockCopyControls(target, steps) {
-  const stepsById = new Map(steps.map(step => [String(step.step_id), step]));
-  target.querySelectorAll("[data-block-copy]").forEach(button => {
-    const card = button.closest(".block");
-    const step = stepsById.get(card.closest(".step").dataset.step);
-    bindCopyButton(button, () => {
-      if (card.classList.contains("reasoning-block")) return step.reasoning_content;
-      if (card.classList.contains("message-block")) return valuePreview(step.message);
-      return card.querySelector(":scope > pre")?.textContent || "";
-    }, card.querySelector(".block-head h4").textContent);
-  });
+  card.innerHTML = blockHeader(title, content, headingClass) + metadata + body + children;
+  bindCopyButton(card.querySelector("[data-block-copy]"), () => content, title);
+  return card;
 }
 function fmtRailTokens(value) {
   if (!hasMetricValue(value)) return "-";
@@ -178,38 +173,52 @@ function stepTokenTotal(step) {
   const direct = metricExtra(metrics).usage?.total_tokens;
   return hasMetricValue(direct) ? Number(direct) : null;
 }
-function bindStepToggle(root = document, listSelector = "#step-list") {
+function mountSteps(root, trajectory, meta, { selectedStepId, onSelect } = {}) {
+  const steps = listValue(trajectory?.steps);
+  const childIds = new Set((trajectory?.subagent_trajectories || []).map(child => child.trajectory_id));
+  const timingStats = stepTimingStats(meta);
+  const list = root.querySelector("[data-detail-sidebar-step-list]");
+  list.insertAdjacentHTML("beforeend", steps.map(step =>
+    renderStep(step, meta, timingStats, { open: String(step.step_id) === selectedStepId })
+  ).join(""));
+  const rows = [...list.querySelectorAll(".step")];
   const button = root.querySelector("[data-step-action='toggle']");
-  if (!button) return;
-  const rows = () => Array.from(root.querySelectorAll(`${listSelector} .step`));
   function refresh() {
-    const allOpen = rows().length > 0 && rows().every(row => row.open);
+    const allOpen = rows.length > 0 && rows.every(row => row.open);
     button.textContent = allOpen ? t("collapse_all", "Collapse all") : t("expand_all", "Expand all");
-    button.setAttribute("aria-pressed", allOpen ? "true" : "false");
+    button.setAttribute("aria-pressed", String(allOpen));
   }
-  rows().forEach(row => row.addEventListener("toggle", refresh));
+  rows.forEach((row, index) => {
+    const step = steps[index];
+    function showBody() {
+      if (!row.open) return;
+      row.append(createStepBody(step, stepMeta(meta, step.step_id), timingStats, childIds));
+      row.removeEventListener("toggle", showBody);
+    }
+    row.addEventListener("toggle", showBody);
+    row.addEventListener("toggle", refresh);
+    row.querySelector("summary").addEventListener("click", event => {
+      if (!event.target.closest("button,a,input,select")) onSelect?.(row.open ? null : String(step.step_id));
+    });
+    showBody();
+  });
   button.addEventListener("click", () => {
-    const shouldOpen = !rows().every(row => row.open);
-    rows().forEach(row => { row.open = shouldOpen; });
+    const shouldOpen = !rows.every(row => row.open);
+    rows.forEach(row => { row.open = shouldOpen; });
     refresh();
   });
   refresh();
 }
 export {
-  bindBlockCopyControls,
-  bindStepToggle,
-  block,
+  createObservationBlock,
+  mountSteps,
   blockTimestamp,
   compareStepActivityBlocks,
   fmtRailTokens,
   observationMetaFor,
-  renderBlocks,
-  renderObservationBlock,
   renderStep,
-  renderStepActivityBlocks,
   renderStepRail,
   renderStepsHeader,
-  renderToolCallBlock,
   renderToolNameChip,
   renderToolTiming,
   stepTokenInfo,

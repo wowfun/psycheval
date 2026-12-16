@@ -283,7 +283,7 @@ summary.verification-verdict-heading { cursor:pointer; }
   min-height:0;
   overflow:visible;
 }
-.detail-sidebar-panel .block pre {
+.detail-sidebar-panel .block>:is(pre,.note-body) {
   min-height:0;
   max-height:min(42vh,420px);
   overflow:auto;

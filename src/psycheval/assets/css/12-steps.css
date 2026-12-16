@@ -276,6 +276,9 @@
 .block>p {
   margin:0 0 8px;
 }
+.block .note-body p {
+  white-space:pre-wrap;
+}
 .block .note-body :is(code,.note-code) {
   background:var(--surface);
 }

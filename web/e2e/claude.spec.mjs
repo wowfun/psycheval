@@ -172,9 +172,10 @@ test("Claude project selection imports one family and navigates children without
   await sidebar.getByRole("button", { name: "Parent agent" }).click();
   await expect(sidebar.locator("[data-trajectory-node][aria-current]")).toHaveAttribute("data-trajectory-id", "claude:root-session:agent:child-0");
   await expect(sidebar.locator('.step[data-step="2"]')).toHaveAttribute("open", "");
-  const reasoning = "- Check `child`\n- Compare **results**";
+  const reasoning = "- Check `child`" + "\n- Compare **results**".repeat(30);
   const message = [
-    "# Refreshed child evidence", "", "```text", `  ${"long-line".repeat(20)}`, "```", "",
+    "# Refreshed child evidence", "", "1. Check output", "    preserve indentation", "",
+    "```text", `  ${"long-line".repeat(20)}`, "```", "",
     "| Before | After |", "| --- | --- |", `| ${"before ".repeat(15)} | ${"after ".repeat(15)} |`,
   ].join("\n");
   await appendFile(join(project, "root-session/subagents/agent-child-0.jsonl"), `${JSON.stringify({
@@ -205,11 +206,15 @@ test("Claude project selection imports one family and navigates children without
   await sidebar.getByRole("tab", { name: "Trajectory", exact: true }).click();
   async function checkMarkdownStep(step) {
     await expect(step.locator(".reasoning-block li code")).toHaveText("child");
+    const reasoningBody = step.locator(".reasoning-block .note-body");
+    await expect(reasoningBody).toHaveCSS("overflow-y", "auto");
+    expect(await reasoningBody.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
     const heading = step.locator(".message-block .markdown-heading");
     await expect(heading).toHaveText("Refreshed child evidence");
     await expect(heading).toHaveCSS("text-transform", "none");
+    await expect(step.locator(".message-block p")).toHaveCSS("white-space", "pre-wrap");
     await expect(step.locator(".message-block .note-code")).toBeVisible();
-    await expect(step.locator(".message-block table")).toBeVisible();
+    await expect(step.locator('.message-block table th[scope="col"]')).toHaveText(["Before", "After"]);
     for (const [selector, raw] of [[".reasoning-block", reasoning], [".message-block", message]]) {
       await step.locator(`${selector} [data-block-copy]`).click();
       await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"))).toBe(raw);
@@ -220,6 +225,7 @@ test("Claude project selection imports one family and navigates children without
     await page.setViewportSize(viewport);
     await sidebar.locator('[data-trajectory-node][data-trajectory-id="claude:root-session"]').click();
     await expect(sidebar.locator(".step")).toHaveCount(62);
+    await expect(sidebar.locator(".step-body")).toHaveCount(0);
     const navigation = await sidebar.locator(".trajectory-navigation").boundingBox();
     const steps = await sidebar.locator("[data-detail-sidebar-step-list]").boundingBox();
     const heading = await sidebar.locator("#detail-sidebar-title").boundingBox();

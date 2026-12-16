@@ -1,8 +1,7 @@
 import { $, RENDER_OPTIONS, esc, homeDetail, listValue, renderComparisonPanels, state, t } from "./runtime.js";
 import { createCloseButton, canAnnotate } from "./shared.js";
-import { stepTimingStats } from "./analysis-metrics.js";
 import { renderIncompleteTrajectory, renderSelectedWarnings, renderTrialInfo } from "./analysis-selected.js";
-import { bindBlockCopyControls, bindStepToggle, renderStep, renderStepsHeader } from "./steps.js";
+import { mountSteps, renderStepsHeader } from "./steps.js";
 import { cancelTrialDetailRequest, catalogRowForSourceKey, sourceKeyForTrialKey } from "./serve-catalog.js";
 import { createVerificationBrowser } from "./verification-browser.js";
 import { renderVerificationSummary } from "./verification-formats.js";
@@ -189,7 +188,6 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   const detail = selectedTrajectoryDetail(root, rootMeta, selection.selectedTrajectory);
   const trial = detail.meta;
   const trajectory = detail.trajectory;
-  const childIds = new Set((trajectory?.subagent_trajectories || []).map(child => child.trajectory_id));
   const steps = listValue(trajectory?.steps);
   const selectedStepId = selection.selectedStep?.trialKey === trial.trial_key
     ? String(selection.selectedStep.stepId)
@@ -197,7 +195,7 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   if (selectedStepId && !steps.some(step => String(step?.step_id) === selectedStepId)) {
     selection.selectedStep = null;
   }
-  const timingStats = stepTimingStats(trial);
+  let stepsMounted = false;
   const task = renderDetailSidebarTask(rootMeta, prefix);
   const hasVerification = rootMeta.adapter === "harbor" || Boolean(rootMeta.imported_evaluation);
   const tabs = [];
@@ -232,7 +230,7 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
         <section id="${prefix}trial-panel-trajectory" role="tabpanel" aria-labelledby="${prefix}trial-tab-trajectory" data-trial-panel="trajectory" class="detail-sidebar-steps" data-detail-sidebar-steps ${sidebar.tab !== "trajectory" ? "hidden" : ""}>
           ${!hasVerification ? `<div data-trial-review-comments></div>` : ""}
           ${trial.detail_unavailable ? `<p class="copy">${esc(t("verification_trajectory_unavailable", "Trajectory unavailable; retained verification files remain accessible."))}</p>` : renderStepsHeader(trajectory, { headingId: prefix + "detail-sidebar-steps-title" })}
-          <div class="detail-sidebar-step-list" data-detail-sidebar-step-list>${renderIncompleteTrajectory(trajectory)}${renderSelectedWarnings(trial)}${steps.map(step => renderStep(step, trial, timingStats, { open: String(step?.step_id) === selectedStepId, childIds })).join("")}</div>
+          <div class="detail-sidebar-step-list" data-detail-sidebar-step-list>${renderIncompleteTrajectory(trajectory)}${renderSelectedWarnings(trial)}</div>
         </section>
         <section id="${prefix}trial-panel-info" role="tabpanel" aria-labelledby="${prefix}trial-tab-info" data-trial-panel="info" class="trial-info" hidden>${renderTrialInfo(trajectory, rootMeta, detail.depth, trial, main ? selection.annotations : undefined)}</section>
         <section id="${prefix}trial-panel-timing" role="tabpanel" aria-labelledby="${prefix}trial-tab-timing" data-trial-panel="timing" hidden></section>
@@ -247,8 +245,6 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
   });
   sidebar.pendingOpener = null;
   sidebar.pendingOpenerSelector = null;
-  bindStepToggle(target, "[data-detail-sidebar-step-list]");
-  bindBlockCopyControls(target, steps);
   if (!main) bindServeSourceStateControls(target);
   target.querySelector("[data-open-main]")?.addEventListener("click", event => openTrialInMain(event.currentTarget, sidebar, root, rootMeta, sourceKey));
   function selectMainTrajectory(id, stepId) {
@@ -280,14 +276,6 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
     });
   }
   mountTrialReviewComments(target, sourceKey, sidebar);
-  target.querySelectorAll("[data-detail-sidebar-step-list] .step > summary").forEach(summary => {
-    summary.addEventListener("click", event => {
-      if (event.target.closest("button,a,input,select")) return;
-      const row = summary.parentElement;
-      selection.selectedStep = row.open ? null : { trialKey: selection.selectedTrial, stepId: String(row.dataset.step) };
-      if (!main) homeDetail.position({ step: selection.selectedStep?.stepId });
-    });
-  });
   const activate = (id, notify = true) => {
     if (id !== "timing") disposeTimingPanel(sidebar);
     sidebar.tab = id;
@@ -325,7 +313,16 @@ function renderTrialPanel(target, sidebar, selection, root, rootMeta, sourceKey,
       });
     }
     if (id === "task") bindDetailSidebarTaskBrowser(target, rootMeta, sidebar);
-    if (id === "trajectory") focusSelectedStep(target, selectedStepId);
+    if (id === "trajectory" && !trial.detail_unavailable) {
+      if (!stepsMounted) {
+        mountSteps(target, trajectory, trial, { selectedStepId, onSelect(stepId) {
+          selection.selectedStep = stepId ? { trialKey: selection.selectedTrial, stepId } : null;
+          if (!main) homeDetail.position({ step: selection.selectedStep?.stepId });
+        } });
+        stepsMounted = true;
+      }
+      focusSelectedStep(target, selectedStepId);
+    }
     if (!main && notify) homeDetail.position({ tab: id });
     if (!main) renderedDetail = { node: target.firstElementChild, state: detailRenderState() };
   };

@@ -215,14 +215,19 @@ step's message, without changing the selected trajectory. It copies the original
 message text (text blocks in order for multimodal messages), excluding reasoning
 and tool results. A missing or blank final Agent message disables the action;
 it does not fall back to an earlier response. Copy success or failure is visible.
-In both the Trial sidebar and the main reader, the Trajectory tab renders
-Reasoning and text messages (including System Prompt) as Markdown. Embedded HTML
-remains text. Each block's right-aligned Copy action copies the original body,
-preserving Markdown syntax, indentation and line breaks. Multimodal messages
-and other structured bodies display and copy as formatted JSON. Tool arguments
-and observations retain their plain-text or JSON presentation. Copy excludes
-block labels, tool metadata and navigation controls, and preserves the selected
-trajectory and step expansion state. Blank bodies disable Copy.
+In both the Trial sidebar and the main reader, the Trajectory tab loads step
+bodies on first expansion. Long bodies scroll within their blocks. Reasoning
+and text messages (including System Prompt) use a Markdown preview with
+headings, flat bullets, emphasis, code and tables. Paragraphs retain line
+breaks and indentation. Embedded HTML stays literal. Blank reasoning and
+messages are omitted. Tool arguments and observations use plain text or JSON.
+
+Each block's right-aligned Copy action copies the original body behind the
+preview, including Markdown syntax, whitespace and line endings. Multimodal
+messages and other structured bodies display and copy as formatted JSON.
+Copy excludes block labels, tool metadata and navigation controls, and
+preserves the selected trajectory and step expansion state. Empty observations
+have a disabled Copy action.
 Direct ATIF inspection projects portable runtime metadata for the complete
 embedded family through the same sidecar projector as workspace reads. Report
 inspection fills child metadata from ATIF while retaining existing sidecar

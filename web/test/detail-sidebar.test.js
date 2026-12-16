@@ -179,6 +179,14 @@ test("the selected Harbor trial renders the shared read-only browser at its curr
     calls.filter(path => path.endsWith("/files/steps%2Fcollect%2Finstruction.md")).length,
     1,
   );
+  assert.equal(steps.querySelectorAll(".step").length, 0);
+  sidebar.querySelector('[data-trial-tab="trajectory"]').click();
+  assert.equal(steps.querySelectorAll(".step").length, 2);
+  assert.equal(steps.querySelector(".step-body"), null);
+  const first = steps.querySelector(".step");
+  sidebar.querySelector('[data-trial-tab="info"]').click();
+  sidebar.querySelector('[data-trial-tab="trajectory"]').click();
+  assert.equal(steps.querySelector(".step"), first);
   assert.equal(steps.querySelectorAll(".step").length, 2);
   assert.equal(task.compareDocumentPosition(steps) & window.Node.DOCUMENT_POSITION_FOLLOWING, window.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.equal(document.querySelector("#trace #step-list"), null);

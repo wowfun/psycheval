@@ -7,8 +7,8 @@ function renderManualNote(row) {
     : "";
   return `<article class="manual-note">${meta}<div class="note-body">${renderMarkdown(row.markdown || "")}</div></article>`;
 }
-function renderMarkdown(markdown) {
-  const lines = String(markdown ?? "").split(/\r?\n/);
+function renderMarkdown(markdown, { preserveLines = false, headingLevel = 4 } = {}) {
+  const lines = String(markdown ?? "").split(/\r\n?|\n/);
   const out = [];
   let paragraph = [];
   let list = [];
@@ -16,7 +16,8 @@ function renderMarkdown(markdown) {
   let inCode = false;
   function flushParagraph() {
     if (paragraph.length) {
-      out.push(`<p>${inlineMarkdown(paragraph.join(" "))}</p>`);
+      const body = preserveLines ? paragraph.map(inlineMarkdown).join("\n") : inlineMarkdown(paragraph.join(" "));
+      out.push(`<p>${body}</p>`);
       paragraph = [];
     }
   }
@@ -67,7 +68,7 @@ function renderMarkdown(markdown) {
       flushParagraph();
       flushList();
       const rank = Math.min(3, Math.max(1, heading[1].length));
-      const tag = `h${rank + 3}`;
+      const tag = `h${Math.min(6, headingLevel + rank - 1)}`;
       out.push(`<${tag} class="markdown-heading markdown-heading-${rank}">${inlineMarkdown(heading[2])}</${tag}>`);
       continue;
     }
@@ -77,7 +78,8 @@ function renderMarkdown(markdown) {
       list.push(bullet[1]);
       continue;
     }
-    paragraph.push(line.trim());
+    flushList();
+    paragraph.push(preserveLines ? line : line.trim());
   }
   flushParagraph();
   flushList();
@@ -151,7 +153,7 @@ function normalizedMarkdownTableRow(row, width) {
 }
 function renderMarkdownTableCell(tag, value, alignment) {
   const classAttr = alignment ? ` class="align-${alignment}"` : "";
-  return `<${tag}${classAttr}>${inlineMarkdown(value)}</${tag}>`;
+  return `<${tag}${tag === "th" ? ' scope="col"' : ""}${classAttr}>${inlineMarkdown(value)}</${tag}>`;
 }
 function inlineMarkdown(value) {
   const parts = [];

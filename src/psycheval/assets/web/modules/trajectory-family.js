@@ -78,8 +78,10 @@ function bindTrajectoryNavigation(target, trajectory, meta, onSelect) {
     renderComparisonPanels();
     homeDetail.position({ trajectory: id, step: stepId ? String(stepId) : null, tab: state.detailSidebar.tab });
   };
-  target?.querySelectorAll("[data-trajectory-id]").forEach(button => {
-    button.addEventListener("click", () => {
+  target?.querySelectorAll(".trajectory-navigation, [data-detail-sidebar-step-list]").forEach(region => {
+    region.addEventListener("click", event => {
+      const button = event.target.closest("[data-trajectory-id]");
+      if (!button) return;
       const isTreeNode = button.hasAttribute("data-trajectory-node");
       const scrollTop = button.closest(".trajectory-navigation")?.scrollTop || 0;
       select(button.dataset.trajectoryId, button.dataset.trajectoryStep, !isTreeNode);
