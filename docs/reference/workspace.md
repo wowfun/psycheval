@@ -689,12 +689,13 @@ includes nullable `timezone` and resolved `effective_timezone`; PATCH accepts a
 name or `null`, with the existing administrator, ETag and atomic-save rules.
 HTML bootstrap includes the effective timezone for every visitor.
 
-Leaderboard, Trial details, phase times, timeline cells and tooltips, and session
-import lists share this timezone. Full timestamps use
-`YYYY-MM-DD HH:mm:ss.SSS ±HH:mm`; timeline clocks retain milliseconds and include
-the offset. Missing values display `-`; invalid or timezone-less strings remain
-literal. Source data, sorting, durations, and JSON/XLSX export semantics do not
-change. Copilot chat timestamps are outside this setting.
+The workspace converts each timestamp to local time in the effective timezone
+using the offset in effect at that instant. Visible text, tooltips, and
+accessible labels omit the offset. Full timestamps use `YYYY-MM-DD HH:mm:ss.SSS`
+and timeline clocks use `HH:mm:ss.SSS`.
+Missing values display `-`. Invalid or timezone-less strings remain literal.
+The setting leaves source data, sorting, durations, JSON/XLSX exports, and
+Copilot chat timestamps unchanged.
 
 Saving updates time nodes in all loaded pages of the current document without
 reloading evaluation data or resetting navigation, filters, pagination, drafts,

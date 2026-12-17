@@ -20,8 +20,10 @@ test("server timezone updates loaded time surfaces without reloading data or dra
   expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("America/Los_Angeles");
   const config = await (await page.request.get(`${fixture.origin}/api/config`)).json();
   expect(config).toMatchObject({ timezone: null, effective_timezone: "Asia/Shanghai" });
-  await expect(page.locator("#leaderboard time").first()).toContainText("+08:00");
-  await page.locator('#leaderboard tbody tr').filter({ hasText: 'office-one' }).click();
+  const officeRow = tab => tab.locator("#leaderboard tbody tr").filter({ hasText: "office-one" });
+  const shanghaiTime = "2026-08-12 08:00:00.000";
+  await expect(officeRow(page).locator("time")).toHaveText(shanghaiTime);
+  await officeRow(page).click();
   await expect(page.locator("#detail-sidebar")).toBeVisible();
   await page.locator('#detail-sidebar [data-sidebar-close]').click();
   // Keep production-rendered timeline tooltip mounted to exercise immediate hint updates.
@@ -47,15 +49,16 @@ test("server timezone updates loaded time surfaces without reloading data or dra
   await expect(page.locator("[data-timezone-effective]")).toContainText("Asia/Shanghai");
   await source.locator('[name="db"]').fill("fixture.db");
   await source.locator("[data-session-inspect]").click();
-  await expect(source.locator("time")).toContainText("+08:00");
+  await expect(source.locator("time")).toHaveText("1970-01-01 08:00:01.000");
   const prompt = page.locator("[data-prompt-content]");
   await expect(prompt).toBeEnabled();
   await prompt.fill("unsaved timezone regression draft");
   const times = await page.locator("time[data-display-time]").count();
-  await expect(page.locator("#timezone-tooltip time")).toHaveCount(2);
+  await expect(page.locator("#timezone-tooltip time")).toHaveText(["08:00:01.000", "08:00:01.200"]);
   const otherDocument = await page.context().newPage();
   await otherDocument.goto(fixture.origin);
-  await expect(otherDocument.locator("#leaderboard time").first()).toContainText("+08:00");
+  const otherTime = officeRow(otherDocument).locator("time");
+  await expect(otherTime).toHaveText(shanghaiTime);
   let catalogReads = 0;
   page.on("request", request => { if (/\/api\/(catalog|details)/.test(request.url())) catalogReads++; });
   await chooseTimezone(page, "asia/kolkata");
@@ -69,22 +72,25 @@ test("server timezone updates loaded time surfaces without reloading data or dra
     return {
       query: JSON.stringify(state.catalogQuery),
       exported: xlsxTableRows([{ wall_start_ms: 1000, wall_end_ms: 1200 }], timelineDetailColumns({ active_total_ms: 200 })),
-      times: [...document.querySelectorAll("time[data-display-time]")].map(node => [node.textContent, node.title]),
+      times: [...document.querySelectorAll("time[data-display-time]")].map(node => ({
+        instant: node.dateTime, mode: node.dataset.displayTime, text: node.textContent, title: node.title,
+      })),
     };
   });
   expect(after.query).toBe(before.query);
   expect(after.exported).toEqual(before.exported);
   expect(after.times).toHaveLength(times);
-  for (const [text, title] of after.times) {
-    expect(text).toContain("+05:30");
-    expect(title).toContain("+05:30");
+  for (const { instant, mode, text, title } of after.times) {
+    const kolkata = new Date(Date.parse(instant) + 330 * 60_000).toISOString().slice(0, -1).replace("T", " ");
+    expect(text).toBe(mode === "clock" ? kolkata.slice(11) : kolkata);
+    expect(title).toBe(kolkata);
   }
   expect(catalogReads).toBe(0);
-  await expect(otherDocument.locator("#leaderboard time").first()).toContainText("+08:00");
+  await expect(otherTime).toHaveText(shanghaiTime);
   await otherDocument.reload();
-  await expect(otherDocument.locator("#leaderboard time").first()).toContainText("+05:30");
+  await expect(otherTime).toHaveText("2026-08-12 05:30:00.000");
   await otherDocument.close();
-  await expect(source.locator("time")).toContainText("+05:30");
+  await expect(source.locator("time")).toHaveText("1970-01-01 05:30:01.000");
   await page.screenshot({ path: ".local/timezone-settings.png" });
   await page.reload();
   await expect(page.locator("[data-timezone-name]")).toHaveValue("Asia/Kolkata");

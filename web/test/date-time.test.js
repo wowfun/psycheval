@@ -6,16 +6,18 @@ const browser = installBrowserDom('<script id="peval-render-options" type="appli
 const dates = await import("../../src/psycheval/assets/web/modules/date-time.js");
 test.after(() => browser.cleanup());
 
-test("bootstrap timezone and exact offsets including DST and milliseconds", () => {
-  assert.equal(dates.fmtDate(0), "1970-01-01 08:00:00.000 +08:00");
+test("display timezone applies the offset once and omits it from both timestamp formats", () => {
+  assert.equal(dates.fmtDate(0), "1970-01-01 08:00:00.000");
   const cases = [
-    ["UTC", "2026-01-01T23:45:06.007Z", "2026-01-01 23:45:06.007 +00:00"],
-    ["Asia/Shanghai", "2026-01-01T23:45:06.007Z", "2026-01-02 07:45:06.007 +08:00"],
-    ["Asia/Kolkata", "2026-01-01T23:45:06.123Z", "2026-01-02 05:15:06.123 +05:30"],
-    ["America/New_York", "2026-03-08T06:59:59.999Z", "2026-03-08 01:59:59.999 -05:00"],
-    ["America/New_York", "2026-03-08T07:00:00.000Z", "2026-03-08 03:00:00.000 -04:00"],
-    ["America/New_York", "2026-11-01T05:59:59.999Z", "2026-11-01 01:59:59.999 -04:00"],
-    ["America/New_York", "2026-11-01T06:00:00Z", "2026-11-01 01:00:00.000 -05:00"],
+    ["UTC", "2026-01-01T23:45:06.007Z", "2026-01-01 23:45:06.007"],
+    ["Asia/Shanghai", "2026-01-01T23:45:06.007Z", "2026-01-02 07:45:06.007"],
+    ["Asia/Shanghai", "2026-01-02T07:45:06.007+08:00", "2026-01-02 07:45:06.007"],
+    ["Asia/Kolkata", "2026-01-01T23:45:06.123Z", "2026-01-02 05:15:06.123"],
+    ["America/New_York", "2026-12-16T00:00:00Z", "2026-12-15 19:00:00.000"],
+    ["America/New_York", "2026-03-08T06:59:59.999Z", "2026-03-08 01:59:59.999"],
+    ["America/New_York", "2026-03-08T07:00:00.000Z", "2026-03-08 03:00:00.000"],
+    ["America/New_York", "2026-11-01T05:59:59.999Z", "2026-11-01 01:59:59.999"],
+    ["America/New_York", "2026-11-01T06:00:00Z", "2026-11-01 01:00:00.000"],
   ];
   for (const [zone, instant, expected] of cases) {
     dates.setDisplayTimezone(zone);
@@ -48,10 +50,12 @@ test("changing timezone updates existing times and hints without replacing draft
   assert.equal(input.value, "unsaved edit");
   assert.equal(root.querySelector("tr"), row);
   assert.equal(root.querySelector("time"), time);
-  assert.equal(time.textContent, "05:30:00.000 +05:30");
-  assert.equal(time.title, "1970-01-01 05:30:00.000 +05:30");
-  assert.equal(time.closest("td").title, "≈05:30:00.000 +05:30");
-  assert.equal(root.querySelector("section").textContent, "1970-01-01 05:30:00.000 +05:30");
+  assert.equal(time.dateTime, "1970-01-01T00:00:00.000Z");
+  assert.equal(time.textContent, "05:30:00.000");
+  assert.equal(time.title, "1970-01-01 05:30:00.000");
+  assert.equal(time.closest("td").title, "≈05:30:00.000");
+  assert.equal(time.closest("td").getAttribute("aria-label"), "≈05:30:00.000");
+  assert.equal(root.querySelector("section").textContent, "1970-01-01 05:30:00.000");
   assert.equal(dates.formatUtcDate(0), "1970-01-01T00:00:00.000Z");
   assert.equal(dates.formatUtcClock(0), "00:00:00.000Z");
 });

@@ -16,7 +16,7 @@ function timezoneFormatter(timezone) {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
-    hourCycle: "h23", timeZoneName: "longOffset",
+    hourCycle: "h23",
   });
 }
 let formatter = timezoneFormatter(RENDER_OPTIONS.effective_timezone || "UTC");
@@ -25,8 +25,7 @@ function formatDate(value, mode = "full") {
   const date = dateValue(value);
   if (!date) return unknownValue(value);
   const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
-  const offset = parts.timeZoneName === "GMT" ? "+00:00" : parts.timeZoneName.replace("GMT", "");
-  const clock = `${parts.hour}:${parts.minute}:${parts.second}.${parts.fractionalSecond} ${offset}`;
+  const clock = `${parts.hour}:${parts.minute}:${parts.second}.${parts.fractionalSecond}`;
   return mode === "clock" ? clock : `${parts.year}-${parts.month}-${parts.day} ${clock}`;
 }
 function fmtDate(value) { return formatDate(value); }

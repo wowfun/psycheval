@@ -56,6 +56,10 @@ test("unified table uses a right reader and retains independent drafts through s
   await manager.initializeReportManagerPage();
   assert.equal(document.querySelectorAll("[data-report-row]").length, 2);
   assert.deepEqual([...document.querySelectorAll(".report-library-grid th")].map(node => node.textContent), ["Report", "Format", "Associations", "Updated"]);
+  const updated = document.querySelector('[data-report-row] td[data-table-column-key="updated_at_ms"]');
+  assert.equal(updated.textContent, "1970-01-01 00:00:01.000");
+  assert.equal(updated.title, updated.textContent);
+  assert.equal(updated.getAttribute("aria-label"), updated.textContent);
   assert.doesNotMatch(document.querySelector("[data-report-toolbar]").textContent, /Source type|Evaluation reports|Imported reports/);
   assert.equal(new URL(requests.at(-1).path, "http://localhost").searchParams.has("origin"), false);
   document.querySelector('[data-report-select="package:first"]').click();

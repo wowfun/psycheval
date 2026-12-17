@@ -1,12 +1,11 @@
 // @ts-check
 import { renderDataTable, bindTableDetailAction, bindTableRowActivation } from "./data-tables.js";
 import { beginFeedback } from "./action-feedback.js";
-import { renderDateTime } from "./date-time.js";
 import { serveApi } from "./http.js";
 import { acceptReport, bindingId, completeSave, draftChanged, editBinding, reportBindingsChanged, reportLibraryStore as store } from "./report-library-store.js";
 import { createReportTargetPicker } from "./report-target-picker.js";
 import { createSidebarController } from "./sidebar.js";
-import { createCloseButton, adminMode, esc, t } from "./shared.js";
+import { createCloseButton, adminMode, esc, fmtDate, t } from "./shared.js";
 import { RENDER_OPTIONS } from "../app/render-options.js";
 import { workspaceLocationChanged } from "../app/workspace-runtime.js";
 
@@ -189,7 +188,7 @@ function renderReportManagerPage() {
     { key: "title", label: t("report_name", "Report"), value: report => report.title, html: report => `<button class="report-inventory-select" type="button" data-report-select="${esc(report.report_ref)}">${esc(report.title)}</button>${report.archived ? ` <span class="report-archived">${esc(t("report_state_archived", "Archived"))}</span>` : ""}` },
     { key: "format", label: t("report_format", "Format"), value: report => report.format.toUpperCase() },
     { key: "associations", label: t("report_associations", "Associations"), value: report => report.associations.map(item => item.label).join(" · ") || t("report_unassociated", "Unassociated"), cellTitle: report => report.associations.map(item => `${kindLabel(item.kind)}: ${item.label}`).join("; ") },
-    { key: "updated_at_ms", label: t("report_updated", "Updated"), valueType: "datetime", value: report => report.updated_at_ms, html: report => renderDateTime(report.updated_at_ms) },
+    { key: "updated_at_ms", label: t("report_updated", "Updated"), valueType: "datetime", value: report => report.updated_at_ms, format: fmtDate },
   ];
   inventory.innerHTML = renderDataTable({ tableId: "reports", tableClass: "report-library-grid", columns, rows: store.items,
     rowKey: report => report.report_ref, rowClass: report => `clickable-row ${report.report_ref === store.activeRef ? "selected-row" : ""}`,

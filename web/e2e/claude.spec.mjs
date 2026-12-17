@@ -90,7 +90,7 @@ test("Claude project selection imports one family and navigates children without
     const time = picker.getByRole("row").filter({ hasText: session }).locator("time");
     await expect(time).toHaveAttribute("datetime", timestamp);
     await expect(time).toHaveAttribute("data-display-time", "full");
-    await expect(time).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} [+-]\d{2}:\d{2}$/);
+    await expect(time).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/);
   }
   await expect(picker.locator("[data-session-diagnostics] li")).toHaveCount(3);
   await expect(picker.locator("[data-session-diagnostics]")).toContainText("bad.jsonl");

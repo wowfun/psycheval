@@ -69,8 +69,9 @@ exclusion diagnostics. A sidechain record alone does not hide an otherwise main
 session. Listing streams each file without retaining its conversation content.
 One directory load reuses one listing for all selectors and concrete paths.
 `--list` and `--list-interactive` support session directories and
-databases. CLI and workspace session tables display the adapter's update time in
-UTC, or `-` when unknown. Claude uses its latest valid event timestamp; Psychevo
+databases. The CLI displays the adapter's update time in UTC. The workspace
+uses its [display timezone](workspace.md#display-timezone). Both show `-` when
+the time is unknown. Claude uses its latest valid event timestamp. Psychevo
 and OpenCode use their stored session update time, and Hermes uses its latest
 active message time, falling back to session end or start time.
 Repeatable `-s` accepts IDs and list indexes; `pN=ID` selects a session

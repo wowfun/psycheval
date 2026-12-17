@@ -151,7 +151,7 @@ test("approximate Last Turn End keeps its source hint and timezone-aware timesta
       dates.setDisplayTimezone("Asia/Shanghai");
       assert.match(root.querySelector("td").textContent, /≈/);
       assert.match(root.querySelector("td").textContent, /Approximate/);
-      assert.match(root.querySelector("time").textContent, /08:00:00/);
+      assert.equal(root.querySelector("time").textContent, "1970-01-01 08:00:00.000");
     }
     const exact = { finished_at_ms: 0, last_turn_finished_at_source: "trajectory" };
     root.innerHTML = `<table><tbody><tr>${tables.renderDataCell(exact, column)}</tr></tbody></table>`;
@@ -226,7 +226,7 @@ test("absolute timestamps share the configured timezone across Leaderboard, phas
   try {
     const instant = Date.parse("2026-08-12T00:00:02Z");
     const finishedAt = leaderboard.leaderboardColumns().find(column => column.key === "finished_at_ms");
-    assert.equal(tables.tableText({ finished_at_ms: instant }, finishedAt), "2026-08-12 00:00:02.000 +00:00");
+    assert.equal(tables.tableText({ finished_at_ms: instant }, finishedAt), "2026-08-12 00:00:02.000");
 
     const { renderPhaseTiming } = await import("../../src/psycheval/assets/web/modules/timeline-shell.js");
     const evidence = renderPhaseTiming({
@@ -245,12 +245,12 @@ test("absolute timestamps share the configured timezone across Leaderboard, phas
         },
       },
     });
-    assert.match(evidence.replace(/<[^>]+>/g, ""), /6\.0s2026-08-12 00:00:02\.000 \+00:00 → 2026-08-12 00:00:08\.000 \+00:00/);
+    assert.match(evidence.replace(/<[^>]+>/g, ""), /6\.0s2026-08-12 00:00:02\.000 → 2026-08-12 00:00:08\.000/);
     assert.match(evidence, /not-a-timestamp/);
 
     const start = timeline.timelineDetailColumns({ active_total_ms: 1 })
       .find(column => column.key === "wall_start_ms");
-    assert.equal(tables.tableText({ wall_start_ms: instant }, start), "00:00:02.000 +00:00");
+    assert.equal(tables.tableText({ wall_start_ms: instant }, start), "00:00:02.000");
   } finally {
     if (previousTimezone === undefined) delete process.env.TZ;
     else process.env.TZ = previousTimezone;

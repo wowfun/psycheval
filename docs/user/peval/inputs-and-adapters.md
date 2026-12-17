@@ -169,7 +169,8 @@ matching session. Existing paths take precedence over IDs; prefix a relative
 path with `./` to treat it as a path even when it does not exist. Editing the
 input or adapter clears the previous selection. Inspection shows excluded-file
 diagnostics alongside the selectable sessions.
-The session table shows update times in UTC to help identify recent activity.
+The session table shows update times in the workspace's
+[display timezone](../../reference/workspace.md#display-timezone).
 The selected root remains one evaluation source. When it has child trajectories,
 its detail view and sidebar provide tree navigation and links between parent tool
 results and children. Use **Copy** on the right of a tree row to copy that
