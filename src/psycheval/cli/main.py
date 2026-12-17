@@ -44,6 +44,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_cli_args(args: CliArgs) -> int:
     try:
+        if args.command == "view" and args.scenario == "dataset":
+            from psycheval.cli.dataset import run_view_dataset
+
+            return run_view_dataset(args)
         args = rewrite_trial_cell_path_args(args)
         if args.command == "init":
             from psycheval.workspace import run_init_command

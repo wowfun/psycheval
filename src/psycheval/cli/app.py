@@ -43,7 +43,9 @@ def make_app(*, help: str, add_completion: bool = False) -> typer.Typer:
 
 app = make_app(help=APP_HELP, add_completion=True)
 app.add_typer(make_judge_app(), name="judge")
-view_app = make_app(help="Render a peval-style report for a supported scenario.")
+view_app = make_app(
+    help="Render a report, inspect trajectories or query Dataset Tasks."
+)
 export_app = make_app(help="Export normalized data for a supported scenario.")
 import_app = make_app(help="Discover Trial importers and import workspace artifacts.")
 publish_app = make_app(help="Publish reviewed evaluation reports.")
@@ -226,6 +228,66 @@ def init_command(
             root=root,
             skill_dir=skill_values[0] if skill_values else None,
             json=json_output,
+        )
+    )
+
+
+@view_app.command(
+    "dataset",
+    help="Print the flattened Dataset Tasks table as JSON.",
+    epilog=(
+        "Filter and select by JSON key, including meta:<key> and item-meta:<key>. "
+        "Remote access reads PEVAL_REMOTE_URL, PEVAL_REMOTE_ANNOTATOR_USER_ID "
+        "and PEVAL_REMOTE_ANNOTATOR_PASSWORD from the workspace .env."
+    ),
+)
+def view_dataset(
+    root: RootOption = None,
+    remote: Annotated[
+        bool, typer.Option("--remote", help="Use the workbench in the workspace .env")
+    ] = False,
+    trust_env: Annotated[
+        bool,
+        typer.Option(
+            "--trust-env",
+            help="Use HTTPX proxy and certificate environment settings with --remote.",
+        ),
+    ] = False,
+    filters: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--filter",
+            metavar="EXPR",
+            help="Require a match on this row, e.g. type=rubric or 'skill_count>=1'. Repeat for AND.",
+        ),
+    ] = None,
+    include: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--include",
+            metavar="KEYS",
+            help="Return only these comma-separated columns in order. Repeatable.",
+        ),
+    ] = None,
+    exclude: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exclude",
+            metavar="KEYS",
+            help="Remove comma-separated columns after --include. Repeatable.",
+        ),
+    ] = None,
+) -> None:
+    execute(
+        CliArgs(
+            command="view",
+            scenario="dataset",
+            root=root,
+            remote=remote,
+            trust_env=trust_env,
+            filters=many(filters) or (),
+            include=many(include) or (),
+            exclude=many(exclude) or (),
         )
     )
 
@@ -574,7 +636,7 @@ def publish_evaluation_report(
 app.add_typer(
     view_app,
     name="view",
-    short_help="Render a report",
+    short_help="Render a report, inspect trajectories or query Dataset Tasks",
 )
 app.add_typer(
     export_app,

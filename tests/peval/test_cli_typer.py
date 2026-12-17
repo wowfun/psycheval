@@ -29,7 +29,7 @@ class PevalTyperCliTests(unittest.TestCase):
         self.assertIn("--show-completion", root_options)
 
         view = root.commands["view"]
-        self.assertEqual(set(view.commands), {"trajectory", "tr"})
+        self.assertEqual(set(view.commands), {"trajectory", "tr", "dataset"})
         self.assertFalse(view.commands["trajectory"].hidden)
         self.assertTrue(view.commands["tr"].hidden)
         self.assertEqual(
@@ -53,6 +53,8 @@ class PevalTyperCliTests(unittest.TestCase):
         for arguments, exit_code in (
             (["--help"], 0),
             (["view", "--help"], 0),
+            (["view", "dataset", "--help"], 0),
+            (["view", "dataset", "--filter"], 2),
             (["view", "trajectory", "--help"], 0),
             (["view", "tr", "--help"], 0),
             (["view", "tr", "--unknown"], 2),

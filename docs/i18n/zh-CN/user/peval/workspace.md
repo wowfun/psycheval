@@ -107,6 +107,34 @@ JSON 和 Excel 也保留来源信息。
 打开**筛选分组 → 均值**，选择 Reward，输入 `0.5<x<=1` 并按回车。跨 Dataset 有同名 Task 时，先在 Leaderboard
 按 Dataset 筛选。
 
+### 查询数据集任务
+
+在工作区内执行命令，或指定工作区根目录，即可导出平铺评分项的 Tasks 表。
+用引号包住每个筛选条件，避免 Shell 解释比较符号。
+
+```console
+peval view dataset -r .local/evaluation
+peval view dataset --filter 'dataset=pbench' --filter 'type=rubric' --include task,id,question
+peval view dataset --filter 'tags=Excel' --filter '1<=input_file_count<5' --exclude instruction
+```
+
+查询远程工作台时，将工作台地址和标注人员凭据写入本地工作区的 `.env`。
+妥善保管该文件，不要提交到版本库。建议使用 HTTPS 或加密隧道。
+直接使用 HTTP 会明文传输密码和会话 Cookie。
+
+```dotenv
+PEVAL_REMOTE_URL=https://peval.example.com
+PEVAL_REMOTE_ANNOTATOR_USER_ID=reviewer
+PEVAL_REMOTE_ANNOTATOR_PASSWORD='replace-with-remote-password'
+```
+
+```console
+peval view dataset --remote --filter 'meta:负责人=reviewer' --include 'task,id,item-meta:状态'
+```
+
+如果访问工作台需要使用 Shell 环境变量中配置的代理或私有 CA 证书，在远程查询命令中加上 `--trust-env`。
+筛选语法和输出格式见 [Dataset 查询契约](../../../../reference/cli.md#dataset-queries)。
+
 ### 其他工作区配置
 
 同一份文件可以配置 Psycheval CLI 与 Harbor host execution：

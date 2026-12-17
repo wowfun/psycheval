@@ -45,12 +45,12 @@ from psycheval.harbor.tasks import (
     load_harbor_task_config,
     select_publishable_task_files,
 )
-from psycheval.serve.media_preview import (
+from psycheval.serve.task_metadata_writer import update_task_toml_metadata
+from psycheval.state.media_types import (
     PREVIEW_MAX_BYTES,
     RASTER_IMAGE_TYPES,
     preview_kind_for_suffix,
 )
-from psycheval.serve.task_metadata_writer import update_task_toml_metadata
 from psycheval.state.task_catalog import TaskCatalog
 
 TEXT_EDIT_LIMIT = 2 * 1024 * 1024
@@ -126,6 +126,30 @@ class HarborWorkspace:
             "revision": config_revision(self.config_path),
             "datasets": [self._dataset_summary(item) for item in datasets],
         }
+
+    @classmethod
+    def scan_task_table(cls, dataset: HarborDataset) -> dict[str, Any]:
+        """Read only table facts, with a single consistency check per Dataset."""
+        _assert_safe_directory(Path(dataset.path), Path(dataset.path))
+        resolved = cls._resolve_registration(dataset)
+        root = resolved.task_root
+        before = _tree_metadata_revision(root)
+        paths = (
+            [root / name for name in resolved.task_names]
+            if resolved.read_only
+            else cls._task_dirs(root)
+        )
+        tasks = []
+        for path in paths:
+            facts = cls._read_task_scoring(dataset, path)
+            resources = cls._read_task_resources(dataset, path, resolved)
+            resources.pop("resources", None)
+            tasks.append({"directory": path.name, **facts, **resources})
+        if before != _tree_metadata_revision(root):
+            raise HarborWorkspaceError(
+                "Task changed while its inventory was being inspected"
+            )
+        return {"id": dataset.id, "tasks": tasks}
 
     def create_dataset(
         self,
@@ -1050,30 +1074,7 @@ class HarborWorkspace:
                 else self._task_summary(task_dir, metadata_revision=resolved.read_only)
             )
             summary.update(self._task_scoring(dataset, task_dir))
-            tree = []
-            for path in _walk_tree(task_dir):
-                value = path.stat(follow_symlinks=False)
-                tree.append(
-                    {
-                        "path": path.relative_to(task_dir).as_posix(),
-                        "kind": "file" if stat.S_ISREG(value.st_mode) else "directory",
-                        "size": value.st_size,
-                    }
-                )
-
-            def read(path, limit):
-                _assert_safe_child(task_dir, path, allow_missing=False)
-                return _read_regular_file(path, limit=limit)
-
-            summary.update(
-                task_resource_inventory(
-                    task_dir,
-                    read_bytes=read,
-                    tree=tree,
-                    format=dataset.format,
-                    layout=resolved.manifest.get("layout"),
-                )
-            )
+            summary.update(self._read_task_resources(dataset, task_dir, resolved))
             return summary
 
         return self.task_catalog.project(
@@ -1089,11 +1090,45 @@ class HarborWorkspace:
             load=load,
         )
 
-    def _task_scoring(self, dataset: HarborDataset, task_dir: Path) -> dict[str, Any]:
+    @staticmethod
+    def _read_task_resources(dataset, task_dir, resolved):
+        tree = []
+        for path in _walk_tree(task_dir):
+            value = path.stat(follow_symlinks=False)
+            tree.append(
+                {
+                    "path": path.relative_to(task_dir).as_posix(),
+                    "kind": "file" if stat.S_ISREG(value.st_mode) else "directory",
+                    "size": value.st_size,
+                }
+            )
+
+        def read(path, limit):
+            _assert_safe_child(task_dir, path, allow_missing=False)
+            return _read_regular_file(path, limit=limit)
+
+        return task_resource_inventory(
+            task_dir,
+            read_bytes=read,
+            tree=tree,
+            format=dataset.format,
+            layout=resolved.manifest.get("layout"),
+        )
+
+    @staticmethod
+    def _read_task_scoring(dataset: HarborDataset, task_dir: Path) -> dict[str, Any]:
         def read(path: Path) -> bytes:
             _assert_safe_child(task_dir, path, allow_missing=True)
             return _read_regular_file(path, limit=SCORING_TEXT_LIMIT)
 
+        return task_scoring_inventory(
+            task_dir,
+            read_bytes=read,
+            format=dataset.format,
+            manual_rule_count=dataset.task_rule_counts.get(task_dir.name),
+        )
+
+    def _task_scoring(self, dataset: HarborDataset, task_dir: Path) -> dict[str, Any]:
         return self.task_catalog.project(
             (
                 "scoring",
@@ -1102,12 +1137,7 @@ class HarborWorkspace:
                 dataset.task_rule_counts.get(task_dir.name),
             ),
             signature=lambda: _tree_metadata_revision(task_dir),
-            load=lambda: task_scoring_inventory(
-                task_dir,
-                read_bytes=read,
-                format=dataset.format,
-                manual_rule_count=dataset.task_rule_counts.get(task_dir.name),
-            ),
+            load=lambda: self._read_task_scoring(dataset, task_dir),
         )
 
     def task_scoring(self, dataset_id: str, task: str) -> dict[str, Any]:
@@ -1353,8 +1383,15 @@ class HarborWorkspace:
         self._validate_dataset_directory(root)
         if self._fill_datasets is not None and dataset.id in self._fill_datasets:
             return self._fill_datasets[dataset.id]
+        resolved = self._resolve_registration(dataset)
+        if self._fill_datasets is not None:
+            self._fill_datasets[dataset.id] = resolved
+        return resolved
+
+    @staticmethod
+    def _resolve_registration(dataset: HarborDataset) -> ResolvedHarborDataset:
         try:
-            resolved = resolve_harbor_dataset(
+            return resolve_harbor_dataset(
                 dataset_id=dataset.id,
                 path=dataset.path,
                 format=dataset.format,
@@ -1363,14 +1400,11 @@ class HarborWorkspace:
         except HarborDatasetError as exc:
             raise HarborWorkspaceError(str(exc)) from exc
 
-        if self._fill_datasets is not None:
-            self._fill_datasets[dataset.id] = resolved
-        return resolved
-
     def _validate_dataset_directory(self, root: Path) -> None:
         _assert_safe_directory(root, root)
 
-    def _task_dirs(self, root: Path) -> list[Path]:
+    @staticmethod
+    def _task_dirs(root: Path) -> list[Path]:
         result: list[Path] = []
         with os.scandir(root) as entries:
             for entry in sorted(entries, key=lambda value: value.name.casefold()):

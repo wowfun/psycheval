@@ -122,6 +122,36 @@ To keep groups whose mean Reward exceeds 0.5 and is at most 1, open
 To separate identically named Tasks from different Datasets, filter the
 Leaderboard by Dataset first.
 
+### Query Dataset Tasks
+
+To export the flattened Tasks table from a shell, run the command in your
+workspace or specify its root. Quote each filter to protect shell operators.
+
+```console
+peval view dataset -r .local/evaluation
+peval view dataset --filter 'dataset=pbench' --filter 'type=rubric' --include task,id,question
+peval view dataset --filter 'tags=Excel' --filter '1<=input_file_count<5' --exclude instruction
+```
+
+To query another workbench, put its base URL and annotator credentials in
+your local workspace's `.env`. Keep this file private and out of version control.
+Prefer HTTPS or an encrypted tunnel. Plain HTTP exposes the password and session
+cookie in transit.
+
+```dotenv
+PEVAL_REMOTE_URL=https://peval.example.com
+PEVAL_REMOTE_ANNOTATOR_USER_ID=reviewer
+PEVAL_REMOTE_ANNOTATOR_PASSWORD='replace-with-remote-password'
+```
+
+```console
+peval view dataset --remote --filter 'meta:owner=reviewer' --include 'task,id,item-meta:status'
+```
+
+If your workbench requires a proxy or a private certificate authority configured
+in the shell, add `--trust-env` to the remote command.
+See [Dataset queries](../../reference/cli.md#dataset-queries) for filter syntax and output.
+
 ### Other workspace settings
 
 One file may configure both the CLI and Harbor host execution:

@@ -20,12 +20,13 @@ class WorkspacePaths:
     log_path: Path
 
 
-def resolve_workspace_root(explicit_root: str | None = None) -> Path:
-    if explicit_root:
-        return Path(explicit_root).expanduser().resolve()
-    env_root = os.environ.get(PEVAL_ROOT_ENV)
-    if env_root:
-        return Path(env_root).expanduser().resolve()
+def resolve_workspace_root(
+    explicit_root: str | None = None, *, require_initialized: bool = False
+) -> Path:
+    supplied = explicit_root or os.environ.get(PEVAL_ROOT_ENV)
+    if supplied:
+        root = Path(supplied).expanduser()
+        return ensure_workspace_root(root) if require_initialized else root.resolve()
     discovered = discover_workspace_root(Path.cwd())
     if discovered is not None:
         return discovered

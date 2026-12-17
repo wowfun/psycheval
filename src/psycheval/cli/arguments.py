@@ -8,6 +8,11 @@ class CliArgs:
     command: str
     scenario: str | None = None
     root: str | None = None
+    remote: bool = False
+    trust_env: bool = False
+    filters: tuple[str, ...] = ()
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
     skill_dir: str | None = None
     adapter: tuple[str, ...] | None = None
     platform: str | None = None

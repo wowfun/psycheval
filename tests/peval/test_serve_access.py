@@ -59,6 +59,22 @@ class ServePasswordDiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "regular file"):
                 resolve_admin_password(Path(tmp), environ={})
 
+    def test_workspace_dotenv_encoding_size_and_server_interpolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / ".env"
+            path.write_text(
+                "NAME=测试\nPEVAL_ADMIN_PASSWORD=${NAME}-password\n",
+                encoding="utf-8-sig",
+            )
+            self.assertEqual(resolve_admin_password(root, environ={}), "测试-password")
+            path.write_bytes(b"\xff")
+            with self.assertRaisesRegex(ValueError, "UTF-8"):
+                resolve_admin_password(root, environ={})
+            path.write_bytes(b"x" * (1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, "1 MiB"):
+                resolve_admin_password(root, environ={})
+
     def test_legacy_admin_password_variable_is_not_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(

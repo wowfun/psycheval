@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import math
 import os
 import secrets
@@ -12,6 +13,8 @@ from pathlib import Path
 from threading import Lock
 
 from dotenv import dotenv_values
+
+from psycheval.jobs.storage import open_regular
 
 ADMIN_PASSWORD_ENV = "PEVAL_ADMIN_PASSWORD"
 ANNOTATOR_PASSWORD_ENV = "PEVAL_ANNOTATOR_PASSWORD"
@@ -90,6 +93,32 @@ def validate_user_id(value: str | None) -> str:
     return normalized
 
 
+def read_workspace_dotenv(
+    workspace_root: str | Path, *, interpolate: bool
+) -> dict[str, str | None]:
+    """Read a bounded regular file, keeping caller-specific precedence separate."""
+    path = Path(workspace_root).expanduser() / ".env"
+    limit = 1024 * 1024
+    try:
+        with open_regular(path) as stream:
+            raw = stream.read(limit + 1)
+    except FileNotFoundError:
+        raise
+    except ValueError:
+        raise ValueError(
+            "workspace .env must be a regular file without links"
+        ) from None
+    except OSError:
+        raise ValueError("cannot read workspace .env") from None
+    if len(raw) > limit:
+        raise ValueError("workspace .env exceeds 1 MiB")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("workspace .env must be UTF-8") from None
+    return dotenv_values(stream=io.StringIO(text), interpolate=interpolate)
+
+
 def _resolve_env_password(
     workspace_root: str | Path,
     env_name: str,
@@ -101,15 +130,10 @@ def _resolve_env_password(
     if process_value:
         return process_value
 
-    env_path = Path(workspace_root).expanduser() / ".env"
-    if not env_path.exists():
-        return None
-    if env_path.is_symlink() or not env_path.is_file():
-        raise ValueError(f"workspace dotenv must be a regular file: {env_path}")
     try:
-        dotenv = dotenv_values(env_path, encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise ValueError(f"failed to read workspace dotenv: {env_path}") from exc
+        dotenv = read_workspace_dotenv(workspace_root, interpolate=True)
+    except FileNotFoundError:
+        return None
     file_value = dotenv.get(env_name)
     return file_value if isinstance(file_value, str) and file_value else None
 

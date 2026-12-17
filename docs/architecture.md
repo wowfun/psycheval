@@ -162,7 +162,14 @@ control configuration. The opt-in Host script verifier supplies that protocol
 only while Harbor executes verification. See the [Host contract](reference/harbor.md).
 
 The serve subtree owns one internal FastAPI application for the bundled browser
-UI. `run_serve_command` owns listener selection, the single-process runtime, and
+UI and the bundled `view dataset` CLI. The CLI uses the session and Dataset
+collection resources (including refresh status) remotely. It requires a
+complete published generation, Dataset identities and Task counts, Task and
+scoring-item records and column definitions. Additional response fields are
+ignored. Locally it uses the same safe scoring and resource readers with a
+before/after tree check, without building mutation revisions or a persistent
+catalog. `serve.task_rows` owns the shared comment join and export projections.
+`run_serve_command` owns listener selection, the single-process runtime, and
 shutdown through Uvicorn; the application borrows that runtime and does not own
 its lifecycle. The `/api` interface is not a public integration API and does not
 publish interactive API documentation or a generated client contract.

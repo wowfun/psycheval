@@ -992,7 +992,10 @@ Sign-in and sign-out actions become enabled after the workspace binds them.
 Without authentication passwords, only a local listener is allowed and requests
 act as `admin` (`user_id = "admin"`). A non-local bind requires
 `PEVAL_ADMIN_PASSWORD`, read first from the process and then from a regular
-non-symlink workspace `.env` file. Optional `PEVAL_ANNOTATOR_PASSWORD` (read with
+non-symlink workspace `.env` file. The workspace dotenv reader accepts UTF-8
+with an optional BOM up to 1 MiB. Server password settings support dotenv
+variable substitution. [Remote CLI settings](cli.md#dataset-queries) are literal.
+Optional `PEVAL_ANNOTATOR_PASSWORD` (read with
 the same precedence) enables annotator password login; annotators must supply a
 non-empty single-line `user_id` (at most 64 UTF-8 bytes without control
 characters; `"admin"` is reserved case-insensitively), which is bound to the

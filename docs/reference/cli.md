@@ -9,7 +9,7 @@ harnesses, which own Agent execution and Task scoring; see [Jobs](jobs.md).
 
 `psycheval.cli.main(argv) -> int` is the programmatic interface and
 `psycheval.cli.app` is its Typer application. The tool installation
-exposes the `peval` command with `init`, `view trajectory`, `publish
+exposes the `peval` command with `init`, `view trajectory`, `view dataset`, `publish
 evaluation-report`, `export trajectory`, `import analysis`, `import list`, `import trials`,
 and `serve`; `tr` is the trajectory alias.
 The `judge` command group inspects retained prompts, previews rubric drafts and
@@ -47,6 +47,56 @@ WorkBuddy configuration and official metrics use the Python
 [WorkBuddy interface](harbor.md#workbuddy-tasks). Applications run Harbor and
 associate its Jobs directory through the existing workspace mount controls.
 See the [Python workflow](../user/peval/inputs-and-adapters.md#workbuddy-with-harbor).
+
+## Dataset queries
+
+`peval view dataset [-r DIR] [--remote [--trust-env]] [--filter EXPR]... [--include KEYS]... [--exclude KEYS]...`
+prints a UTF-8 JSON array using the [flattened Tasks export](workspace.md#task-scoring-inventory).
+By default it returns every business column, including Task and scoring-item comments and
+both levels of custom columns. Column discovery covers the full inventory
+before filtering, independent of browser preferences. Rows follow Dataset,
+Task and scoring-item order. A Task without items contributes one row with
+empty item fields. An empty result is `[]`. Like the table, default output
+keeps all defined columns and discovers up to 64 populated keys at each
+level, prioritizing defined keys, then frequency and first occurrence.
+Explicit keys in filters or column selections can address any available
+metadata key, including ones outside that default selection.
+
+Use `--include` to return only the listed JSON keys in first-specified order.
+`--exclude` removes keys from that selection or from the default columns.
+Both options accept comma-separated keys and can be repeated. For all three
+options, use JSON string quoting for keys containing delimiters or quotes,
+as in `--include 'task,"meta:a,b"'` and `--filter '"meta:a,b"=yes'`.
+Filters can use any available column, even one omitted from the output.
+Unknown keys, empty names and selections leaving no columns are errors.
+
+Each repeated `--filter` must match the same row, even for the same column.
+Use the JSON key, including the original spelling in `meta:<key>` or
+`item-meta:<key>`. Double-quote a key containing comparison operators.
+
+- `column=value` matches case-sensitive text, a list member or a boolean
+  (`true` or `false`). For `task_comments` and `scoring_comments`, use
+  `commented` or `uncommented`.
+- Numbers support `=`, `!=`, `<`, `<=`, `>`, `>=` and ordered intervals such as
+  `1<=skill_count<5`.
+- `=null` and `!=null` test for JSON null and its absence. Use a JSON string
+  such as `"null"` to match literal text. Inferred read-only columns containing
+  complex metadata support only these two null checks.
+
+Local queries read the registered Dataset trees and check for concurrent
+changes without writing a catalog. For large inventories, `--remote` can reuse a running
+workbench's inventory. It reads
+`PEVAL_REMOTE_URL`, `PEVAL_REMOTE_ANNOTATOR_USER_ID` and
+`PEVAL_REMOTE_ANNOTATOR_PASSWORD` only from that workspace's
+[`.env` file](workspace.md#access-model). These values are literal, without environment substitution or
+process overrides, so the destination and credentials come from one workspace.
+The CLI signs in as an annotator, downloads the full inventory and filters
+it locally. It waits up to 30 seconds for an ongoing refresh. Use
+`--remote --trust-env` to opt into HTTPX's process proxy and certificate
+settings. This does not change where the CLI reads credentials.
+Invalid filters or column selections exit 2. Workspace, login, connection and inventory failures
+exit 1. Errors go to stderr without printing partial results.
+See the [workspace guide](../user/peval/workspace.md#query-dataset-tasks).
 
 ## Inputs and adapters
 
