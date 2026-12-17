@@ -32,6 +32,9 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   await expect(chat.getByText("消息、工具活动和计划会显示在这里。", { exact: true })).toBeVisible();
   await expect(chat.getByRole("button", { name: "新建会话" })).toBeVisible();
   await expect(chat.getByRole("button", { name: /^模式:/ })).toBeVisible();
+  await chat.locator("textarea").fill("文".repeat(262145));
+  await expect(chat.getByText("草稿超出长度限制（262145 / 262144），请缩短后再发送。")).toBeVisible();
+  await chat.locator("textarea").fill("");
   await chat.getByRole("button", { name: "提示词", exact:true }).click();
   await expect(chat.getByRole("menuitem").first()).toBeFocused();
   await expect(chat.getByRole("group", {name:"中文",exact:true}).getByRole("menuitem")).toHaveCount(4);
@@ -54,7 +57,8 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
     await tool.locator("summary").click();
   }
   const read = chat.locator('[data-tool-block="read"]');
-  await expect(read.locator("summary .aui-badge")).toHaveText("已完成");
+  await expect(read).toHaveAttribute("data-status", "completed");
+  await expect(toolTurn.locator(".aui-process-group > summary")).toContainText("已读取文件");
   await expect(read.getByRole("button", { name: "复制" })).toBeVisible();
   await read.getByRole("button", { name: "... 其余 2 行" }).click();
   await expect(read.getByRole("button", { name: "收起" })).toBeVisible();
@@ -77,6 +81,8 @@ test("Chinese workspace supplies complete visible ACP chat labels", async ({
   expect(actionBox?.width).toBeGreaterThanOrEqual(32);
   expect(actionBox?.height).toBeGreaterThanOrEqual(32);
   await actions.click();
+  await expect(dialog.getByRole("menuitem", {name: "复制会话 ID"})).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(
     dialog.getByRole("menuitem", { name: "置顶会话" }),
   ).toBeFocused();
@@ -94,6 +100,8 @@ test("permission defaults and form errors use the workspace language", async ({p
     const {acpState} = await import("/assets/peval/modules/acp-client.js");
     const {controller, activeKey:sessionKey} = acpState.mounted;
     const sessionId = controller.store.getSessionSnapshot(sessionKey).remoteSessionId;
+    controller.store.beginTurn({sessionKey, turnId:"cut"});
+    controller.store.settleTurn({sessionKey, turnId:"cut", status:"completed", stopReason:"max_tokens"});
     controller.store.beginTurn({sessionKey, turnId:"permission-turn", userText:"确认"});
     controller.store.registerInteraction({sessionKey, interaction: {
       sessionId, turnId:"permission-turn", id:"review-permission", type:"permission", title:"读取笔记", options:[],
@@ -104,6 +112,11 @@ test("permission defaults and form errors use the workspace language", async ({p
     }});
   });
   const permission = chat.getByRole("region").filter({has:page.getByRole("heading", {name:"读取笔记"})});
+  const ticks = chat.locator(".aui-turn-rail__tick");
+  await expect(ticks).toHaveCount(2);
+  await expect(ticks.first()).toHaveAttribute("data-turn-id", "cut");
+  await expect(ticks.last()).toHaveAttribute("data-status", "requires_action");
+  await expect(ticks.last()).toHaveAccessibleName(/需要操作/);
   await expect(permission.getByRole("button", {name:"允许", exact:true})).toBeVisible();
   await expect(permission.getByRole("button", {name:"拒绝", exact:true})).toBeVisible();
   await chat.getByRole("button", {name:"继续", exact:true}).click();
@@ -112,6 +125,17 @@ test("permission defaults and form errors use the workspace language", async ({p
   await expect(field).toHaveAccessibleDescription("必填");
   await permission.getByRole("button", {name:"拒绝", exact:true}).click();
   await expect(chat.locator(".aui-settled-qa__header .aui-badge")).toHaveText("已拒绝");
+  await page.evaluate(async () => {
+    const {acpState} = await import("/assets/peval/modules/acp-client.js");
+    const {controller, activeKey:sessionKey} = acpState.mounted;
+    const sessionId = controller.store.getSessionSnapshot(sessionKey).remoteSessionId;
+    controller.store.registerInteraction({sessionKey, interaction: {
+      sessionId, turnId:"permission-turn", id:"new-permission", type:"permission", title:"读取笔记", options:[],
+    }});
+  });
+  await permission.getByRole("button", {name:"允许", exact:true}).press("Escape");
+  await expect(chat).toBeVisible();
+  await expect(chat.locator(".aui-settled-qa__header .aui-badge")).toHaveText(["已拒绝", "已取消"]);
 });
 
 test("unknown saved preference keys do not insert a draft or overwrite retained models", async ({ page }) => {

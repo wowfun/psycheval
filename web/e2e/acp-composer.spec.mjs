@@ -5,6 +5,47 @@ let fixture;
 test.beforeAll(async () => { fixture = await startFixture({PEVAL_E2E_IMAGES: "1", PEVAL_E2E_MODEL_OPTIONS: "1", PEVAL_E2E_PAGED_SESSIONS:"1"}); });
 test.afterAll(async () => { await stopFixture(fixture); });
 
+test("Copilot slows progress rotation and stops arc animation under reduced motion", async ({page}) => {
+  await page.emulateMedia({reducedMotion: "no-preference"});
+  await page.goto(fixture.origin);
+  await page.getByRole("button", {name: "Copilot", exact: true}).click();
+  await page.evaluate(async () => {
+    const {createStateDot} = await import("/assets/peval/ui/state-dot.js");
+    const host = document.querySelector("[data-acp-chat]");
+    const spinner = document.createElement("span");
+    spinner.className = "aui-icon aui-icon--spinner";
+    const dot = createStateDot({state: "running", ariaLabel: "Working"}).element;
+    host.append(spinner, dot);
+  });
+  const dot = page.getByRole("img", {name: "Working", exact: true});
+  const rotor = dot.locator(".aui-state-dot__rotor");
+  const spinner = page.locator("[data-acp-chat] > .aui-icon--spinner");
+  await expect(rotor).toHaveCSS("animation-name", "aui-state-dot-rotate");
+  await expect(spinner).toHaveCSS("animation-name", "aui-icon-spin");
+  await page.emulateMedia({reducedMotion: "reduce"});
+  await expect(rotor).toBeVisible();
+  await expect(rotor).toHaveCSS("animation-duration", "3s");
+  await expect(rotor.locator(".aui-state-dot__arc").first()).toHaveCSS("animation-name", "none");
+  await expect(spinner).toHaveCSS("animation-duration", "2.4s");
+});
+
+test("an oversized Copilot draft stays editable and can be shortened before sending", async ({page}) => {
+  await page.goto(fixture.origin);
+  await page.getByRole("button", {name: "Copilot", exact: true}).click();
+  await page.getByRole("button", {name: "Connect", exact: true}).click();
+  const chat = page.locator("[data-acp-chat]");
+  const composer = chat.locator("textarea");
+  const send = chat.getByRole("button", {name: "Send", exact: true});
+  await expect(composer).toBeEnabled();
+  await composer.fill("x".repeat(262145));
+  await expect(send).toBeDisabled();
+  expect(await composer.evaluate(node => node.value.length)).toBe(262145);
+  await expect(chat.getByText(/Shorten it before sending/)).toBeVisible();
+  await composer.fill("Shortened");
+  await expect(send).toBeEnabled();
+  await expect(chat.getByText(/Shorten it before sending/)).toBeHidden();
+});
+
 test("Copilot sends queued prompts once in FIFO order and allows edits and removal", async ({page}) => {
   const sent = [];
   page.on("websocket", socket => socket.on("framesent", frame => {
@@ -22,8 +63,9 @@ test("Copilot sends queued prompts once in FIFO order and allows edits and remov
   });
   await composer.fill("Hold the running session");
   await composer.press("Enter");
-  await expect(queue).toBeVisible();
+  await expect(chat.getByRole("button", {name: "Stop", exact: true})).toBeEnabled();
   await composer.fill("First");
+  await expect(queue).toBeEnabled();
   await composer.press("Enter");
   await composer.fill("Cancel me");
   await queue.click();

@@ -1,12 +1,15 @@
 // @ts-check
 /**
+ * @typedef {import("../vendor/pretty-aui/session/composer.js").SessionKey} SessionKey
+ * @typedef {import("../vendor/pretty-aui/session/store.js").SessionStore} SessionStore
  * @typedef {import("../vendor/pretty-aui/session/interaction.js").ElicitationFieldValue} ElicitationFieldValue
  * @typedef {import("../vendor/pretty-aui/session/interaction.js").InteractionResolution} InteractionResolution
  * @typedef {import("../vendor/pretty-aui/session/interaction.js").PendingInteraction} PendingInteraction
  * @typedef {import("../vendor/pretty-aui/session/interaction.js").SettledInteractionItem} SettledInteractionItem
  */
+import { isComposingKeyEvent } from "../vendor/pretty-aui/core/dom.js";
 import { formatSettledOutcome } from "./interaction-outcome.js";
-import { REDACTED_SECRET_PLACEHOLDER, createElicitationFormModel, getInteractionRemainingMs, parseRecommendedLabel } from "../vendor/pretty-aui/session/interaction.js";
+import { REDACTED_SECRET_PLACEHOLDER, buildRecommendedUserInputDraft, createElicitationFormModel, getInteractionRemainingMs, parseRecommendedLabel, prepareUserInputSubmission } from "../vendor/pretty-aui/session/interaction.js";
 import { createMarkdownDomView } from "./code-block.js";
 
 /**
@@ -59,6 +62,62 @@ function el(
  */
 
 /**
+ * @param {Pick<CreateInteractionCardOptions, "doc" | "interaction" | "labels">} options
+ * @param {Pick< SessionStore, | "pauseInteractionTimer" | "resumeInteractionTimer" | "holdInteractionTimer" | "respondInteraction" >} store
+ * @param {SessionKey} sessionKey
+ * @param {string | undefined} [expectedTurnId]
+ * @returns {MountedInteractionCard}
+ */
+export function createSessionInteractionCard(
+  options,
+  store,
+  sessionKey,
+  expectedTurnId = options.interaction.turnId,
+) {
+  const { id: interactionId, registrationId } = options.interaction;
+  return createInteractionCard({
+    ...options,
+    onPauseTimer: () =>
+      store.pauseInteractionTimer(
+        sessionKey,
+        interactionId,
+        undefined,
+        registrationId,
+      ),
+    onResumeTimer: () =>
+      store.resumeInteractionTimer(
+        sessionKey,
+        interactionId,
+        undefined,
+        registrationId,
+      ),
+    onHoldTimer: () =>
+      store.holdInteractionTimer(sessionKey, interactionId, registrationId),
+    onResolve: (resolution) => {
+      try {
+        store.respondInteraction({
+          sessionKey,
+          interactionId,
+          resolution,
+          ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
+          ...(registrationId !== undefined
+            ? { expectedRegistrationId: registrationId }
+            : {}),
+        });
+      } catch (err) {
+        if (!(
+          err &&
+          typeof err === "object" &&
+          "code" in err &&
+          err.code === "STALE_INTERACTION"
+        ))
+          throw err;
+      }
+    },
+  });
+}
+
+/**
  * @param {CreateInteractionCardOptions} options
  * @returns {MountedInteractionCard}
  */
@@ -71,7 +130,10 @@ export function createInteractionCard(
   const buttons = [];
   /** @type {( | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement )[]} */
   const formControls = [];
+  /** @type {(() => void)[]} */
+  const wipeHooks = [];
   let locked = Boolean(interaction.submitting);
+  let destroyed = false;
   /** @type {(() => void) | undefined} */
   let pagerSync;
 
@@ -114,6 +176,7 @@ export function createInteractionCard(
     );
     b.type = "button";
     b.addEventListener("click", () => {
+      if (destroyed) return;
       if (!track || !locked) fn();
     });
     if (track) {
@@ -168,6 +231,7 @@ export function createInteractionCard(
         "ghost",
         labels?.takeTime ?? "Take time",
         () => {
+          if (destroyed) return;
           options.onHoldTimer?.();
           takeTimeButton.hidden = true;
           badge.textContent = labels?.timerPaused ?? "Paused";
@@ -179,6 +243,7 @@ export function createInteractionCard(
     }
     header.append(box);
     const tick = () => {
+      if (destroyed) return;
       if (holdButton) holdButton.hidden = Boolean(current.holdIndefinitely);
       const remainingMs = getInteractionRemainingMs(current);
       const next =
@@ -193,18 +258,21 @@ export function createInteractionCard(
     tick();
     const win = doc.defaultView ?? globalThis;
     const onInterval = () => {
-      if (!doc.hidden) tick();
+      if (!destroyed && !doc.hidden) tick();
     };
     const onVisibility = () => {
-      if (!doc.hidden) tick();
+      if (!destroyed && !doc.hidden) tick();
     };
     const intervalId = win.setInterval(onInterval, 500);
     doc.addEventListener("visibilitychange", onVisibility);
-    const pause = () => options.onPauseTimer?.();
+    const pause = () => {
+      if (!destroyed) options.onPauseTimer?.();
+    };
     /**
      * @param {FocusEvent} ev
      */
     const resume = (ev) => {
+      if (destroyed) return;
       if (!(
         ev.relatedTarget instanceof Node && card.contains(ev.relatedTarget)
       ))
@@ -276,7 +344,7 @@ export function createInteractionCard(
    * @param {InteractionResolution} res
    */
   const settle = (res) => {
-    if (!locked) {
+    if (!destroyed && !locked) {
       submitErrorEl.hidden = true;
       lock();
       onResolve(res);
@@ -293,6 +361,7 @@ export function createInteractionCard(
        * @param {PendingInteraction} next
        */
       update(next) {
+        if (destroyed) return;
         current = next;
         const title = next.type === "elicitation" ? next.message : next.title;
         if (titleEl.textContent !== title) titleEl.textContent = title;
@@ -310,8 +379,23 @@ export function createInteractionCard(
         refreshTimer?.();
       },
       destroy() {
-        stopTimer?.();
-        destroyPreview?.();
+        if (!destroyed) {
+          destroyed = true;
+          locked = true;
+          stopTimer?.();
+          destroyPreview?.();
+          for (const wipe of wipeHooks) wipe();
+          for (const c of formControls) {
+            c.disabled = true;
+            if ("value" in c && c.tagName !== "BUTTON") {
+              c.value = "";
+            }
+            if ("checked" in c) {
+              (/** @type {HTMLInputElement} */ (c)).checked = false;
+            }
+          }
+          for (const b of buttons) b.disabled = true;
+        }
         card.remove();
       },
     };
@@ -391,6 +475,7 @@ export function createInteractionCard(
             "default",
             labels?.rememberForSession ?? "Remember for session",
             () => {
+              if (destroyed || locked) return;
               lock();
               options.onRemember?.();
             },
@@ -408,12 +493,44 @@ export function createInteractionCard(
         settle({ type: "permission", decision: { outcome: "cancelled" } }),
       ),
     );
+    /**
+     * @param {KeyboardEvent} ev
+     */
+    const onPermissionKeydown = (ev) => {
+      if (
+        destroyed ||
+        locked ||
+        ev.key !== "Escape" ||
+        ev.defaultPrevented ||
+        isComposingKeyEvent(ev)
+      ) {
+        return;
+      }
+      const target = /** @type {Element | null} */ (ev.target);
+      const nested = target?.closest?.(
+        'dialog[open], [popover], [role="menu"], [role="listbox"]',
+      );
+      if (nested && card.contains(nested)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      settle({ type: "permission", decision: { outcome: "cancelled" } });
+    };
+    card.addEventListener("keydown", onPermissionKeydown);
+    wipeHooks.push(() =>
+      card.removeEventListener("keydown", onPermissionKeydown),
+    );
     return finishCard();
   }
 
   if (interaction.type === "user_input") {
     /** @type {Record<string, ElicitationFieldValue>} */
-    const answers = {};
+    const answers =
+      buildRecommendedUserInputDraft(interaction.questions);
+    /** @type {Array<{ readonly pageIdx: number; readonly isAnswered: () => boolean; readonly showError: () => void; readonly clearError: () => void; readonly focusControl: () => void; }>} */
+    const questionValidators = [];
+    wipeHooks.push(() => {
+      for (const k of Object.keys(answers)) delete answers[k];
+    });
     /** @type {HTMLElement[]} */
     const pages = [];
     const total = interaction.questions.length;
@@ -479,9 +596,15 @@ export function createInteractionCard(
       return input;
     };
 
-    for (const q of interaction.questions) {
+    for (let qIdx = 0; qIdx < interaction.questions.length; qIdx += 1) {
+      const q = /** @type {import("../vendor/pretty-aui/session/interaction.js").UserInputQuestionItem} */ (interaction.questions[qIdx]);
       const pageEl = el(doc, "div", "aui-interaction__field");
       pageEl.dataset["questionId"] = q.id;
+      const errEl = el(doc, "div", "aui-interaction__error");
+      errEl.id = nextId(doc, "aui-err");
+      errEl.setAttribute("role", "alert");
+      errEl.hidden = true;
+
       if (q.options?.length) {
         pageEl.append(
           el(doc, "div", "aui-interaction__question-label", q.question),
@@ -496,30 +619,77 @@ export function createInteractionCard(
           desc: o.description,
           ...parseRecommendedLabel(o.label),
         }));
-        const firstOpt = parsed.find((o) => o.isRecommended) ?? parsed[0];
-        /** @type {Set<string>} */
-        const sel = new Set(
-          multi
-            ? parsed.filter((o) => o.isRecommended).map((o) => o.raw)
-            : firstOpt
-              ? [firstOpt.raw]
-              : [],
-        );
+        /** @type {Set<number>} */
+        const sel = new Set();
+        if (!q.isSecret) {
+          if (multi) {
+            parsed.forEach((o, idx) => {
+              if (o.isRecommended) sel.add(idx);
+            });
+          } else {
+            const recIdx = parsed.findIndex((o) => o.isRecommended);
+            if (recIdx >= 0) sel.add(recIdx);
+          }
+        }
+        wipeHooks.push(() => sel.clear());
+
         /** @type {HTMLButtonElement[]} */
         const optBtns = [];
+        /** @type {HTMLInputElement | undefined} */
+        let otherInput;
+        const clearQuestionError = () => {
+          list.removeAttribute("aria-invalid");
+          list.removeAttribute("aria-describedby");
+          otherInput?.removeAttribute("aria-invalid");
+          otherInput?.removeAttribute("aria-describedby");
+          errEl.hidden = true;
+          errEl.textContent = "";
+        };
+
         const sync = () => {
-          answers[q.id] = multi ? [...sel] : ([...sel][0] ?? "");
-          for (const b of optBtns) {
-            const on = String(sel.has(b.dataset["optionValue"] ?? ""));
-            b.dataset["selected"] = on;
-            b.setAttribute(multi ? "aria-checked" : "aria-pressed", on);
+          const otherRaw = otherInput?.value ?? "";
+          const hasOther = otherRaw.trim().length > 0;
+          if (multi) {
+            const selectedValues = [...sel].map(
+              (idx) => /** @type {{ displayLabel: string; submitValue: string; isRecommended: boolean; raw: string; desc: string | undefined; }} */ (parsed[idx]).submitValue,
+            );
+            const merged = hasOther
+              ? [...selectedValues, otherRaw]
+              : selectedValues;
+            if (merged.length > 0) {
+              answers[q.id] = merged;
+            } else {
+              delete answers[q.id];
+            }
+            optBtns.forEach((b, idx) => {
+              const on = String(sel.has(idx));
+              b.dataset["selected"] = on;
+              b.setAttribute("aria-checked", on);
+            });
+          } else {
+            if (hasOther) {
+              answers[q.id] = otherRaw;
+            } else {
+              const firstIdx = [...sel][0];
+              if (firstIdx !== undefined) {
+                answers[q.id] = /** @type {{ displayLabel: string; submitValue: string; isRecommended: boolean; raw: string; desc: string | undefined; }} */ (parsed[firstIdx]).submitValue;
+              } else {
+                delete answers[q.id];
+              }
+            }
+            optBtns.forEach((b, idx) => {
+              const on = String(!hasOther && sel.has(idx));
+              b.dataset["selected"] = on;
+              b.setAttribute("aria-pressed", on);
+            });
           }
         };
-        for (const opt of parsed) {
+
+        parsed.forEach((opt, idx) => {
           const b = trackControl(el(doc, "button", "aui-interaction__option"));
           b.type = "button";
           if (multi) b.setAttribute("role", "checkbox");
-          b.dataset["optionValue"] = opt.raw;
+          b.dataset["optionValue"] = opt.submitValue;
           const wrap = el(doc, "span");
           wrap.append(el(doc, "span", undefined, opt.displayLabel));
           if (opt.desc)
@@ -538,43 +708,100 @@ export function createInteractionCard(
             b.append(recommendedBadge);
           }
           b.addEventListener("click", () => {
-            if (multi)
-              sel.has(opt.raw) ? sel.delete(opt.raw) : sel.add(opt.raw);
-            else {
+            if (destroyed || locked) return;
+            if (multi) {
+              if (sel.has(idx)) sel.delete(idx);
+              else sel.add(idx);
+            } else {
               sel.clear();
-              sel.add(opt.raw);
+              sel.add(idx);
+              if (otherInput && otherInput.value) {
+                otherInput.value = "";
+              }
             }
+            clearQuestionError();
             sync();
           });
           optBtns.push(b);
           list.append(b);
-        }
-        sync();
+        });
         pageEl.append(list);
 
         if (q.isOther) {
           const input = createTextInput(q.isSecret, q.placeholder ?? "Other…");
           input.setAttribute("aria-label", `${q.question} (other)`);
+          otherInput = input;
           input.addEventListener("input", () => {
-            if (input.value.trim()) {
-              answers[q.id] = input.value;
-            } else {
-              sync();
-            }
+            if (destroyed) return;
+            clearQuestionError();
+            sync();
           });
           pageEl.append(input);
         }
+        sync();
+        pageEl.append(errEl);
+
+        questionValidators.push({
+          pageIdx: qIdx,
+          isAnswered: () => {
+            const val = Object.hasOwn(answers, q.id)
+              ? answers[q.id]
+              : undefined;
+            if (multi) return Array.isArray(val) && val.length > 0;
+            return typeof val === "string" && val.trim().length > 0;
+          },
+          showError: () => {
+            list.setAttribute("aria-invalid", "true");
+            list.setAttribute("aria-describedby", errEl.id);
+            errEl.hidden = false;
+            errEl.textContent = labels?.required ?? "Required";
+          },
+          clearError: clearQuestionError,
+          focusControl: () => {
+            (optBtns[0] ?? otherInput)?.focus();
+          },
+        });
       } else {
         const wrap = el(doc, "label", "aui-interaction__field");
         const input = createTextInput(q.isSecret, q.placeholder);
+        const clearTextError = () => {
+          input.removeAttribute("aria-invalid");
+          input.removeAttribute("aria-describedby");
+          errEl.hidden = true;
+          errEl.textContent = "";
+        };
         input.addEventListener("input", () => {
-          answers[q.id] = input.value;
+          if (destroyed) return;
+          if (input.value.length > 0) {
+            answers[q.id] = input.value;
+          } else {
+            delete answers[q.id];
+          }
+          clearTextError();
         });
         wrap.append(
           el(doc, "span", "aui-interaction__question-label", q.question),
           input,
         );
-        pageEl.append(wrap);
+        pageEl.append(wrap, errEl);
+
+        questionValidators.push({
+          pageIdx: qIdx,
+          isAnswered: () => {
+            const val = Object.hasOwn(answers, q.id)
+              ? answers[q.id]
+              : undefined;
+            return typeof val === "string" && val.trim().length > 0;
+          },
+          showError: () => {
+            input.setAttribute("aria-invalid", "true");
+            input.setAttribute("aria-describedby", errEl.id);
+            errEl.hidden = false;
+            errEl.textContent = labels?.required ?? "Required";
+          },
+          clearError: clearTextError,
+          focusControl: () => input.focus(),
+        });
       }
       pages.push(pageEl);
       card.append(pageEl);
@@ -582,13 +809,34 @@ export function createInteractionCard(
     if (total > 1) show(0);
 
     actions.append(
-      createButton("primary", labels?.submit ?? "Submit", () =>
-        settle({ type: "user_input", answers }),
-      ),
+      createButton("primary", labels?.submit ?? "Submit", () => {
+        /** @type {(typeof questionValidators)[number] | undefined} */
+        let firstMissing;
+        for (const v of questionValidators) {
+          if (!v.isAnswered()) {
+            v.showError();
+            firstMissing ??= v;
+          } else {
+            v.clearError();
+          }
+        }
+        if (firstMissing) {
+          if (total > 1 && pageIndex !== firstMissing.pageIdx) {
+            show(firstMissing.pageIdx);
+          }
+          firstMissing.focusControl();
+          return;
+        }
+        settle({
+          type: "user_input",
+          answers: prepareUserInputSubmission(interaction.questions, answers),
+        });
+      }),
     );
     if (options.onCancelUserInput) {
       actions.append(
         createButton("default", labels?.cancel ?? "Cancel", () => {
+          if (destroyed || locked) return;
           lock();
           options.onCancelUserInput?.();
         }),
@@ -610,6 +858,14 @@ export function createInteractionCard(
     actions.append(a);
   } else {
     const model = createElicitationFormModel(interaction.requestedSchema);
+    wipeHooks.push(() => {
+      for (const f of model.fields) {
+        model.setValue(
+          f.id,
+          f.type === "string_array" ? [] : f.type === "boolean" ? false : "",
+        );
+      }
+    });
     /** @type {Map<string, { t: HTMLElement; e: HTMLElement; }>} */
     const fieldControls = new Map();
     /**

@@ -544,6 +544,8 @@ test("vendored ACP chat runs under the workspace CSP and keeps drawer state", as
   await expect(composer).toBeFocused();
   await expect(composer).toHaveCSS("outline-style", "none");
   await expect(composer).toHaveCSS("border-top-width", "0px");
+  await expect(composer).toHaveAttribute("rows", "1");
+  await expect(composer).toHaveCSS("min-block-size", "36px");
   await expect(chat.locator(".aui-turn-rail__tick:visible")).toHaveCount(2);
   await expect(page.locator("[data-acp-drawer]")).toHaveScreenshot(
     "acp-drawer.png",
@@ -738,7 +740,7 @@ test("structured Execute, Read, and Diff rows expose semantic cards and copies",
   const command = terminal.getByRole("group", {name:"Command", exact:true});
   const output = terminal.getByRole("group", {name:"Command output"});
   const copyOutput = terminal.getByRole("button", {name:"Copy"});
-  await expect(terminal).toContainText("/workspace");
+  await expect(command).toContainText("workspace $");
   await expect(command).toContainText("record 32");
   const records = Array.from({length:32}, (_, i) => `record ${String(i + 1).padStart(2, "0")}: ${"abcdefgh".repeat(14)}`);
   const expectedOutput = records.join("\n") + "\n";
@@ -757,9 +759,9 @@ test("structured Execute, Read, and Diff rows expose semantic cards and copies",
   expect(await output.evaluate(el => el.scrollTop)).toBe(0);
   await copyOutput.press("Tab");
   await expect(output).toBeFocused();
-  await output.hover();
-  await page.mouse.wheel(160, 0);
-  await expect.poll(() => output.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  expect(await output.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await output.press("Home");
+  await expect.poll(() => output.evaluate(el => el.scrollTop)).toBe(0);
   await output.press("End");
   await expect.poll(() => output.evaluate(atBottom)).toBe(true);
   expect(await command.evaluate(atBottom)).toBe(true);

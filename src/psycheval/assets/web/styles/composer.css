@@ -240,7 +240,7 @@
     flex-direction: column;
     gap: var(--aui-space-1);
     inline-size: max-content;
-    min-inline-size: min(8.5rem, calc(100vw - 2rem));
+    min-inline-size: 0;
     max-inline-size: min(26rem, calc(100vw - 2rem));
     max-block-size: min(24rem, 55dvh);
     padding: var(--aui-space-1);
@@ -251,7 +251,7 @@
   }
   .aui-composer__model-fields .aui-menu__item {
     inline-size: 100%;
-    gap: var(--aui-space-4);
+    gap: var(--aui-space-1);
     white-space: nowrap;
   }
   .aui-picker-value {
@@ -269,10 +269,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     margin-inline-end: auto;
-  }
-  .aui-picker-choices
-    .aui-menu__item:is([aria-checked], [aria-selected])::before {
-    content: none;
   }
   .aui-composer__model > button[aria-expanded="true"] > svg {
     transform: rotate(180deg);

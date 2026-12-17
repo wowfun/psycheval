@@ -5,6 +5,7 @@
  * @typedef {import("./model-picker.js").ModelPickerField} ModelPickerField
  * @typedef {import("../vendor/pretty-aui/core/dom.js").Destroyable} Destroyable
  * @typedef {import("../vendor/pretty-aui/session/composer.js").SessionKey} SessionKey
+ * @typedef {import("../vendor/pretty-aui/session/interaction.js").PendingInteraction} PendingInteraction
  * @typedef {import("../vendor/pretty-aui/session/process-groups.js").ProcessGroup} ProcessGroup
  * @typedef {import("../vendor/pretty-aui/session/process-groups.js").ProjectedTurn} ProjectedTurn
  * @typedef {import("../vendor/pretty-aui/session/process-groups.js").SessionTurnProjection} SessionTurnProjection
@@ -33,12 +34,12 @@ import { activityIcons, groupLabel, latestCompletedParagraphFirstLine } from "./
 import { createStreamScroller } from "../vendor/pretty-aui/core/scroll.js";
 import { bindCopyFeedback } from "./button.js";
 import { isModelConfigOption, mountModelPicker } from "./model-picker.js";
-import { DisposeBag, getOwnerDocument, trackInputModality } from "../vendor/pretty-aui/core/dom.js";
+import { DisposeBag, getOwnerDocument, reconcileChildren, trackInputModality } from "../vendor/pretty-aui/core/dom.js";
 import { bindMenuBehavior } from "../vendor/pretty-aui/core/overlays.js";
 import { createProcessProjectionCache, projectSessionTurns, reasoningDisplayText } from "../vendor/pretty-aui/session/process-groups.js";
 import { createMarkdownDomView } from "./code-block.js";
 import { mountComposer } from "./composer.js";
-import { createInteractionCard, createSettledInteractionCard } from "./interaction-card.js";
+import { createSessionInteractionCard, createSettledInteractionCard } from "./interaction-card.js";
 import { createIcon, setButtonIcon } from "./icons.js";
 import { mountStreamScroller } from "./stream-scroller.js";
 import { createTextShimmer } from "./text-shimmer.js";
@@ -50,7 +51,7 @@ import { mountTurnNavigator } from "./turn-navigator.js";
  */
 
 /**
- * @typedef {ActivityLabels & CodeBlockLabels & ToolCardLabels & InteractionCardLabels & ComposerLabels & { readonly newSession?: string; readonly resetSession?: string; readonly reconnect?: string; readonly sessionOptionPrefix?: string; readonly historyOmitted?: string; readonly emptyHeroTitle?: string; readonly emptyHeroSubtitle?: string; readonly turnSteps?: string; readonly conversationTurns?: string; readonly turnLabel?: (index: number) => string; readonly turnStarted?: string; readonly turnCompleted?: string; readonly turnCancelled?: string; readonly turnFailed?: string; readonly reasoning?: string; readonly jumpToLatest?: string; readonly searchModels?: string; readonly modelSettings?: string; readonly noMatchingModels?: string; readonly loadingModels?: string; readonly earlierNotices?: (count: number) => string; readonly turnCompletedIn?: (seconds: number) => string; readonly imageUnavailable?: string; readonly configLabel?: (cfg: { readonly id: string; readonly name: string; readonly category?: string; }) => string; readonly phaseLabel?: (phase: string) => string; readonly connectionLabel?: (phase: string) => string; readonly loadMoreOutput?: string; readonly loadingOutput?: string; }} ChatPanelLabels
+ * @typedef {ActivityLabels & CodeBlockLabels & ToolCardLabels & InteractionCardLabels & ComposerLabels & { readonly newSession?: string; readonly resetSession?: string; readonly reconnect?: string; readonly sessionOptionPrefix?: string; readonly historyOmitted?: string; readonly emptyHeroTitle?: string; readonly emptyHeroSubtitle?: string; readonly turnSteps?: string; readonly conversationTurns?: string; readonly pendingActionLabel?: string; readonly turnLabel?: (index: number) => string; readonly turnStarted?: string; readonly turnCompleted?: string; readonly turnCancelled?: string; readonly turnFailed?: string; readonly turnDeliveryUncertain?: string; readonly reasoning?: string; readonly jumpToLatest?: string; readonly searchModels?: string; readonly modelSettings?: string; readonly noMatchingModels?: string; readonly loadingModels?: string; readonly earlierNotices?: (count: number) => string; readonly turnCompletedIn?: (seconds: number) => string; readonly imageUnavailable?: string; readonly configLabel?: (cfg: { readonly id: string; readonly name: string; readonly category?: string; }) => string; readonly phaseLabel?: (phase: string) => string; readonly connectionLabel?: (phase: string) => string; readonly loadMoreOutput?: string; readonly loadingOutput?: string; }} ChatPanelLabels
  */
 
 /**
@@ -108,7 +109,7 @@ function createElement(
  */
 
 /**
- * @typedef {{ readonly root: HTMLDivElement; processButton?: HTMLButtonElement; processLabelEl?: HTMLSpanElement; loadMoreButton?: HTMLButtonElement; thinking?: HTMLDivElement; tail?: HTMLElement; outcome?: HTMLElement; closingText?: string; tailLabel?: string; tailTimestamp?: number | undefined; }} MountedTurn
+ * @typedef {{ readonly root: HTMLDivElement; processButton?: HTMLButtonElement; processLabelEl?: HTMLSpanElement; loadMoreButton?: HTMLButtonElement; loadMoreErrorBanner?: HTMLElement; thinking?: HTMLDivElement; tail?: HTMLElement; outcome?: HTMLElement; closingText?: string; tailLabel?: string; tailTimestamp?: number | undefined; lastTurnRef?: ProjectedTurn; lastWorkMode?: string; lastWaiting?: boolean; lastTruncOffset?: number | undefined; lastLoadBusy?: boolean; lastLoadError?: string | undefined; lastSettledSig?: string; }} MountedTurn
  */
 /**
  * @typedef {SessionSnapshot["configOptions"][number]} SessionConfigItem
@@ -126,21 +127,6 @@ function formatCompactAttachmentBytes(bytes) {
   if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
   if (bytes >= 1_024) return `${Math.max(1, Math.round(bytes / 1_024))} KB`;
   return `${bytes} B`;
-}
-
-// Insert surrounding controls without detaching stable, focused descendants.
-/**
- * @param {HTMLElement} parent
- * @param {HTMLElement[]} children
- * @returns {void}
- */
-function reconcileChildren(parent, children) {
-  for (const [index, child] of children.entries()) {
-    const current = parent.children.item(index);
-    if (child !== current) parent.insertBefore(child, current);
-  }
-  while (parent.children.length > children.length)
-    parent.lastElementChild?.remove();
 }
 
 /**
@@ -302,6 +288,7 @@ export function mountChatPanel(
 
   const scroller = mountStreamScroller({
     viewport: streamEl,
+    content: streamColumn,
     ...(labels?.jumpToLatest !== undefined
       ? { labels: { jumpToLatest: labels.jumpToLatest } }
       : {}),
@@ -313,6 +300,9 @@ export function mountChatPanel(
     viewport: streamEl,
     ...(labels?.conversationTurns
       ? { ariaLabel: labels.conversationTurns }
+      : {}),
+    ...(labels?.pendingActionLabel
+      ? { pendingActionLabel: labels.pendingActionLabel }
       : {}),
     ...(labels?.turnLabel ? { turnLabel: labels.turnLabel } : {}),
   });
@@ -427,11 +417,40 @@ export function mountChatPanel(
   const groupDoms = new Map();
   /** @type {Map<string, HTMLElement>} */
   const settledEls = new Map();
-  /** @type {Map<string, MountedInteractionCard>} */
+  /** @type {Map<string, { readonly registrationKey: string | PendingInteraction; readonly card: MountedInteractionCard; }>} */
   const interactionEls = new Map();
   /** @type {Set<string>} */
-  const loadingMoreTurnIds = new Set();
+  const loadingMoreTurnKeys = new Set();
+  /** @type {Map<string, string>} */
+  const loadMoreErrors = new Map();
   let prevInteractionCount = 0;
+  let sessionSwitchGeneration = 0;
+  let wasTurnActive = false;
+  // A fast turn can start and settle between two animation frames.
+  bag.add(
+    store.onLifecycle((event) => {
+      if (
+        event.type === "session_selected" ||
+        (event.type === "phase_changed" &&
+          event.connectionPhase !== "connected")
+      ) {
+        wasTurnActive = false;
+      } else if (
+        event.type === "turn_started" &&
+        event.sessionKey === currentSessionKey &&
+        event.sessionKey === store.activeSessionKey &&
+        store.connectionPhase === "connected"
+      ) {
+        wasTurnActive = true;
+      }
+    }),
+  );
+
+  /**
+ * @typedef {{ readonly sessionKey: SessionKey; readonly phase: string; readonly activeTurnId: string | null | undefined; readonly items: SessionSnapshot["items"]; readonly turns: SessionSnapshot["turns"]; readonly notices: SessionSnapshot["notices"]; readonly pendingInteractions: SessionSnapshot["pendingInteractions"]; readonly settledInteractions: SessionSnapshot["settledInteractions"]; readonly truncatedTurnOutputs: SessionSnapshot["truncatedTurnOutputs"]; readonly historyGap: unknown; readonly workDetailsMode: string; readonly isHero: boolean; readonly latestPlanEntries: Extract< SessionSnapshot["items"][number], { readonly kind: "plan" } >["entries"]; }} RenderedTranscriptInputs
+ */
+  /** @type {RenderedTranscriptInputs | null} */
+  let lastTranscriptInputs = null;
 
   const composerHeaderHost = createElement(doc, "div");
   const modeHost = createElement(doc, "div", "aui-composer__mode");
@@ -548,9 +567,11 @@ export function mountChatPanel(
     }
     groupDoms.clear();
     settledEls.clear();
-    for (const card of interactionEls.values()) card.destroy();
+    for (const entry of interactionEls.values()) entry.card.destroy();
     interactionEls.clear();
-    loadingMoreTurnIds.clear();
+    loadingMoreTurnKeys.clear();
+    loadMoreErrors.clear();
+    lastTranscriptInputs = null;
   };
 
   /** @type {readonly SessionSummarySnapshot[] | null} */
@@ -950,26 +971,56 @@ export function mountChatPanel(
           field.trigger.title = selectedChoice?.description
             ? `${displayValue} — ${selectedChoice.description}`
             : `${label}: ${displayValue}`;
-          field.menu.setAttribute("aria-label", label);
-          field.menu.replaceChildren(
-            ...choices.map((choice) => {
-              const itemBtn = createElement(
-                doc,
-                "button",
-                "aui-menu__item",
-                choice.name,
-              );
+          if (field.menu.getAttribute("aria-label") !== label) {
+            field.menu.setAttribute("aria-label", label);
+          }
+          /** @type {Map<string, HTMLButtonElement>} */
+          const existingById = new Map();
+          for (const child of Array.from(field.menu.children)) {
+            if (child.tagName === "BUTTON") {
+              const btn = /** @type {HTMLButtonElement} */ (child);
+              const val = btn.dataset["value"];
+              if (val !== undefined) existingById.set(val, btn);
+            }
+          }
+          const nextMenuItems = choices.map((choice) => {
+            let itemBtn = existingById.get(choice.id);
+            if (!itemBtn) {
+              itemBtn = createElement(doc, "button", "aui-menu__item");
               itemBtn.type = "button";
               itemBtn.dataset["value"] = choice.id;
               itemBtn.setAttribute("role", "menuitemradio");
-              itemBtn.setAttribute(
-                "aria-checked",
-                String(choice.id === String(effectiveValue)),
+              itemBtn.append(
+                createElement(doc, "span", "aui-menu__label", choice.name),
+                createIcon({ doc, name: "check", size: 14 }),
               );
-              if (choice.description) itemBtn.title = choice.description;
-              return itemBtn;
-            }),
-          );
+            } else {
+              const labelSpan =
+                /** @type {HTMLElement | null} */ (itemBtn.querySelector(".aui-menu__label"));
+              if (labelSpan) {
+                if (labelSpan.textContent !== choice.name) {
+                  labelSpan.textContent = choice.name;
+                }
+              } else {
+                itemBtn.replaceChildren(
+                  createElement(doc, "span", "aui-menu__label", choice.name),
+                  createIcon({ doc, name: "check", size: 14 }),
+                );
+              }
+            }
+            const checkedStr = String(choice.id === String(effectiveValue));
+            if (itemBtn.getAttribute("aria-checked") !== checkedStr) {
+              itemBtn.setAttribute("aria-checked", checkedStr);
+            }
+            const nextTitle = choice.description ?? "";
+            if (nextTitle) {
+              if (itemBtn.title !== nextTitle) itemBtn.title = nextTitle;
+            } else if (itemBtn.hasAttribute("title")) {
+              itemBtn.removeAttribute("title");
+            }
+            return itemBtn;
+          });
+          reconcileChildren(field.menu, nextMenuItems);
         } else if (field.input) {
           field.input.setAttribute("aria-label", label);
           if (field.caption) field.caption.data = label;
@@ -1582,6 +1633,13 @@ export function mountChatPanel(
   };
 
   /**
+   * @param {string | null | undefined} phase
+   * @returns {boolean}
+   */
+  const isTurnActivePhase = (phase) =>
+    phase === "starting" || phase === "running" || phase === "requires_action";
+
+  /**
    * @param {SessionSnapshot | null} session
    * @param {ConnectionPhase} connPhase
    * @param {readonly SessionSummarySnapshot[]} summaries
@@ -1601,6 +1659,7 @@ export function mountChatPanel(
     const switched = currentSessionKey !== (session?.sessionKey ?? null);
     const previousTurn = latestSessionSnapshot?.turns.at(-1);
     if (switched) {
+      sessionSwitchGeneration += 1;
       liveStatus.textContent = "";
       lastAnnouncedInteractionId = null;
       clearRenderedMaps();
@@ -1614,10 +1673,16 @@ export function mountChatPanel(
     reconnectBtn.hidden = !(options.onReconnect && connPhase === "error");
 
     if (!session) {
-      phaseBadge.textContent = labels?.connectionLabel
+      wasTurnActive = false;
+      const nextBadgeText = labels?.connectionLabel
         ? labels.connectionLabel(connPhase)
         : connPhase;
-      phaseBadge.dataset["status"] = connPhase;
+      if (phaseBadge.textContent !== nextBadgeText) {
+        phaseBadge.textContent = nextBadgeText;
+      }
+      if (phaseBadge.dataset["status"] !== connPhase) {
+        phaseBadge.dataset["status"] = connPhase;
+      }
       resetBtn.hidden = true;
       clearRenderedMaps();
       syncConfigControls(null);
@@ -1628,7 +1693,9 @@ export function mountChatPanel(
       earlierNoticesDetails.open = false;
       streamColumn.replaceChildren();
       emptyHero.hidden = false;
-      container.dataset["empty"] = "true";
+      if (container.dataset["empty"] !== "true") {
+        container.dataset["empty"] = "true";
+      }
       liveStatus.textContent = "";
       lastAnnouncedInteractionId = null;
       interactionsHost.replaceChildren();
@@ -1639,20 +1706,85 @@ export function mountChatPanel(
       return;
     }
 
+    const transitionedFromActiveTurnToIdle =
+      !switched &&
+      wasTurnActive &&
+      session.phase === "idle" &&
+      session.turns.at(-1)?.status !== "cancelled";
+    wasTurnActive =
+      connPhase === "connected" && isTurnActivePhase(session.phase);
+
     const connectionLost =
       connPhase === "error" || connPhase === "reconnecting";
-    phaseBadge.textContent = connectionLost
+    const nextBadgeText = connectionLost
       ? (labels?.connectionLabel?.(connPhase) ??
         DEFAULT_CONNECTION_LABELS[connPhase] ??
         connPhase)
       : (labels?.phaseLabel?.(session.phase) ??
         DEFAULT_PHASE_LABELS[session.phase] ??
         session.phase);
-    phaseBadge.dataset["status"] = connectionLost ? connPhase : session.phase;
-    resetBtn.hidden = !(
+    const nextBadgeStatus = connectionLost ? connPhase : session.phase;
+    if (phaseBadge.textContent !== nextBadgeText) {
+      phaseBadge.textContent = nextBadgeText;
+    }
+    if (phaseBadge.dataset["status"] !== nextBadgeStatus) {
+      phaseBadge.dataset["status"] = nextBadgeStatus;
+    }
+    const nextResetHidden = !(
       options.onResetSession &&
       (session.phase === "cancelling" || session.phase === "error")
     );
+    if (resetBtn.hidden !== nextResetHidden) {
+      resetBtn.hidden = nextResetHidden;
+    }
+
+    const work = presentation?.work ?? DEFAULT_WORK_DETAILS;
+    const historyGapRef = (
+      /** @type {SessionSnapshot & { readonly historyGap?: unknown }} */ (session)
+    ).historyGap;
+    const transcriptUnchanged =
+      !switched &&
+      lastTranscriptInputs !== null &&
+      (!dirtyItems || dirtyItems.size === 0) &&
+      lastTranscriptInputs.sessionKey === session.sessionKey &&
+      lastTranscriptInputs.phase === session.phase &&
+      lastTranscriptInputs.activeTurnId === session.activeTurnId &&
+      lastTranscriptInputs.items === session.items &&
+      lastTranscriptInputs.turns === session.turns &&
+      lastTranscriptInputs.notices === session.notices &&
+      lastTranscriptInputs.pendingInteractions ===
+        session.pendingInteractions &&
+      lastTranscriptInputs.settledInteractions ===
+        session.settledInteractions &&
+      lastTranscriptInputs.truncatedTurnOutputs ===
+        session.truncatedTurnOutputs &&
+      lastTranscriptInputs.historyGap === historyGapRef &&
+      lastTranscriptInputs.workDetailsMode === work.id;
+
+    if (transcriptUnchanged && lastTranscriptInputs) {
+      if (!dirtyItems || sessionChromeDirty) {
+        syncConfigControls(session);
+      }
+      const activeAgentOpt = session.configOptions.find(isAgentConfigOption);
+      composer.sync(session.composer, session.phase, {
+        hero: lastTranscriptInputs.isHero,
+        canSend: !connectionLost,
+        canSteer: Boolean(session.canSteer),
+        activeTurnId: session.activeTurnId,
+        workspaceKey: session.cwd ?? "",
+        agentId:
+          activeAgentOpt !== undefined
+            ? String(activeAgentOpt.currentValue)
+            : "",
+        commands: session.commands,
+        planEntries: lastTranscriptInputs.latestPlanEntries,
+        ...(session.usage !== undefined ? { usage: session.usage } : {}),
+        ...(session.contextOccupancy !== undefined
+          ? { contextOccupancy: session.contextOccupancy }
+          : {}),
+      });
+      return;
+    }
 
     if (!dirtyItems || sessionChromeDirty) {
       syncConfigControls(session);
@@ -1660,12 +1792,16 @@ export function mountChatPanel(
     }
 
     const projection = projectSessionTurns(session, projectionCache);
+    const displayTurns = projection.turns;
     const isHero =
       session.items.length === 0 &&
-      projection.turns.length === 0 &&
+      displayTurns.length === 0 &&
       session.pendingInteractions.length === 0;
-    emptyHero.hidden = !isHero;
-    container.dataset["empty"] = String(isHero);
+    if (emptyHero.hidden !== !isHero) emptyHero.hidden = !isHero;
+    const isHeroStr = String(isHero);
+    if (container.dataset["empty"] !== isHeroStr) {
+      container.dataset["empty"] = isHeroStr;
+    }
 
     // Structural flushes also cover prompts and notices. Reconcile membership
     // below, but only refresh the contents of changed transcript items.
@@ -1682,7 +1818,9 @@ export function mountChatPanel(
         if (started)
           liveStatus.textContent = labels?.turnStarted ?? "Turn started";
       } else if (started || latest.status !== previousTurn?.status) {
-        liveStatus.textContent = outcomes[latest.status];
+        liveStatus.textContent = latest.deliveryUncertain
+          ? (labels?.turnDeliveryUncertain ?? "Delivery uncertain")
+          : outcomes[latest.status];
       }
     }
     /** @type {Set<string>} */
@@ -1695,6 +1833,42 @@ export function mountChatPanel(
     const seenSettledIds = new Set();
     /** @type {HTMLElement[]} */
     const topColumnNodes = [];
+
+    /**
+     * @param {ProjectedTurn} turn
+     */
+    const collectTurnSeenKeys = (turn) => {
+      for (const entry of turn.entries) {
+        if (entry.kind === "process-group") {
+          seenGroupKeys.add(entry.key);
+          for (const item of entry.items) seenIds.add(item.id);
+        } else {
+          seenIds.add(entry.item.id);
+        }
+      }
+    };
+
+    /**
+     * @param {ProjectedTurn} turn
+     * @param {ReadonlySet<string> | undefined} dirty
+     * @returns {boolean}
+     */
+    const turnHasDirtyItem = (
+      turn,
+      dirty,
+    ) => {
+      if (!dirty || dirty.size === 0) return false;
+      for (const entry of turn.entries) {
+        if (entry.kind === "process-group") {
+          for (const item of entry.items) {
+            if (dirty.has(item.id)) return true;
+          }
+        } else if (dirty.has(entry.item.id)) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     for (const lead of projection.leadingEntries) {
       if (lead.kind === "notice") continue;
@@ -1720,9 +1894,25 @@ export function mountChatPanel(
       }
     }
 
+    lastTranscriptInputs = {
+      sessionKey: session.sessionKey,
+      phase: session.phase,
+      activeTurnId: session.activeTurnId,
+      items: session.items,
+      turns: session.turns,
+      notices: session.notices,
+      pendingInteractions: session.pendingInteractions,
+      settledInteractions: session.settledInteractions,
+      truncatedTurnOutputs: session.truncatedTurnOutputs,
+      historyGap: historyGapRef,
+      workDetailsMode: work.id,
+      isHero,
+      latestPlanEntries,
+    };
+
     /** @type {Map<string, import("../vendor/pretty-aui/session/interaction.js").SettledInteractionItem[]>} */
     const settledByTurn = new Map();
-    const lastTurnId = projection.turns.at(-1)?.turnId;
+    const lastTurnId = displayTurns.at(-1)?.turnId;
     for (const rec of session.settledInteractions) {
       const id = rec.turnId ?? lastTurnId;
       if (id === undefined) continue;
@@ -1730,26 +1920,70 @@ export function mountChatPanel(
       if (bucket) bucket.push(rec);
       else settledByTurn.set(id, [rec]);
     }
-    for (const turn of projection.turns) {
+    for (const turn of displayTurns) {
       seenTurnKeys.add(turn.turnId);
       let mounted = turnEls.get(turn.turnId);
+      const isNewTurn = !mounted;
       if (!mounted) {
         mounted = { root: createElement(doc, "div", "aui-turn") };
         mounted.root.dataset["turnId"] = turn.turnId;
         turnEls.set(turn.turnId, mounted);
       }
       const turnEl = mounted.root;
-      const work = presentation?.work ?? DEFAULT_WORK_DETAILS;
+      const settled =
+        turn.status === "completed" ||
+        turn.status === "cancelled" ||
+        turn.status === "failed";
+      const isWaitingFirstOutput =
+        !settled &&
+        turn.turnId === lastTurnId &&
+        session.phase === "running" &&
+        session.pendingInteractions.length === 0 &&
+        !turn.entries.some(
+          (entry) => entry.kind !== "user" && entry.kind !== "notice",
+        );
+      const truncInfo = session.truncatedTurnOutputs?.[turn.turnId];
+      const turnBusyKey = `${session.sessionKey}\0${turn.turnId}`;
+      const isLoadBusy = loadingMoreTurnKeys.has(turnBusyKey);
+      const loadErr = loadMoreErrors.get(turnBusyKey);
+      const turnSettledRecs = settledByTurn.get(turn.turnId) ?? [];
+      const settledSig = turnSettledRecs.map((r) => r.id).join("\0");
+
+      if (
+        !isNewTurn &&
+        !structureDirty &&
+        mounted.lastTurnRef === turn &&
+        mounted.lastWorkMode === work.id &&
+        mounted.lastWaiting === isWaitingFirstOutput &&
+        mounted.lastTruncOffset === truncInfo?.nextByteOffset &&
+        mounted.lastLoadBusy === isLoadBusy &&
+        mounted.lastLoadError === loadErr &&
+        mounted.lastSettledSig === settledSig &&
+        !turnHasDirtyItem(turn, dirtyItems)
+      ) {
+        collectTurnSeenKeys(turn);
+        for (const rec of turnSettledRecs) seenSettledIds.add(rec.id);
+        topColumnNodes.push(turnEl);
+        continue;
+      }
+
+      mounted.lastTurnRef = turn;
+      mounted.lastWorkMode = work.id;
+      mounted.lastWaiting = isWaitingFirstOutput;
+      mounted.lastTruncOffset = truncInfo?.nextByteOffset;
+      mounted.lastLoadBusy = isLoadBusy;
+      mounted.lastLoadError = loadErr;
+      mounted.lastSettledSig = settledSig;
+
       /** @type {HTMLElement[]} */
       const orderedChildren = [];
       /** @type {HTMLElement[]} */
       const controlled = [];
       const closing = turn.closingAssistantItem;
-      const settled =
-        turn.status === "completed" ||
-        turn.status === "cancelled" ||
-        turn.status === "failed";
-      turnEl.dataset["turnSettled"] = String(settled);
+      const settledStr = String(settled);
+      if (turnEl.dataset["turnSettled"] !== settledStr) {
+        turnEl.dataset["turnSettled"] = settledStr;
+      }
       const fold =
         turn.isNormalCompletion &&
         !turn.hasPendingInteraction &&
@@ -1791,7 +2025,7 @@ export function mountChatPanel(
         ) {
           if (!node.id) node.id = `aui-process-${++nextProcessId}`;
           controlled.push(node);
-        } else {
+        } else if (node.hidden) {
           node.hidden = false;
         }
         orderedChildren.push(node);
@@ -1822,11 +2056,10 @@ export function mountChatPanel(
               (group?.userToggled && group.details.open)
             );
           });
-        button.setAttribute("aria-expanded", String(expanded));
-        button.setAttribute(
-          "aria-controls",
-          controlled.map((node) => node.id).join(" "),
-        );
+        const nextControls = controlled.map((node) => node.id).join(" ");
+        if (button.getAttribute("aria-controls") !== nextControls) {
+          button.setAttribute("aria-controls", nextControls);
+        }
         const isZh = /^zh\b/i.test((doc.documentElement.lang || "").trim());
         const label =
           duration || labels?.turnSteps || (isZh ? "执行过程" : "Work details");
@@ -1835,13 +2068,16 @@ export function mountChatPanel(
          * @param {boolean} open
          */
         const showWork = (open) => {
-          button.setAttribute("aria-expanded", String(open));
+          const openStr = String(open);
+          if (button.getAttribute("aria-expanded") !== openStr) {
+            button.setAttribute("aria-expanded", openStr);
+          }
           for (const node of controlled) {
-            node.hidden = !open;
+            if (node.hidden !== !open) node.hidden = !open;
             if (!open && node.dataset["groupKey"]) {
               const g = groupDoms.get(node.dataset["groupKey"]);
               if (g) {
-                g.details.open = false;
+                if (g.details.open) g.details.open = false;
                 g.userToggled = false;
               }
             }
@@ -1858,7 +2094,7 @@ export function mountChatPanel(
             : orderedChildren.indexOf(/** @type {HTMLElement} */ (controlled[0]));
         orderedChildren.splice(insertIdx, 0, button);
       }
-      for (const rec of settledByTurn.get(turn.turnId) ?? []) {
+      for (const rec of turnSettledRecs) {
         seenSettledIds.add(rec.id);
         let sEl = settledEls.get(rec.id);
         if (!sEl) {
@@ -1872,14 +2108,6 @@ export function mountChatPanel(
         orderedChildren.push(sEl);
       }
 
-      const isWaitingFirstOutput =
-        !settled &&
-        turn.turnId === lastTurnId &&
-        session.phase === "running" &&
-        session.pendingInteractions.length === 0 &&
-        !turn.entries.some(
-          (entry) => entry.kind !== "user" && entry.kind !== "notice",
-        );
       if (isWaitingFirstOutput) {
         const thinking = (mounted.thinking ??= (() => {
           const el = createElement(doc, "div", "aui-turn__thinking");
@@ -1895,6 +2123,7 @@ export function mountChatPanel(
       }
 
       if (
+        turn.deliveryUncertain ||
         turn.status === "cancelled" ||
         turn.status === "failed" ||
         (settled && !turn.isNormalCompletion)
@@ -1904,20 +2133,30 @@ export function mountChatPanel(
           "p",
           "aui-turn__outcome",
         ));
-        const baseOutcome =
-          turn.status === "cancelled" || turn.status === "failed"
+        const baseOutcome = turn.deliveryUncertain
+          ? (labels?.turnDeliveryUncertain ?? "Delivery uncertain")
+          : turn.status === "cancelled" || turn.status === "failed"
             ? outcomes[turn.status]
-            : turn.deliveryUncertain
-              ? "Delivery uncertain"
-              : (labels?.turnFailed ?? "Turn stopped");
+            : (labels?.turnFailed ?? "Turn stopped");
         const message = [baseOutcome, turn.diagnostic || turn.stopReason]
           .filter(Boolean)
           .join(" · ");
         if (outcome.textContent !== message) outcome.textContent = message;
         orderedChildren.push(outcome);
       }
-      const truncInfo = session.truncatedTurnOutputs?.[turn.turnId];
+
       if (truncInfo && options.onLoadMoreTurnOutput) {
+        if (loadErr) {
+          const errBanner = (mounted.loadMoreErrorBanner ??= (() => {
+            const el = createElement(doc, "div", "aui-banner");
+            el.dataset["tone"] = "error";
+            el.setAttribute("role", "alert");
+            return el;
+          })());
+          if (errBanner.textContent !== loadErr)
+            errBanner.textContent = loadErr;
+          orderedChildren.push(errBanner);
+        }
         const targetTurnId = turn.turnId;
         const loadMoreBtn = (mounted.loadMoreButton ??= (() => {
           const b = createElement(
@@ -1927,43 +2166,80 @@ export function mountChatPanel(
           );
           b.type = "button";
           b.addEventListener("click", () => {
-            if (bag.isDestroyed || loadingMoreTurnIds.has(targetTurnId)) return;
             const latestSnap = latestSessionSnapshot;
-            const latestInfo = latestSnap?.truncatedTurnOutputs?.[targetTurnId];
-            if (!latestSnap || !latestInfo || !options.onLoadMoreTurnOutput)
-              return;
-            loadingMoreTurnIds.add(targetTurnId);
-            b.disabled = true;
-            b.textContent = labels?.loadingOutput ?? "Loading…";
-            const prependAnchor = scroller.capturePrependAnchor();
-            void Promise.resolve(
-              options.onLoadMoreTurnOutput(
-                latestSnap.sessionKey,
-                targetTurnId,
-                latestInfo.nextByteOffset,
-              ),
+            if (
+              !latestSnap ||
+              bag.isDestroyed ||
+              !streamColumn.contains(b) ||
+              store.activeSessionKey !== latestSnap.sessionKey
             )
-              .then(() => {
-                if (!bag.isDestroyed) {
+              return;
+            const reqSessionKey = latestSnap.sessionKey;
+            const reqBusyKey = `${reqSessionKey}\0${targetTurnId}`;
+            if (loadingMoreTurnKeys.has(reqBusyKey)) return;
+            const latestInfo = latestSnap.truncatedTurnOutputs?.[targetTurnId];
+            if (!latestInfo || !options.onLoadMoreTurnOutput) return;
+
+            loadMoreErrors.delete(reqBusyKey);
+            loadingMoreTurnKeys.add(reqBusyKey);
+            const reqSwitchGen = sessionSwitchGeneration;
+            const ownsViewport = () =>
+              !bag.isDestroyed &&
+              currentSessionKey === reqSessionKey &&
+              sessionSwitchGeneration === reqSwitchGen;
+            refreshPresentation();
+            const prependAnchor = scroller.capturePrependAnchor();
+            const initialScrollTop = streamEl.scrollTop;
+            let userMovedScroll = false;
+            const onScroll = () => {
+              if (Math.abs(streamEl.scrollTop - initialScrollTop) > 2) {
+                userMovedScroll = true;
+              }
+            };
+            streamEl.addEventListener("scroll", onScroll, { passive: true });
+
+            void (async () => {
+              let loaded = false;
+              try {
+                await /** @type {(sessionKey: SessionKey, turnId: string, afterByteOffset: number) => void | Promise<void>} */ (options.onLoadMoreTurnOutput)(
+                  reqSessionKey,
+                  targetTurnId,
+                  latestInfo.nextByteOffset,
+                );
+                loaded = true;
+              } catch (err) {
+                if (ownsViewport()) {
+                  loadMoreErrors.set(
+                    reqBusyKey,
+                    err instanceof Error ? err.message : String(err),
+                  );
+                }
+              } finally {
+                streamEl.removeEventListener("scroll", onScroll);
+                if (ownsViewport()) {
+                  loadingMoreTurnKeys.delete(reqBusyKey);
+                  const restore =
+                    loaded &&
+                    !userMovedScroll &&
+                    Math.abs(streamEl.scrollTop - initialScrollTop) <= 2;
                   viewHandle.flushNow();
-                  scroller.restorePrependAnchor(prependAnchor);
+                  if (ownsViewport()) {
+                    refreshPresentation();
+                    if (restore) scroller.restorePrependAnchor(prependAnchor);
+                  }
                 }
-              })
-              .finally(() => {
-                loadingMoreTurnIds.delete(targetTurnId);
-                if (!bag.isDestroyed && b.isConnected) {
-                  b.disabled = false;
-                  b.textContent = labels?.loadMoreOutput ?? "Load more";
-                }
-              });
+              }
+            })();
           });
           return b;
         })());
-        const isBusy = loadingMoreTurnIds.has(targetTurnId);
-        loadMoreBtn.disabled = isBusy;
-        loadMoreBtn.textContent = isBusy
+        loadMoreBtn.disabled = isLoadBusy;
+        const nextBtnText = isLoadBusy
           ? (labels?.loadingOutput ?? "Loading…")
           : (labels?.loadMoreOutput ?? "Load more");
+        if (loadMoreBtn.textContent !== nextBtnText) {
+          loadMoreBtn.textContent = nextBtnText;
+        }
         orderedChildren.push(loadMoreBtn);
       }
 
@@ -2034,9 +2310,15 @@ export function mountChatPanel(
     pruneMap(settledEls, seenSettledIds, (el) => el.remove());
     pruneMap(turnEls, seenTurnKeys, (turn) => turn.root.remove());
 
-    streamEl.dataset["hasRail"] = String(projection.railItems.length > 1);
-    streamEl.hidden =
+    const hasRailStr = String(projection.railItems.length > 1);
+    if (streamEl.dataset["hasRail"] !== hasRailStr) {
+      streamEl.dataset["hasRail"] = hasRailStr;
+    }
+    const nextStreamHidden =
       presentation?.update(stageEl, session, projection) ?? false;
+    if (streamEl.hidden !== nextStreamHidden) {
+      streamEl.hidden = nextStreamHidden;
+    }
     turnNavigator.update(
       streamEl.hidden ? [] : projection.railItems,
       session.activeTurnId,
@@ -2045,41 +2327,34 @@ export function mountChatPanel(
     const hadFocusInInteractions = interactionsHost.contains(doc.activeElement);
     /** @type {Set<string>} */
     const seenInteractionIds = new Set();
+    /** @type {HTMLElement[]} */
+    const orderedInteractionNodes = [];
     /** @type {{ readonly el: HTMLElement; readonly type: string; readonly title: string; readonly timed: boolean; } | null} */
     let newestInteraction = null;
     for (const interaction of session.pendingInteractions) {
       seenInteractionIds.add(interaction.id);
+      const nextRegKey = interaction.registrationId ?? interaction;
       const existing = interactionEls.get(interaction.id);
       if (existing) {
-        existing.update(interaction);
-        continue;
+        if (existing.registrationKey === nextRegKey) {
+          existing.card.update(interaction);
+          orderedInteractionNodes.push(existing.card.element);
+          continue;
+        }
+        existing.card.destroy();
+        interactionEls.delete(interaction.id);
       }
-      const targetSessionKey = session.sessionKey;
-      const targetInteractionId = interaction.id;
-      const card = createInteractionCard({
-        doc,
-        interaction,
-        ...(labels !== undefined ? { labels } : {}),
-        onPauseTimer: () =>
-          !bag.isDestroyed &&
-          store.pauseInteractionTimer(targetSessionKey, targetInteractionId),
-        onResumeTimer: () =>
-          !bag.isDestroyed &&
-          store.resumeInteractionTimer(targetSessionKey, targetInteractionId),
-        onHoldTimer: () =>
-          !bag.isDestroyed &&
-          store.holdInteractionTimer(targetSessionKey, targetInteractionId),
-        onResolve: (resolution) =>
-          !bag.isDestroyed &&
-          store.respondInteraction({
-            sessionKey: targetSessionKey,
-            interactionId: targetInteractionId,
-            resolution,
-          }),
+      const card = createSessionInteractionCard(
+        { doc, interaction, ...(labels ? { labels } : {}) },
+        store,
+        session.sessionKey,
+      );
+      interactionEls.set(interaction.id, {
+        registrationKey: nextRegKey,
+        card,
       });
-      interactionEls.set(interaction.id, card);
       const el = card.element;
-      interactionsHost.appendChild(el);
+      orderedInteractionNodes.push(el);
       newestInteraction = {
         el,
         type: interaction.type,
@@ -2090,10 +2365,14 @@ export function mountChatPanel(
             : interaction.title,
       };
     }
-    pruneMap(interactionEls, seenInteractionIds, (card) => card.destroy());
+    pruneMap(interactionEls, seenInteractionIds, (entry) =>
+      entry.card.destroy(),
+    );
+    reconcileChildren(interactionsHost, orderedInteractionNodes);
 
-    // Drain oldest queued prompt automatically when session returns to idle and composer is empty
+    // Drain oldest queued prompt automatically ONLY when the active session transitions from an active turn to idle
     if (
+      transitionedFromActiveTurnToIdle &&
       options.enablePromptQueue !== false &&
       connPhase === "connected" &&
       session.phase === "idle" &&
@@ -2184,6 +2463,7 @@ export function mountChatPanel(
   };
 
   const refreshPresentation = (resetWork = false) => {
+    lastTranscriptInputs = null;
     if (resetWork) {
       for (const t of turnEls.values())
         t.processButton?.setAttribute("aria-expanded", "false");
@@ -2207,6 +2487,7 @@ export function mountChatPanel(
         clearRenderedMaps();
         earlierNoticesDetails.open = false;
         prevInteractionCount = 0;
+        currentSessionKey = null;
         streamColumn.replaceChildren();
         interactionsHost.replaceChildren();
         renderActiveSession(

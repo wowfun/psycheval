@@ -22,7 +22,7 @@ import { StreamingMarkdownBuffer } from "../vendor/pretty-aui/session/markdown.j
  */
 
 /**
- * @typedef {{ destroy(): void; readonly element: HTMLElement; readonly codeElement: HTMLElement; readonly codeTextNode: Text; appendCode(delta: string): void; setCode(code: string): void; getRawCode(): string; }} MountedCodeBlock
+ * @typedef {{ destroy(): void; readonly element: HTMLElement; readonly codeElement: HTMLElement; readonly codeTextNode: Text; appendCode(delta: string): void; setCode(code: string): void; setLanguage(language: string): void; getLanguage(): string; getRawCode(): string; }} MountedCodeBlock
  */
 
 /**
@@ -51,15 +51,17 @@ function el(
  */
 export function createCodeBlock(options) {
   const doc = options.doc ?? document;
+  let currentLanguage = options.language ?? "";
   const wrapper = el(doc, "div", "aui-code-block");
+  if (currentLanguage) wrapper.dataset["language"] = currentLanguage;
   const toolbar = el(doc, "div", "aui-code-block__toolbar");
   const lang = el(
     doc,
     "span",
     "aui-code-block__lang",
-    options.language || "text",
+    currentLanguage || "text",
   );
-  lang.hidden = !options.language;
+  lang.hidden = !currentLanguage;
 
   const actions = el(doc, "div", "aui-code-block__actions");
   if (options.allowWrapToggle) {
@@ -85,13 +87,13 @@ export function createCodeBlock(options) {
   pre.setAttribute("role", "region");
   pre.setAttribute(
     "aria-label",
-    options.language ? `${options.language} code` : "Code block",
+    currentLanguage ? `${currentLanguage} code` : "Code block",
   );
 
   const codeElement = el(
     doc,
     "code",
-    options.language ? `language-${options.language}` : "",
+    currentLanguage ? `language-${currentLanguage}` : "",
   );
   let rawCode = options.initialCode ?? "";
   const codeTextNode = doc.createTextNode(rawCode);
@@ -133,6 +135,23 @@ export function createCodeBlock(options) {
       codeTextNode.data = c;
       syncPlain();
     },
+    setLanguage(nextLang) {
+      if (nextLang === currentLanguage) return;
+      currentLanguage = nextLang;
+      lang.textContent = nextLang || "text";
+      lang.hidden = !nextLang;
+      if (nextLang) {
+        wrapper.dataset["language"] = nextLang;
+      } else {
+        delete wrapper.dataset["language"];
+      }
+      pre.setAttribute(
+        "aria-label",
+        nextLang ? `${nextLang} code` : "Code block",
+      );
+      codeElement.className = nextLang ? `language-${nextLang}` : "";
+    },
+    getLanguage: () => currentLanguage,
     getRawCode: () => rawCode,
   };
 }
@@ -508,10 +527,25 @@ export function createMarkdownDomView(
           ((p.block.type === "code" && ex.codeBlock) ||
             (p.block.type === "table" && ex.tableBody))
         ) {
-          if (p.block.type === "table")
+          if (p.block.type === "table") {
             setPendingRow(ex, !finalized ? p.block.pendingRow : null);
-          else if (p.block.type === "code" && finalized && ex.codeBlock)
-            onCodeFinalized(ex.codeBlock, ex.lang ?? p.block.language);
+          } else if (p.block.type === "code" && ex.codeBlock) {
+            if (p.block.language !== ex.lang) {
+              ex.lang = p.block.language;
+              ex.codeBlock.setLanguage(p.block.language);
+            }
+            const curRaw = ex.codeBlock.getRawCode();
+            if (p.block.code !== curRaw) {
+              if (p.block.code.startsWith(curRaw)) {
+                ex.codeBlock.appendCode(p.block.code.slice(curRaw.length));
+              } else {
+                ex.codeBlock.setCode(p.block.code);
+              }
+            }
+            if (finalized) {
+              onCodeFinalized(ex.codeBlock, p.block.language);
+            }
+          }
           if (finalized) ex.finalized = true;
           continue;
         }

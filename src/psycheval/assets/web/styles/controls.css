@@ -256,11 +256,14 @@
 
   @media (prefers-reduced-motion: reduce) {
     .aui-icon--spinner {
-      animation: none;
+      animation-duration: 2400ms;
     }
   }
 
   @keyframes aui-icon-spin {
+    from {
+      transform: rotate(0deg);
+    }
     to {
       transform: rotate(360deg);
     }

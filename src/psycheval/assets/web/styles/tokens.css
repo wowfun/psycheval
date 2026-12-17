@@ -86,35 +86,78 @@
     );
   }
 
-  [data-color-scheme="light"],
-  [data-theme="light"],
-  [data-aui-resolved-theme="light"],
-  [data-aui-theme="light"] {
+  .light,
+  .theme-light {
     color-scheme: light;
   }
 
-  [data-color-scheme="dark"],
-  [data-theme="dark"],
-  [data-aui-resolved-theme="dark"],
-  [data-aui-theme="dark"] {
+  .dark,
+  .theme-dark {
     color-scheme: dark;
   }
 
   [data-color-scheme="system"],
-  [data-color-scheme="auto"],
+  [data-color-scheme="auto"] {
+    color-scheme: light dark;
+  }
+
+  [data-color-scheme="light"] {
+    color-scheme: light;
+  }
+
+  [data-color-scheme="dark"] {
+    color-scheme: dark;
+  }
+
   [data-theme="system"],
-  [data-theme="auto"],
+  [data-theme="auto"] {
+    color-scheme: light dark;
+  }
+
+  [data-theme="light"] {
+    color-scheme: light;
+  }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+  }
+
   [data-aui-theme="system"],
   [data-aui-theme="auto"] {
     color-scheme: light dark;
   }
 
+  [data-aui-theme="light"] {
+    color-scheme: light;
+  }
+
+  [data-aui-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  [data-aui-resolved-theme="system"],
+  [data-aui-resolved-theme="auto"] {
+    color-scheme: light dark;
+  }
+
+  [data-aui-resolved-theme="light"] {
+    color-scheme: light;
+  }
+
+  [data-aui-resolved-theme="dark"] {
+    color-scheme: dark;
+  }
+
   :root,
   .aui-root,
+  .light,
+  .theme-light,
+  .dark,
+  .theme-dark,
   [data-color-scheme],
   [data-theme],
-  [data-aui-resolved-theme],
-  [data-aui-theme] {
+  [data-aui-theme],
+  [data-aui-resolved-theme] {
     --aui-surface-base: light-dark(#ffffff, #0b0e14);
     --aui-surface-layer-1: light-dark(#f8fafc, #11161f);
     --aui-surface-layer-2: light-dark(#f1f5f9, #171d29);
@@ -199,10 +242,14 @@
   @media (forced-colors: active) {
     :root,
     .aui-root,
+    .light,
+    .theme-light,
+    .dark,
+    .theme-dark,
     [data-color-scheme],
     [data-theme],
-    [data-aui-resolved-theme],
-    [data-aui-theme] {
+    [data-aui-theme],
+    [data-aui-resolved-theme] {
       --aui-border-hairline: 1px;
       --aui-surface-base: Canvas;
       --aui-surface-layer-1: Canvas;

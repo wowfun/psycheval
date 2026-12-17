@@ -197,6 +197,10 @@ export function mountSessionOrganizer(
   let inlineIdentityEditing = false;
   /** @type {string | null} */
   let openMenuRowId = null;
+  /** @type {"dialog" | "tree" | null} */
+  let openMenuSurface = null;
+  /** @type {string | null} */
+  let openMenuStructuralSig = null;
   /** @type {MountedMenu | null} */
   let activeMenu = null;
   let deferredRenderOnMenuClose = false;
@@ -212,8 +216,14 @@ export function mountSessionOrganizer(
   const loadingGroupKeys = new Set();
   let loadingMore = false;
   let loadingMoreNative = false;
+  let loadMoreNativeOpSeq = 0;
+  let activeLoadMoreNativeOpId = 0;
   /** @type {string | null} */
   let importingNativeKey = null;
+  let importOpSeq = 0;
+  let activeImportOpId = 0;
+  /** @type {"dialog" | "tree" | null} */
+  let activeImportSurface = null;
   /** @type {string | null} */
   let bannerError = null;
   /** @type {ReturnType<typeof setInterval> | null} */
@@ -759,6 +769,8 @@ export function mountSessionOrganizer(
     const menu = activeMenu;
     activeMenu = null;
     openMenuRowId = null;
+    openMenuSurface = null;
+    openMenuStructuralSig = null;
     menu?.destroy();
   };
 
@@ -851,6 +863,12 @@ export function mountSessionOrganizer(
         if (!treeRoot) clearAgeTimer();
         activeRenameRowId = null;
         loadingMore = false;
+        if (activeImportSurface === "dialog") {
+          importOpSeq += 1;
+          activeImportOpId = 0;
+          importingNativeKey = null;
+          activeImportSurface = null;
+        }
         closeRowMenu();
         if (
           pendingConfirmSurface === "dialog" &&
@@ -1306,8 +1324,23 @@ export function mountSessionOrganizer(
     }
   };
 
-  /** @type {WeakMap<HTMLElement, string>} */
-  const lastNativeSigByList = new WeakMap();
+  /**
+   * @param {SessionOrganizerNativeRow} row
+   * @returns {string}
+   */
+  const formatNativeRowKey = (row) =>
+    `${row.agentId.length}:${row.agentId}:${row.nativeSessionId}`;
+
+  /**
+ * @typedef {{ readonly rowEl: HTMLElement; readonly titleSpan: HTMLSpanElement; readonly metaEl: HTMLSpanElement; badgeEl: HTMLSpanElement | null; timeEl: HTMLTimeElement | null; readonly importBtn: HTMLButtonElement; nativeRow: SessionOrganizerNativeRow; lastTitle: string; lastBadge: string; lastAge: string; lastUpdatedAt: number | undefined; }} CachedNativeRowDom
+ */
+
+  /**
+ * @typedef {{ rowsRef: readonly SessionOrganizerNativeRow[] | null; scopeHint: string; hasMore: boolean; loadingMore: boolean; importingKey: string | null; scopeEl: HTMLParagraphElement | null; emptyEl: HTMLParagraphElement | null; moreBtn: HTMLButtonElement | null; readonly rowMap: Map<string, CachedNativeRowDom>; }} NativeListCacheState
+ */
+
+  /** @type {WeakMap<HTMLElement, NativeListCacheState>} */
+  const nativeListCache = new WeakMap();
 
   /**
    * @param {HTMLElement} targetListEl
@@ -1323,132 +1356,270 @@ export function mountSessionOrganizer(
     const hasMoreNative = Boolean(
       data.nativeHasMore && options.onLoadMoreNativeSessions,
     );
-    const nextSig = `${importingNativeKey ?? ""}\u0000${scopeHint}\u0000${hasMoreNative ? 1 : 0}\u0000${loadingMoreNative ? 1 : 0}\u0000${nativeRows
-      .map(
-        (r) =>
-          `${r.agentId}:${r.nativeSessionId}:${r.title ?? ""}:${r.agentLabel ?? ""}:${r.updatedAt ?? ""}`,
-      )
-      .join("\u0001")}`;
-    if (lastNativeSigByList.get(targetListEl) === nextSig) return;
-    lastNativeSigByList.set(targetListEl, nextSig);
-    targetListEl.replaceChildren();
-    if (scopeHint) {
-      targetListEl.appendChild(
-        createElement(doc, "p", "aui-organizer__native-scope", scopeHint),
-      );
+
+    let state = nativeListCache.get(targetListEl);
+    if (!state) {
+      state = {
+        rowsRef: null,
+        scopeHint: "",
+        hasMore: false,
+        loadingMore: false,
+        importingKey: null,
+        scopeEl: null,
+        emptyEl: null,
+        moreBtn: null,
+        rowMap: new Map(),
+      };
+      nativeListCache.set(targetListEl, state);
     }
-    if (nativeRows.length === 0) {
-      targetListEl.appendChild(
-        createElement(
-          doc,
-          "p",
-          "aui-organizer__empty",
-          labels?.emptyImport ?? "No extra CLI sessions found.",
-        ),
-      );
+
+    if (
+      state.rowsRef === nativeRows &&
+      state.scopeHint === scopeHint &&
+      state.hasMore === hasMoreNative &&
+      state.loadingMore === loadingMoreNative &&
+      state.importingKey === importingNativeKey
+    ) {
       return;
     }
+    state.rowsRef = nativeRows;
+    state.scopeHint = scopeHint;
+    state.hasMore = hasMoreNative;
+    state.loadingMore = loadingMoreNative;
+    state.importingKey = importingNativeKey;
+
+    const focusedNativeKey =
+      targetListEl.contains(doc.activeElement) &&
+      doc.activeElement instanceof HTMLElement
+        ? (/** @type {HTMLElement | null} */ (doc.activeElement.closest("[data-native-key]"))?.dataset[
+            "nativeKey"
+          ] ?? null)
+        : null;
+
+    /** @type {HTMLElement[]} */
+    const desiredChildren = [];
+
+    if (scopeHint) {
+      state.scopeEl ??= createElement(doc, "p", "aui-organizer__native-scope");
+      if (state.scopeEl.textContent !== scopeHint) {
+        state.scopeEl.textContent = scopeHint;
+      }
+      desiredChildren.push(state.scopeEl);
+    }
+
+    if (nativeRows.length === 0) {
+      for (const cached of state.rowMap.values()) cached.rowEl.remove();
+      state.rowMap.clear();
+      state.emptyEl ??= createElement(doc, "p", "aui-organizer__empty");
+      const emptyText = labels?.emptyImport ?? "No extra CLI sessions found.";
+      if (state.emptyEl.textContent !== emptyText) {
+        state.emptyEl.textContent = emptyText;
+      }
+      desiredChildren.push(state.emptyEl);
+      reconcileDomChildren(targetListEl, desiredChildren);
+      return;
+    }
+
+    /** @type {Set<string>} */
+    const keepKeys = new Set();
+    /** @type {"dialog" | "tree"} */
+    const surface = closeDialogAfterImport
+      ? "dialog"
+      : "tree";
+
     for (const nativeRow of nativeRows) {
-      const key = `${nativeRow.agentId}:${nativeRow.nativeSessionId}`;
-      const rowEl = createElement(
-        doc,
-        "div",
-        "aui-organizer__row aui-organizer__row--native",
-      );
+      const key = formatNativeRowKey(nativeRow);
+      keepKeys.add(key);
+      let cached = state.rowMap.get(key);
+      if (!cached) {
+        const rowEl = createElement(
+          doc,
+          "div",
+          "aui-organizer__row aui-organizer__row--native",
+        );
+        rowEl.dataset["nativeKey"] = key;
+        const titleSpan = createElement(
+          doc,
+          "span",
+          "aui-organizer__native-title",
+        );
+        const metaEl = createElement(doc, "span", "aui-organizer__meta");
+        const importBtn = createElement(
+          doc,
+          "button",
+          "aui-btn",
+          labels?.importButton ?? "Import",
+        );
+        importBtn.type = "button";
+        rowEl.append(titleSpan, metaEl, importBtn);
+
+        /** @type {CachedNativeRowDom} */
+        const created = {
+          rowEl,
+          titleSpan,
+          metaEl,
+          badgeEl: null,
+          timeEl: null,
+          importBtn,
+          nativeRow,
+          lastTitle: "",
+          lastBadge: "",
+          lastAge: "",
+          lastUpdatedAt: undefined,
+        };
+        importBtn.addEventListener("click", () => {
+          if (importingNativeKey !== null || !options.onImportNative) return;
+          const ticket = openGeneration;
+          const opId = ++importOpSeq;
+          activeImportOpId = opId;
+          activeImportSurface = surface;
+          importingNativeKey = key;
+          setBannerError(null);
+          renderNativeLists();
+          void Promise.resolve(options.onImportNative(created.nativeRow))
+            .then(() => {
+              if (bag.isDestroyed || opId !== activeImportOpId) return;
+              activeImportOpId = 0;
+              activeImportSurface = null;
+              importingNativeKey = null;
+              if (
+                closeDialogAfterImport &&
+                dialogBehavior.isOpen &&
+                ticket === openGeneration
+              ) {
+                dialogBehavior.close("selection");
+              } else {
+                renderNativeLists();
+              }
+            })
+            .catch((/** @type {unknown} */ err) => {
+              if (bag.isDestroyed || opId !== activeImportOpId) return;
+              activeImportOpId = 0;
+              activeImportSurface = null;
+              importingNativeKey = null;
+              renderNativeLists();
+              reportActionError(err);
+            });
+        });
+        cached = created;
+        state.rowMap.set(key, cached);
+      }
+
+      cached.nativeRow = nativeRow;
       const isBusy = importingNativeKey === key;
-      rowEl.inert = isBusy;
+      if (cached.rowEl.inert !== isBusy) cached.rowEl.inert = isBusy;
+      if (cached.importBtn.disabled !== isBusy) {
+        cached.importBtn.disabled = isBusy;
+      }
+      const importBtnText = labels?.importButton ?? "Import";
+      if (cached.importBtn.textContent !== importBtnText) {
+        cached.importBtn.textContent = importBtnText;
+      }
+
       const title =
         nativeRow.title?.trim() ||
         `${nativeRow.agentLabel ?? nativeRow.agentId} · ${nativeRow.nativeSessionId.slice(0, 12)}`;
-      const titleSpan = createElement(
-        doc,
-        "span",
-        "aui-organizer__native-title",
-        title,
-      );
-      const meta = createElement(doc, "span", "aui-organizer__meta");
-      if (nativeRow.agentLabel || nativeRow.agentId) {
-        meta.appendChild(
-          createElement(
-            doc,
-            "span",
-            "aui-badge",
-            nativeRow.agentLabel ?? nativeRow.agentId,
-          ),
-        );
+      if (cached.lastTitle !== title) {
+        cached.lastTitle = title;
+        cached.titleSpan.textContent = title;
       }
+
+      const badgeText = nativeRow.agentLabel ?? nativeRow.agentId ?? "";
+      if (badgeText) {
+        if (!cached.badgeEl) {
+          cached.badgeEl = createElement(doc, "span", "aui-badge", badgeText);
+          cached.lastBadge = badgeText;
+          cached.metaEl.prepend(cached.badgeEl);
+        } else if (cached.lastBadge !== badgeText) {
+          cached.lastBadge = badgeText;
+          cached.badgeEl.textContent = badgeText;
+        }
+      } else if (cached.badgeEl) {
+        cached.badgeEl.remove();
+        cached.badgeEl = null;
+        cached.lastBadge = "";
+      }
+
       if (nativeRow.updatedAt !== undefined) {
-        const time = createElement(
-          doc,
-          "time",
-          undefined,
-          formatRelativeAge(nativeRow.updatedAt, labels),
-        );
-        time.dateTime = new Date(nativeRow.updatedAt).toISOString();
-        meta.appendChild(time);
+        const ageText = formatRelativeAge(nativeRow.updatedAt, labels);
+        if (!cached.timeEl) {
+          cached.timeEl = createElement(doc, "time", undefined, ageText);
+          cached.metaEl.appendChild(cached.timeEl);
+        } else if (cached.lastAge !== ageText) {
+          cached.timeEl.textContent = ageText;
+        }
+        cached.lastAge = ageText;
+        if (cached.lastUpdatedAt !== nativeRow.updatedAt) {
+          cached.lastUpdatedAt = nativeRow.updatedAt;
+          cached.timeEl.dateTime = new Date(nativeRow.updatedAt).toISOString();
+        }
+      } else if (cached.timeEl) {
+        cached.timeEl.remove();
+        cached.timeEl = null;
+        cached.lastAge = "";
+        cached.lastUpdatedAt = undefined;
       }
-      const importBtn = createElement(
-        doc,
-        "button",
-        "aui-btn",
-        labels?.importButton ?? "Import",
-      );
-      importBtn.type = "button";
-      importBtn.disabled = isBusy;
-      importBtn.addEventListener("click", () => {
-        if (importingNativeKey !== null || !options.onImportNative) return;
-        const ticket = openGeneration;
-        importingNativeKey = key;
-        setBannerError(null);
-        renderNativeLists();
-        void Promise.resolve(options.onImportNative(nativeRow))
-          .then(() => {
-            importingNativeKey = null;
-            if (bag.isDestroyed) return;
-            if (
-              closeDialogAfterImport &&
-              dialogBehavior.isOpen &&
-              ticket === openGeneration
-            ) {
-              dialogBehavior.close("selection");
-            } else {
-              renderNativeLists();
-            }
-          })
-          .catch((/** @type {unknown} */ err) => {
-            importingNativeKey = null;
-            if (!bag.isDestroyed) {
-              renderNativeLists();
-              reportActionError(err);
-            }
-          });
-      });
-      rowEl.append(titleSpan, meta, importBtn);
-      targetListEl.appendChild(rowEl);
+
+      desiredChildren.push(cached.rowEl);
     }
+
+    for (const [k, cached] of state.rowMap) {
+      if (!keepKeys.has(k)) {
+        cached.rowEl.remove();
+        state.rowMap.delete(k);
+      }
+    }
+
     if (hasMoreNative && options.onLoadMoreNativeSessions) {
-      const moreNativeBtn = createElement(
-        doc,
-        "button",
-        "aui-btn aui-btn--ghost aui-organizer__native-more",
-        labels?.showMoreInGroup ?? "Show more",
-      );
-      moreNativeBtn.type = "button";
-      moreNativeBtn.disabled = loadingMoreNative;
-      moreNativeBtn.addEventListener("click", () => {
-        if (loadingMoreNative || !options.onLoadMoreNativeSessions) return;
-        loadingMoreNative = true;
-        renderNativeLists();
-        void Promise.resolve(options.onLoadMoreNativeSessions())
-          .catch((/** @type {unknown} */ err) => {
-            if (!bag.isDestroyed) reportActionError(err);
-          })
-          .finally(() => {
-            loadingMoreNative = false;
-            if (!bag.isDestroyed) renderNativeLists();
-          });
-      });
-      targetListEl.appendChild(moreNativeBtn);
+      if (!state.moreBtn) {
+        const moreNativeBtn = createElement(
+          doc,
+          "button",
+          "aui-btn aui-btn--ghost aui-organizer__native-more",
+          labels?.showMoreInGroup ?? "Show more",
+        );
+        moreNativeBtn.type = "button";
+        moreNativeBtn.addEventListener("click", () => {
+          if (loadingMoreNative || !options.onLoadMoreNativeSessions) return;
+          const loadOp = ++loadMoreNativeOpSeq;
+          activeLoadMoreNativeOpId = loadOp;
+          loadingMoreNative = true;
+          renderNativeLists();
+          void Promise.resolve(options.onLoadMoreNativeSessions())
+            .catch((/** @type {unknown} */ err) => {
+              if (!bag.isDestroyed && loadOp === activeLoadMoreNativeOpId) {
+                reportActionError(err);
+              }
+            })
+            .finally(() => {
+              if (loadOp === activeLoadMoreNativeOpId) {
+                activeLoadMoreNativeOpId = 0;
+                loadingMoreNative = false;
+                if (!bag.isDestroyed) renderNativeLists();
+              }
+            });
+        });
+        state.moreBtn = moreNativeBtn;
+      }
+      state.moreBtn.disabled = loadingMoreNative;
+      const moreText = labels?.showMoreInGroup ?? "Show more";
+      if (state.moreBtn.textContent !== moreText) {
+        state.moreBtn.textContent = moreText;
+      }
+      desiredChildren.push(state.moreBtn);
+    }
+
+    reconcileDomChildren(targetListEl, desiredChildren);
+
+    if (focusedNativeKey && keepKeys.has(focusedNativeKey)) {
+      const targetRow = state.rowMap.get(focusedNativeKey);
+      if (
+        targetRow &&
+        !targetRow.importBtn.disabled &&
+        doc.activeElement !== targetRow.importBtn
+      ) {
+        targetRow.importBtn.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -1823,6 +1994,26 @@ export function mountSessionOrganizer(
 
   /**
    * @param {SessionOrganizerRow} row
+   * @param {"dialog" | "tree"} surface
+   * @returns {string}
+   */
+  const computeRowStructuralSig = (
+    row,
+    surface,
+  ) => {
+    const allowSplitOpen =
+      Boolean(options.onOpenInSplit) && row.canOpenInSplit !== false;
+    const allowCopyId = options.copySessionId !== false;
+    const canPinRow = row.pinnable !== false;
+    const canArchiveRow = row.archivable !== false;
+    const canDeleteRow = row.deletable !== false;
+    const canRenameRow = row.renamable !== false;
+    const canCloseRow = Boolean(row.closable);
+    return `${showArchived}|${allowSplitOpen}|${allowCopyId}|${Boolean(row.pinned)}|${canCloseRow}|${canDeleteRow}|${canRenameRow}|${canPinRow}|${canArchiveRow}|${Boolean(row.subtitle && surface === "dialog")}`;
+  };
+
+  /**
+   * @param {SessionOrganizerRow} row
    * @param {string | null} activeId
    * @param {"dialog" | "tree"} surface
    * @returns {HTMLElement}
@@ -1873,7 +2064,7 @@ export function mountSessionOrganizer(
     const allowCopyId = options.copySessionId !== false;
     const canPinRow = row.pinnable !== false;
     const canArchiveRow = row.archivable !== false;
-    const structuralSig = `${showArchived}|${allowSplitOpen}|${allowCopyId}|${Boolean(row.pinned)}|${Boolean(row.closable)}|${row.deletable !== false}|${row.renamable !== false}|${canPinRow}|${canArchiveRow}|${Boolean(row.subtitle && surface === "dialog")}`;
+    const structuralSig = computeRowStructuralSig(row, surface);
     const existing = cache.get(id);
     if (existing && existing.structuralSig === structuralSig) {
       syncCachedRow(existing, row, activeId, surface);
@@ -2043,10 +2234,32 @@ export function mountSessionOrganizer(
         return promptBuiltInDeleteConfirm(promptMessage, opener, surface);
       };
       const doDelete = () => {
-        const curLabel = cachedEntry.label;
+        const capturedShowArchived = showArchived;
+        const capturedFilterKey = lastFilterKey;
+        const capturedGeneration = surface === "dialog" ? openGeneration : null;
         void Promise.resolve(confirmRowDeletion()).then((confirmed) => {
           if (!confirmed || bag.isDestroyed) return;
-          runRowMutation(id, () => /** @type {(id: string, title: string) => void | Promise<void>} */ (options.onDelete)(id, curLabel), {
+          if (
+            !options.onDelete ||
+            showArchived !== capturedShowArchived ||
+            lastFilterKey !== capturedFilterKey ||
+            (capturedGeneration !== null &&
+              (!dialogBehavior.isOpen || openGeneration !== capturedGeneration))
+          ) {
+            return;
+          }
+          const currentRow = collectAllKnownRows().find((r) => r.id === id);
+          if (
+            !currentRow ||
+            Boolean(currentRow.archived) !== capturedShowArchived ||
+            currentRow.deletable === false
+          ) {
+            return;
+          }
+          const liveLabel =
+            currentRow.title?.trim() ||
+            (labels?.untitledSession ?? "Untitled session");
+          runRowMutation(id, () => /** @type {(id: string, title: string) => void | Promise<void>} */ (options.onDelete)(id, liveLabel), {
             focusAfter: true,
             surface,
           });
@@ -2073,12 +2286,16 @@ export function mountSessionOrganizer(
         if (activeMenu?.behavior.isOpen && openMenuRowId === id) return;
         closeRowMenu();
         openMenuRowId = id;
+        openMenuSurface = surface;
+        openMenuStructuralSig = cachedEntry.structuralSig;
         activeMenu = createMenu({
           trigger: btn,
           items: menuEntries,
           onOpenChange(isOpen) {
             if (!isOpen && openMenuRowId === id) {
               openMenuRowId = null;
+              openMenuSurface = null;
+              openMenuStructuralSig = null;
               if (deferredRenderOnMenuClose) {
                 deferredRenderOnMenuClose = false;
                 renderActiveSurfaces();
@@ -2665,6 +2882,12 @@ export function mountSessionOrganizer(
       }
       if (filterChanged) {
         loadingMore = false;
+        loadingMoreNative = false;
+        loadMoreNativeOpSeq += 1;
+        activeLoadMoreNativeOpId = 0;
+        importOpSeq += 1;
+        activeImportOpId = 0;
+        activeImportSurface = null;
         importingNativeKey = null;
         groupWatermarks.clear();
         loadingGroupKeys.clear();
@@ -2689,6 +2912,12 @@ export function mountSessionOrganizer(
       syncIdentity();
 
       const allRowsNow = collectAllKnownRows();
+      const openMenuTargetRow =
+        openMenuRowId !== null &&
+        openMenuRowId !== "view-options" &&
+        !openMenuRowId.startsWith("group:")
+          ? allRowsNow.find((row) => row.id === openMenuRowId)
+          : undefined;
       const menuStillValid =
         activeMenu?.behavior.isOpen === true &&
         openMenuRowId !== null &&
@@ -2696,13 +2925,16 @@ export function mountSessionOrganizer(
         (openMenuRowId === "view-options" ||
           (openMenuRowId.startsWith("group:")
             ? (data.groups ?? []).some(
-                (g) => `group:${g.key}` === openMenuRowId,
+                (g) =>
+                  `group:${g.key}` === openMenuRowId &&
+                  g.canHideGroup !== false,
               )
-            : allRowsNow.some(
-                (row) =>
-                  row.id === openMenuRowId &&
-                  Boolean(row.archived) === showArchived,
-              )));
+            : openMenuTargetRow !== undefined &&
+              Boolean(openMenuTargetRow.archived) === showArchived &&
+              computeRowStructuralSig(
+                openMenuTargetRow,
+                openMenuSurface ?? "dialog",
+              ) === openMenuStructuralSig));
 
       if (menuStillValid && (dialogBehavior.isOpen || treeRoot)) {
         deferredRenderOnMenuClose = true;
@@ -2737,6 +2969,11 @@ export function mountSessionOrganizer(
     destroy() {
       clearAgeTimer();
       openGeneration += 1;
+      importOpSeq += 1;
+      activeImportOpId = 0;
+      activeImportSurface = null;
+      loadMoreNativeOpSeq += 1;
+      activeLoadMoreNativeOpId = 0;
       settlePendingConfirm(false);
       closeRowMenu();
       bag.destroy();

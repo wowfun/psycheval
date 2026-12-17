@@ -97,13 +97,20 @@
     }
   }
 
-  @media (prefers-reduced-motion: no-preference) {
-    .aui-state-dot[data-ongoing="true"] > .aui-state-dot__rotor {
-      animation: aui-state-dot-rotate 1.5s linear infinite;
-      animation-delay: var(--aui-state-dot-phase, 0ms);
-      will-change: transform;
-    }
+  .aui-state-dot[data-ongoing="true"] > .aui-state-dot__rotor {
+    animation: aui-state-dot-rotate var(--aui-state-dot-duration, 1.5s) linear
+      infinite;
+    animation-delay: var(--aui-state-dot-phase, 0ms);
+    will-change: transform;
+  }
 
+  @media (prefers-reduced-motion: reduce) {
+    .aui-state-dot[data-ongoing="true"] {
+      --aui-state-dot-duration: 3s;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
     .aui-state-dot[data-ongoing="true"]
       .aui-state-dot__clip[data-side="left"]
       > .aui-state-dot__arc {
@@ -122,6 +129,9 @@
   }
 
   @keyframes aui-state-dot-rotate {
+    from {
+      transform: rotate(0deg);
+    }
     to {
       transform: rotate(360deg);
     }

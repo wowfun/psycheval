@@ -232,7 +232,6 @@ body.acp-drawer-open .workspace {
   gap:var(--aui-space-1);
 }
 .acp-chat-host .aui-composer__mode .aui-composer__select-trigger {
-  gap:9px;
   color:var(--aui-ink-primary);
 }
 .acp-chat-host .aui-composer .aui-banner {

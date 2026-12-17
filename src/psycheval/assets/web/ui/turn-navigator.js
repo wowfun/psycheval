@@ -3,14 +3,18 @@
  * @typedef {import("../vendor/pretty-aui/core/dom.js").Destroyable} Destroyable
  * @typedef {import("../vendor/pretty-aui/session/process-groups.js").TurnRailItem} TurnRailItem
  */
-import { DisposeBag, getOwnerDocument } from "../vendor/pretty-aui/core/dom.js";
+import { DisposeBag, getOwnerDocument, setCssVar } from "../vendor/pretty-aui/core/dom.js";
 
 /**
- * @typedef {{ readonly container: HTMLElement; readonly viewport: HTMLElement; readonly turnLabel?: (index: number) => string; readonly ariaLabel?: string; }} MountTurnNavigatorOptions
+ * @typedef {{ readonly container: HTMLElement; readonly viewport: HTMLElement; readonly turnLabel?: (index: number) => string; readonly ariaLabel?: string; readonly pendingActionLabel?: string; }} MountTurnNavigatorOptions
  */
 
 /**
  * @typedef {Destroyable & { readonly element: HTMLElement; update(items: readonly TurnRailItem[], activeTurnId?: string | null): void; }} MountedTurnNavigator
+ */
+
+/**
+ * @typedef {{ readonly btn: HTMLButtonElement; turnId: string; item: TurnRailItem; previewText: string; }} MountedRailTick
  */
 
 /**
@@ -27,19 +31,131 @@ export function mountTurnNavigator(
   nav.className = "aui-turn-rail";
   nav.setAttribute("aria-label", options.ariaLabel ?? "Conversation turns");
   nav.hidden = true;
+
+  const track = doc.createElement("div");
+  track.className = "aui-turn-rail__track";
+
+  const previewEl = doc.createElement("span");
+  previewEl.className = "aui-turn-rail__preview";
+  previewEl.hidden = true;
+
+  nav.append(track, previewEl);
   options.container.appendChild(nav);
 
   /** @type {readonly TurnRailItem[]} */
   let currentItems = [];
+  /** @type {string[]} */
+  let orderedIds = [];
   /** @type {string | null} */
   let hoveredKey = null;
   /** @type {string | null} */
+  let previewOwnerKey = null;
+  /** @type {string | null} */
   let visibleTurnId = null;
+  /** @type {string | null} */
+  let fallbackActiveId = null;
+  /** @type {string | null} */
+  let activeTurnKey = null;
+  /** @type {string | null} */
+  let tabStopTurnKey = null;
   /** @type {HTMLElement[]} */
   let cachedTurnEls = [];
-  let cachedTurnSig = "";
-  /** @type {Map<string, { btn: HTMLButtonElement; preview: HTMLSpanElement; turnId: string; }>} */
+  /** @type {Map<string, MountedRailTick>} */
   const tickByKey = new Map();
+
+  /**
+   * @param {MountedRailTick} entry
+   */
+  const syncPreviewPosition = (entry) => {
+    const navHeight = nav.clientHeight;
+    if (navHeight > 0) {
+      const rawCenter =
+        entry.btn.offsetTop - track.scrollTop + entry.btn.offsetHeight / 2;
+      const clampedY = Math.max(16, Math.min(navHeight - 16, rawCenter));
+      setCssVar(previewEl, "--aui-turn-preview-y", `${Math.round(clampedY)}px`);
+    } else {
+      setCssVar(previewEl, "--aui-turn-preview-y", "50%");
+    }
+  };
+
+  /**
+   * @param {MountedRailTick} entry
+   */
+  const showPreview = (entry) => {
+    previewOwnerKey = entry.turnId;
+    if (previewEl.textContent !== entry.previewText) {
+      previewEl.textContent = entry.previewText;
+    }
+    syncPreviewPosition(entry);
+    if (previewEl.hidden) previewEl.hidden = false;
+  };
+
+  /**
+   * @param {string} turnId
+   */
+  const hidePreviewIfOwned = (turnId) => {
+    if (previewOwnerKey !== turnId) return;
+    const focusedTick = [...tickByKey.values()].find(
+      (t) => t.btn === doc.activeElement,
+    );
+    if (focusedTick && focusedTick.turnId !== turnId) {
+      showPreview(focusedTick);
+      return;
+    }
+    if (hoveredKey && hoveredKey !== turnId) {
+      const hoveredTick = tickByKey.get(hoveredKey);
+      if (hoveredTick) {
+        showPreview(hoveredTick);
+        return;
+      }
+    }
+    previewOwnerKey = null;
+    if (!previewEl.hidden) previewEl.hidden = true;
+  };
+
+  /**
+   * @param {string | null} nextKey
+   */
+  const setTabStop = (nextKey) => {
+    if (nextKey === tabStopTurnKey) return;
+    if (tabStopTurnKey !== null) {
+      const prev = tickByKey.get(tabStopTurnKey);
+      if (prev && prev.btn.tabIndex !== -1) prev.btn.tabIndex = -1;
+    }
+    tabStopTurnKey = nextKey;
+    if (nextKey !== null) {
+      const next = tickByKey.get(nextKey);
+      if (next && next.btn.tabIndex !== 0) next.btn.tabIndex = 0;
+    }
+  };
+
+  /**
+   * @param {string | null} nextKey
+   * @param {boolean} [scrollTick]
+   */
+  const setActiveTurnKey = (nextKey, scrollTick = false) => {
+    const resolved =
+      nextKey !== null && tickByKey.has(nextKey) ? nextKey : null;
+    if (resolved === activeTurnKey) return;
+    if (activeTurnKey !== null) {
+      const prev = tickByKey.get(activeTurnKey);
+      if (prev && prev.btn.dataset["active"] !== "false") {
+        prev.btn.dataset["active"] = "false";
+      }
+    }
+    activeTurnKey = resolved;
+    if (resolved !== null) {
+      const next = tickByKey.get(resolved);
+      if (next) {
+        if (next.btn.dataset["active"] !== "true") {
+          next.btn.dataset["active"] = "true";
+        }
+        if (scrollTick) {
+          next.btn.scrollIntoView?.({ block: "nearest" });
+        }
+      }
+    }
+  };
 
   /**
    * @returns {readonly HTMLElement[]}
@@ -82,9 +198,7 @@ export function mountTurnNavigator(
     const bestId = chosen?.dataset["turnId"] ?? null;
     if (bestId !== visibleTurnId) {
       visibleTurnId = bestId;
-      for (const entry of tickByKey.values()) {
-        entry.btn.dataset["active"] = String(entry.turnId === visibleTurnId);
-      }
+      setActiveTurnKey(visibleTurnId ?? fallbackActiveId, true);
     }
   };
 
@@ -105,10 +219,24 @@ export function mountTurnNavigator(
   bag.listen(options.viewport, "scroll", scheduleScrollSpy, {
     passive: true,
   });
+  bag.listen(
+    track,
+    "scroll",
+    () => {
+      if (previewOwnerKey !== null && !previewEl.hidden) {
+        const owner = tickByKey.get(previewOwnerKey);
+        if (owner) syncPreviewPosition(owner);
+      }
+    },
+    { passive: true },
+  );
 
   bag.listen(nav, "keydown", (/** @type {KeyboardEvent} */ event) => {
-    const ticks = Array.from(tickByKey.values(), (entry) => entry.btn);
-    const index = ticks.findIndex((btn) => btn === event.target);
+    if (orderedIds.length === 0) return;
+    const targetBtn = /** @type {HTMLButtonElement | null} */ (event.target);
+    const index = orderedIds.findIndex(
+      (id) => tickByKey.get(id)?.btn === targetBtn,
+    );
     if (index < 0) return;
     /** @type {number} */
     let next;
@@ -117,19 +245,24 @@ export function mountTurnNavigator(
         next = Math.max(0, index - 1);
         break;
       case "ArrowDown":
-        next = Math.min(ticks.length - 1, index + 1);
+        next = Math.min(orderedIds.length - 1, index + 1);
         break;
       case "Home":
         next = 0;
         break;
       case "End":
-        next = ticks.length - 1;
+        next = orderedIds.length - 1;
         break;
       default:
         return;
     }
     event.preventDefault();
-    ticks[next]?.focus();
+    const nextEntry = tickByKey.get(/** @type {string} */ (orderedIds[next]));
+    if (nextEntry) {
+      setTabStop(nextEntry.turnId);
+      nextEntry.btn.scrollIntoView?.({ block: "nearest" });
+      nextEntry.btn.focus();
+    }
   });
 
   /**
@@ -163,97 +296,182 @@ export function mountTurnNavigator(
     activeTurnId,
   ) => {
     currentItems = items;
-    const nextSig = items.map((i) => i.turnId).join("\0");
-    if (nextSig !== cachedTurnSig) {
-      cachedTurnSig = nextSig;
-      cachedTurnEls = [];
-    }
+    fallbackActiveId = activeTurnId ?? null;
+
     if (items.length <= 1) {
-      nav.hidden = true;
-      nav.replaceChildren();
-      tickByKey.clear();
+      if (!nav.hidden) nav.hidden = true;
+      if (tickByKey.size > 0) {
+        track.replaceChildren();
+        tickByKey.clear();
+      }
+      if (!previewEl.hidden) previewEl.hidden = true;
+      orderedIds = [];
+      cachedTurnEls = [];
+      activeTurnKey = null;
+      tabStopTurnKey = null;
+      hoveredKey = null;
+      previewOwnerKey = null;
       return;
     }
 
-    nav.hidden = false;
-    const focused = items.find(
-      (item) => tickByKey.get(item.turnId)?.btn === doc.activeElement,
-    );
-    /** @type {Set<string>} */
-    const seen = new Set();
-    for (const item of items) {
-      seen.add(item.turnId);
+    const wasHidden = Boolean(nav.hidden);
+    if (wasHidden) nav.hidden = false;
+
+    const orderChanged =
+      items.length !== orderedIds.length ||
+      items.some((item, idx) => item.turnId !== orderedIds[idx]);
+    if (orderChanged) {
+      cachedTurnEls = [];
+    }
+
+    const seen = orderChanged ? /** @type {Set<string>} */ (new Set()) : null;
+    /** @type {HTMLButtonElement[] | null} */
+    const desiredButtons = orderChanged ? [] : null;
+    const pendingSuffix = options.pendingActionLabel ?? "Action required";
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = /** @type {TurnRailItem} */ (items[idx]);
+      seen?.add(item.turnId);
       let entry = tickByKey.get(item.turnId);
       if (!entry) {
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.className = "aui-turn-rail__tick";
+        btn.tabIndex = -1;
+        btn.dataset["active"] = "false";
+        btn.dataset["turnId"] = item.turnId;
         const bar = doc.createElement("span");
         bar.className = "aui-turn-rail__bar";
-        const preview = doc.createElement("span");
-        preview.className = "aui-turn-rail__preview";
-        preview.hidden = true;
-        btn.append(bar, preview);
+        btn.appendChild(bar);
 
-        btn.addEventListener("click", () => scrollToTurn(item));
+        /** @type {MountedRailTick} */
+        const created = {
+          btn,
+          turnId: item.turnId,
+          item,
+          previewText: "",
+        };
+
+        btn.addEventListener("click", () => scrollToTurn(created.item));
         btn.addEventListener("pointerenter", () => {
-          hoveredKey = item.turnId;
-          preview.hidden = false;
+          hoveredKey = created.turnId;
+          showPreview(created);
         });
         btn.addEventListener("pointerleave", () => {
-          if (hoveredKey === item.turnId) hoveredKey = null;
-          preview.hidden = true;
+          if (hoveredKey === created.turnId) hoveredKey = null;
+          if (doc.activeElement !== btn) {
+            hidePreviewIfOwned(created.turnId);
+          }
         });
         btn.addEventListener("focus", () => {
-          for (const tick of tickByKey.values())
-            tick.btn.tabIndex = tick.btn === btn ? 0 : -1;
-          preview.hidden = false;
+          setTabStop(created.turnId);
+          btn.scrollIntoView?.({ block: "nearest" });
+          showPreview(created);
         });
         btn.addEventListener("blur", () => {
-          preview.hidden = true;
+          if (hoveredKey !== created.turnId) {
+            hidePreviewIfOwned(created.turnId);
+          }
         });
 
-        entry = { btn, preview, turnId: item.turnId };
+        entry = created;
         tickByKey.set(item.turnId, entry);
-        nav.appendChild(btn);
       }
+
       entry.turnId = item.turnId;
-      entry.btn.tabIndex = item === (focused ?? items[0]) ? 0 : -1;
+      entry.item = item;
+      desiredButtons?.push(entry.btn);
+
       const turnLabel =
         options.turnLabel?.(item.turnIndex) ?? `Turn ${item.turnIndex}`;
-      const ariaLabel = item.label ? `${turnLabel}: ${item.label}` : turnLabel;
+      const baseAria = item.label ? `${turnLabel}: ${item.label}` : turnLabel;
+      const ariaLabel = item.hasPendingInteraction
+        ? `${baseAria} (${pendingSuffix})`
+        : baseAria;
       if (entry.btn.ariaLabel !== ariaLabel) entry.btn.ariaLabel = ariaLabel;
-      const status = item.hasFailure
-        ? "failed"
-        : item.isStreaming
-          ? "running"
-          : "completed";
-      if (entry.btn.dataset["status"] !== status)
+
+      const status = item.hasPendingInteraction
+        ? "requires_action"
+        : item.hasFailure
+          ? "failed"
+          : item.isStreaming
+            ? "running"
+            : "completed";
+      if (entry.btn.dataset["status"] !== status) {
         entry.btn.dataset["status"] = status;
-      const isActive =
-        (visibleTurnId !== null && item.turnId === visibleTurnId) ||
-        (visibleTurnId === null &&
-          activeTurnId !== undefined &&
-          activeTurnId !== null &&
-          item.turnId === activeTurnId);
-      if (entry.btn.dataset["active"] !== String(isActive))
-        entry.btn.dataset["active"] = String(isActive);
-      const preview = item.preview
+      }
+
+      const previewBase = item.preview
         ? `${item.turnIndex}. ${item.label} — ${item.preview}`
         : item.label
           ? `${item.turnIndex}. ${item.label}`
           : turnLabel;
-      if (entry.preview.textContent !== preview)
-        entry.preview.textContent = preview;
-    }
-
-    for (const [k, entry] of [...tickByKey]) {
-      if (!seen.has(k)) {
-        entry.btn.remove();
-        tickByKey.delete(k);
+      const nextPreviewText = item.hasPendingInteraction
+        ? `${previewBase} (${pendingSuffix})`
+        : previewBase;
+      if (entry.previewText !== nextPreviewText) {
+        entry.previewText = nextPreviewText;
+        if (previewOwnerKey === entry.turnId && !previewEl.hidden) {
+          previewEl.textContent = nextPreviewText;
+        }
       }
     }
-    scheduleScrollSpy();
+
+    if (orderChanged && seen && desiredButtons) {
+      for (const [k, entry] of [...tickByKey]) {
+        if (!seen.has(k)) {
+          if (hoveredKey === k) hoveredKey = null;
+          if (previewOwnerKey === k) {
+            previewOwnerKey = null;
+            previewEl.hidden = true;
+          }
+          if (activeTurnKey === k) activeTurnKey = null;
+          if (tabStopTurnKey === k) tabStopTurnKey = null;
+          entry.btn.remove();
+          tickByKey.delete(k);
+        }
+      }
+      for (let idx = 0; idx < desiredButtons.length; idx += 1) {
+        const target = /** @type {HTMLButtonElement} */ (desiredButtons[idx]);
+        const current = track.children.item(idx);
+        if (current !== target) {
+          track.insertBefore(target, current);
+        }
+      }
+      while (track.children.length > desiredButtons.length) {
+        track.lastElementChild?.remove();
+      }
+      orderedIds = items.map((it) => it.turnId);
+    }
+
+    /** @type {string | null} */
+    let focusedKey = null;
+    if (track.contains(doc.activeElement)) {
+      for (const entry of tickByKey.values()) {
+        if (entry.btn === doc.activeElement) {
+          focusedKey = entry.turnId;
+          break;
+        }
+      }
+    }
+    const nextTabStopKey =
+      focusedKey ??
+      (tabStopTurnKey !== null && tickByKey.has(tabStopTurnKey)
+        ? tabStopTurnKey
+        : /** @type {TurnRailItem} */ (items[0]).turnId);
+    setTabStop(nextTabStopKey);
+
+    const desiredActiveKey =
+      visibleTurnId !== null && tickByKey.has(visibleTurnId)
+        ? visibleTurnId
+        : fallbackActiveId !== null && tickByKey.has(fallbackActiveId)
+          ? fallbackActiveId
+          : null;
+    setActiveTurnKey(desiredActiveKey, orderChanged || wasHidden);
+
+    if (orderChanged || wasHidden) {
+      scheduleScrollSpy();
+    }
   };
 
   return {

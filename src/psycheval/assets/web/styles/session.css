@@ -982,7 +982,7 @@
   }
 
   @container aui-session (inline-size >= 560px) {
-    .aui-turn-rail {
+    .aui-turn-rail:not([hidden]) {
       position: absolute;
       inset-block: var(--aui-space-4);
       inset-inline-end: var(--aui-space-1-5);
@@ -991,17 +991,37 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
-      gap: var(--aui-space-1);
+      justify-content: safe center;
+      overflow: visible;
       pointer-events: auto;
     }
   }
 
+  .aui-turn-rail__track {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--aui-space-1);
+    inline-size: 100%;
+    max-block-size: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+
+  .aui-turn-rail__track::-webkit-scrollbar {
+    display: none;
+  }
+
   .aui-turn-rail__tick {
     position: relative;
+    flex: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    min-inline-size: 24px;
+    min-block-size: 24px;
     inline-size: 24px;
     block-size: 24px;
     padding: 0;
@@ -1012,10 +1032,16 @@
   }
 
   @media (pointer: coarse) {
+    .aui-turn-rail__tick {
+      min-block-size: 28px;
+      block-size: 28px;
+    }
+
     .aui-turn-rail__tick::after {
       content: "";
       position: absolute;
-      inset: -10px;
+      inset-block: -2px;
+      inset-inline: -10px;
     }
   }
 
@@ -1045,6 +1071,10 @@
     background: var(--aui-state-info-solid);
   }
 
+  .aui-turn-rail__tick[data-status="requires_action"] .aui-turn-rail__bar {
+    background: var(--aui-state-warn-solid);
+  }
+
   .aui-turn-rail__tick[data-status="failed"] .aui-turn-rail__bar {
     background: var(--aui-state-danger-solid);
   }
@@ -1066,7 +1096,7 @@
   .aui-turn-rail__preview {
     position: absolute;
     inset-inline-end: calc(100% + var(--aui-space-2));
-    inset-block-start: 50%;
+    inset-block-start: var(--aui-turn-preview-y, 50%);
     transform: translateY(-50%);
     z-index: 30;
     inline-size: 220px;

@@ -228,12 +228,15 @@ export function mountSessionOrganizer(
         ),
       save: t("save", "Save"),
       cancel: t("cancel", "Cancel"),
+      copySessionId: t("acp_copy_session_id", "Copy session ID"),
+      copiedSessionId: t("acp_copied_session_id", "Session ID copied."),
       pinSession: t("acp_pin", "Pin session"),
       unpinSession: t("acp_unpin", "Unpin session"),
       pinnedBadge: t("acp_pinned", "Pinned"),
       archiveSession: t("acp_archive", "Archive session"),
       restoreSession: t("acp_restore", "Restore session"),
       deleteSession: t("acp_delete_session", "Delete session"),
+      confirmDeleteAction: t("delete", "Delete"),
       confirmDelete: (title) =>
         formatMessage("acp_confirm_delete_session", "Delete “{title}”?", {
           title,

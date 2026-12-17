@@ -5,6 +5,7 @@
  */
 import { getOwnerDocument } from "../vendor/pretty-aui/core/dom.js";
 import { bindMenuBehavior } from "../vendor/pretty-aui/core/overlays.js";
+import { createIcon } from "./icons.js";
 
 /**
  * @typedef {| { readonly kind?: "action"; readonly id: string; readonly label: string; readonly disabled?: boolean; readonly checked?: boolean; } | { readonly kind: "link"; readonly id: string; readonly label: string; readonly href: string; } | { readonly kind: "separator" }} MenuEntryDescriptor
@@ -84,12 +85,16 @@ export function createMenu(options) {
     btn.type = "button";
     btn.className = "aui-menu__item";
     btn.dataset["menuId"] = item.id;
-    btn.textContent = item.label;
     if (item.disabled) btn.disabled = true;
     if (item.checked !== undefined) {
+      const labelSpan = doc.createElement("span");
+      labelSpan.className = "aui-menu__label";
+      labelSpan.textContent = item.label;
+      btn.append(labelSpan, createIcon({ doc, name: "check", size: 14 }));
       btn.setAttribute("role", "menuitemcheckbox");
       btn.setAttribute("aria-checked", String(item.checked));
     } else {
+      btn.textContent = item.label;
       btn.setAttribute("role", "menuitem");
     }
     menu.appendChild(btn);

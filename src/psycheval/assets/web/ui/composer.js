@@ -43,7 +43,7 @@ import { createIcon, setButtonIcon } from "./icons.js";
  */
 
 /**
- * @typedef {{ readonly placeholder?: string; readonly send?: string; readonly sending?: string; readonly steer?: string; readonly queue?: string; readonly stop?: string; readonly add?: string; readonly attachFile?: string; readonly attachImage?: string; readonly restoreDraft?: string; readonly removeAttachment?: string; readonly recallQueued?: string; readonly removeQueued?: string; readonly planHeading?: string; readonly queuedAttachments?: (count: number) => string; readonly filesUnsupported?: string; readonly fileErrorBudget?: string; readonly fileErrorDecode?: string; readonly imagesUnsupported?: string; readonly imageErrorType?: string; readonly imageErrorDecode?: string; readonly imageErrorDimensions?: string; readonly imageErrorBudget?: string; readonly imageErrorCount?: string; }} ComposerLabels
+ * @typedef {{ readonly placeholder?: string; readonly send?: string; readonly sending?: string; readonly steer?: string; readonly queue?: string; readonly stop?: string; readonly add?: string; readonly attachFile?: string; readonly attachImage?: string; readonly restoreDraft?: string; readonly removeAttachment?: string; readonly recallQueued?: string; readonly removeQueued?: string; readonly planHeading?: string; readonly queuedAttachments?: (count: number) => string; readonly filesUnsupported?: string; readonly fileErrorBudget?: string; readonly fileErrorDecode?: string; readonly imagesUnsupported?: string; readonly imageErrorType?: string; readonly imageErrorDecode?: string; readonly imageErrorDimensions?: string; readonly imageErrorBudget?: string; readonly imageErrorCount?: string; readonly draftTooLong?: (currentChars: number, maxChars: number) => string; readonly queueFull?: (maxQueued: number) => string; }} ComposerLabels
  */
 
 /**
@@ -400,8 +400,30 @@ export function mountComposer(options) {
   let currentActiveTurnId;
   let currentDraftLocked = false;
   let currentQueuedCount = 0;
+  let currentMaxDraftChars = store.composer.maxDraftChars;
+  let showingDraftLimitError = false;
   /** @type {SessionPhase | null} */
   let currentPhase = null;
+
+  /**
+   * @returns {boolean}
+   */
+  const syncDraftLimitFeedback = () => {
+    const len = textarea.value.length;
+    const overLimit = hasDraftSession && len > currentMaxDraftChars;
+    if (overLimit) {
+      showingDraftLimitError = true;
+      errorBanner.hidden = false;
+      errorBanner.textContent = labels?.draftTooLong
+        ? labels.draftTooLong(len, currentMaxDraftChars)
+        : `Draft exceeds the ${currentMaxDraftChars.toLocaleString()}-character limit (${len.toLocaleString()} / ${currentMaxDraftChars.toLocaleString()}). Shorten it before sending.`;
+    } else if (showingDraftLimitError) {
+      showingDraftLimitError = false;
+      errorBanner.hidden = true;
+      errorBanner.textContent = "";
+    }
+    return overLimit;
+  };
 
   const clearSendingIndicator = () => {
     delete sendBtn.dataset["sending"];
@@ -423,6 +445,7 @@ export function mountComposer(options) {
     const isCancelling = phase === "cancelling";
     const busy = isInterruptPhase || isCancelling;
 
+    const isOverDraftLimit = textarea.value.length > currentMaxDraftChars;
     const hasTrimmedText = textarea.value.trim().length > 0;
     const hasPayload = hasTrimmedText || previousAttachments.length > 0;
 
@@ -438,6 +461,14 @@ export function mountComposer(options) {
       !canSteerCapable &&
       isInterruptPhase &&
       options.enablePromptQueue !== false;
+
+    const canDispatchSteer =
+      canSteerCapable && hasTrimmedText && !isOverDraftLimit;
+    const canDispatchQueue =
+      canQueueCapable &&
+      hasPayload &&
+      !isOverDraftLimit &&
+      currentQueuedCount < MAX_QUEUED_PROMPTS;
 
     if (isCancelling) {
       clearSendingIndicator();
@@ -467,11 +498,8 @@ export function mountComposer(options) {
     const shouldShowStop =
       isInterruptPhase &&
       options.onInterrupt !== undefined &&
-      (canSteerCapable
-        ? !hasTrimmedText && previousAttachments.length === 0
-        : canQueueCapable
-          ? !hasPayload
-          : true);
+      !canDispatchSteer &&
+      !canDispatchQueue;
 
     if (shouldShowStop) {
       primaryMode = "stop";
@@ -485,7 +513,7 @@ export function mountComposer(options) {
       primaryMode = "steer";
       sendBtn.dataset["mode"] = "steer";
       setButtonIcon(sendBtn, "arrow-up", labels?.steer ?? "Steer");
-      sendBtn.disabled = !hasTrimmedText;
+      sendBtn.disabled = !canDispatchSteer;
       return;
     }
 
@@ -493,15 +521,15 @@ export function mountComposer(options) {
       primaryMode = "queue";
       sendBtn.dataset["mode"] = "queue";
       setButtonIcon(sendBtn, "clock", labels?.queue ?? "Queue");
-      sendBtn.disabled =
-        !hasPayload || currentQueuedCount >= MAX_QUEUED_PROMPTS;
+      sendBtn.disabled = !canDispatchQueue;
       return;
     }
 
     primaryMode = "send";
     delete sendBtn.dataset["mode"];
     setButtonIcon(sendBtn, "arrow-up", labels?.send ?? "Send");
-    sendBtn.disabled = busy || !canSend || currentDraftLocked || !hasPayload;
+    sendBtn.disabled =
+      busy || !canSend || currentDraftLocked || !hasPayload || isOverDraftLimit;
   };
   /**
  * @typedef {{ readonly reqId: number; readonly sessionKey: SessionKey; readonly draftEpoch: number; readonly textSnapshot: string; readonly replaceStart: number; readonly replaceEnd: number; readonly caretOffset: number; readonly activeTurnId: string | undefined; readonly workspaceKey: string; readonly agentId: string; }} TriggerQueryContext
@@ -944,6 +972,8 @@ export function mountComposer(options) {
   let lastPlan;
   /** @type {SessionKey | null} */
   let queueSession = null;
+  /** @type {HTMLElement | null} */
+  let queueFullRow = null;
   /** @type {ComposerDraftSnapshot["attachments"]} */
   let previousAttachments = [];
 
@@ -1035,10 +1065,18 @@ export function mountComposer(options) {
       return;
     }
 
-    // Synchronous preflight on each file so oversized/unsupported files fail immediately without invoking FileReader
+    // Synchronous preflight on each file so oversized/unsupported files and aggregate frame-budget overflows fail immediately without invoking FileReader
     /** @type {Array<{ readonly file: File; readonly kind: ComposerAttachmentKind; readonly effectiveMime: string; }>} */
     const admitted = [];
-    let projectedCount = store.composer.getSnapshot(sk).attachments.length;
+    const initialSnap = store.composer.getSnapshot(sk);
+    const maxFrameChars = store.composer.maxTransportFrameChars;
+    let projectedCount = initialSnap.attachments.length;
+    let projectedFrameChars = initialSnap.text.length;
+    for (const existingAtt of initialSnap.attachments) {
+      projectedFrameChars += existingAtt.dataBase64
+        ? existingAtt.dataBase64.length
+        : Math.ceil(existingAtt.byteLength / 3) * 4;
+    }
     for (const file of files) {
       const rawMime = file.type.trim().toLowerCase();
       const inferredImgMime =
@@ -1073,7 +1111,19 @@ export function mountComposer(options) {
         );
         continue;
       }
+      const estimatedEncodedBytes = Math.ceil(file.size / 3) * 4;
+      if (
+        maxFrameChars !== undefined &&
+        maxFrameChars > 0 &&
+        projectedFrameChars + estimatedEncodedBytes > maxFrameChars
+      ) {
+        failures.push(
+          `${file.name}: ${localizeAdmissionError("IMAGE_BUDGET_EXCEEDED", "Attachment exceeds transport frame budget after base64 encoding", kind)}`,
+        );
+        continue;
+      }
       projectedCount += 1;
+      projectedFrameChars += estimatedEncodedBytes;
       admitted.push({ file, kind, effectiveMime });
     }
     publishErrors();
@@ -1107,19 +1157,18 @@ export function mountComposer(options) {
           }
         }
         if (!isStillCurrent()) return;
-        if (kind === "image" && headerBytes) {
-          const dimCheck = store.composer.canAcceptAttachment(sk, {
-            mimeType: effectiveMime,
-            byteLength: file.size,
-            headerBytes,
-          });
-          if (dimCheck.ok === false) {
-            failures.push(
-              `${file.name}: ${localizeAdmissionError(dimCheck.code, dimCheck.message, kind)}`,
-            );
-            publishErrors();
-            continue;
-          }
+        const preReadCheck = store.composer.canAcceptAttachment(sk, {
+          ...(kind === "file" ? { kind: "file" } : {}),
+          mimeType: effectiveMime,
+          byteLength: file.size,
+          ...(headerBytes ? { headerBytes } : {}),
+        });
+        if (preReadCheck.ok === false) {
+          failures.push(
+            `${file.name}: ${localizeAdmissionError(preReadCheck.code, preReadCheck.message, kind)}`,
+          );
+          publishErrors();
+          continue;
         }
         /** @type {ComposerAttachmentInput | undefined} */
         let att;
@@ -1135,6 +1184,23 @@ export function mountComposer(options) {
           if (!isStillCurrent()) {
             att.revokePreview?.();
             return;
+          }
+          const postReadCheck = store.composer.canAcceptAttachment(sk, {
+            ...(kind === "file" ? { kind: "file" } : {}),
+            mimeType: att.mimeType,
+            byteLength: att.byteLength,
+            ...(att.dataBase64 !== undefined
+              ? { base64Length: att.dataBase64.length }
+              : {}),
+            ...(headerBytes ? { headerBytes } : {}),
+          });
+          if (postReadCheck.ok === false) {
+            att.revokePreview?.();
+            failures.push(
+              `${file.name}: ${localizeAdmissionError(postReadCheck.code, postReadCheck.message, kind)}`,
+            );
+            publishErrors();
+            continue;
           }
           store.composer.addAttachment(sk, att);
         } catch (err) {
@@ -1166,7 +1232,12 @@ export function mountComposer(options) {
   bag.listen(textarea, "input", () => {
     const sk = options.getSessionKey();
     if (!sk) return;
-    store.composer.setText(sk, textarea.value);
+    const rawValue = textarea.value;
+    store.composer.setText(sk, rawValue);
+    if (textarea.value !== rawValue) {
+      textarea.value = rawValue;
+    }
+    syncDraftLimitFeedback();
     syncTextareaHeight();
     if (!imeComposing) {
       updateTriggerPopup();
@@ -1392,8 +1463,32 @@ export function mountComposer(options) {
       options.onInterrupt?.(sk, currentActiveTurnId);
       return;
     }
+    if (syncDraftLimitFeedback()) {
+      syncPrimaryButton();
+      return;
+    }
+    /**
+     * @param {unknown} err
+     */
+    const reportDispatchError = (err) => {
+      showingDraftLimitError = false;
+      errorSession = sk;
+      try {
+        errorEpoch = store.composer.getSnapshot(sk).draftEpoch;
+      } catch {
+        errorEpoch = null;
+      }
+      errorBanner.hidden = false;
+      errorBanner.textContent =
+        err instanceof Error ? err.message : String(err);
+      syncPrimaryButton();
+    };
     if (primaryMode === "steer") {
-      options.onSteer?.(sk, currentActiveTurnId);
+      try {
+        options.onSteer?.(sk, currentActiveTurnId);
+      } catch (err) {
+        reportDispatchError(err);
+      }
       return;
     }
     if (primaryMode === "queue") {
@@ -1402,13 +1497,15 @@ export function mountComposer(options) {
         closePopup();
         sync(store.composer.getSnapshot(sk), currentPhase);
       } catch (err) {
-        errorBanner.hidden = false;
-        errorBanner.textContent =
-          err instanceof Error ? err.message : String(err);
+        reportDispatchError(err);
       }
       return;
     }
-    options.onSend(sk);
+    try {
+      options.onSend(sk);
+    } catch (err) {
+      reportDispatchError(err);
+    }
   });
 
   bag.listen(restoreBtn, "click", () => {
@@ -1487,10 +1584,13 @@ export function mountComposer(options) {
 
     if (!draft) {
       hasDraftSession = false;
+      showingDraftLimitError = false;
       currentDraftLocked = true;
       currentQueuedCount = 0;
       lastPlan = undefined;
       queuedRows.clear();
+      queueFullRow?.remove();
+      queueFullRow = null;
       queueDock.replaceChildren();
       previousAttachments = [];
       attachmentStrip.replaceChildren();
@@ -1518,6 +1618,7 @@ export function mountComposer(options) {
     }
 
     hasDraftSession = true;
+    currentMaxDraftChars = draft.maxDraftChars;
     currentDraftLocked = draft.locked;
     currentQueuedCount = draft.queuedPrompts.length;
     textarea.disabled = phase === "cancelling";
@@ -1534,6 +1635,7 @@ export function mountComposer(options) {
     if (textarea.value !== draft.text) {
       textarea.value = draft.text;
     }
+    syncDraftLimitFeedback();
     if (
       textarea.value !== lastMeasuredText ||
       variantChanged ||
@@ -1583,6 +1685,7 @@ export function mountComposer(options) {
     if (queueSession !== draft.sessionKey) {
       queueDock.replaceChildren();
       queuedRows.clear();
+      queueFullRow = null;
       queueSession = draft.sessionKey;
     }
     const queuedIds = new Set(draft.queuedPrompts.map((entry) => entry.id));
@@ -1633,7 +1736,32 @@ export function mountComposer(options) {
       qActions.append(recallBtn, delBtn);
       row.appendChild(qActions);
       queuedRows.set(q.id, { row, recall: recallBtn });
-      queueDock.appendChild(row);
+      if (queueFullRow?.parentElement === queueDock) {
+        queueDock.insertBefore(row, queueFullRow);
+      } else {
+        queueDock.appendChild(row);
+      }
+    }
+    if (draft.queuedPrompts.length >= MAX_QUEUED_PROMPTS) {
+      if (!queueFullRow) {
+        queueFullRow = createElement(doc, "div", "aui-composer__dock-row");
+        queueFullRow.dataset["queueFull"] = "true";
+        queueFullRow.appendChild(
+          createElement(
+            doc,
+            "span",
+            "aui-composer__dock-text",
+            labels?.queueFull
+              ? labels.queueFull(MAX_QUEUED_PROMPTS)
+              : `Queue full (${MAX_QUEUED_PROMPTS} / ${MAX_QUEUED_PROMPTS})`,
+          ),
+        );
+      }
+      if (queueFullRow.parentElement !== queueDock) {
+        queueDock.appendChild(queueFullRow);
+      }
+    } else if (queueFullRow) {
+      queueFullRow.remove();
     }
 
     // Attachments strip (preserve existing <img> preview nodes across typing)

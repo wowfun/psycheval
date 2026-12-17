@@ -5,6 +5,7 @@
  * @typedef {import("./icons.js").IconName} IconName
  * @typedef {import("./tool-blocks.js").ToolBlockLabels} ToolBlockLabels
  */
+import { reconcileChildren } from "../vendor/pretty-aui/core/dom.js";
 import { isToolStatusActive } from "../vendor/pretty-aui/session/tools.js";
 import { createIcon } from "./icons.js";
 import { createRichToolBlock, isAllowedToolUri } from "./tool-blocks.js";
@@ -167,6 +168,92 @@ export function createToolCard(options) {
 
   /** @type {Map<string, MountedToolCard>} */
   const subCards = new Map();
+  const CHILD_PAGE_SIZE = 24;
+  let visibleChildLimit = CHILD_PAGE_SIZE;
+  /** @type {HTMLButtonElement | undefined} */
+  let moreSubcallsBtn;
+
+  /**
+   * @param {readonly SessionToolItem[]} subs
+   */
+  const renderSubCalls = (subs) => {
+    if (!subs.length) {
+      subcallHost.hidden = true;
+      visibleChildLimit = CHILD_PAGE_SIZE;
+      for (const child of subCards.values()) child.destroy();
+      subCards.clear();
+      subcallHost.replaceChildren();
+      return;
+    }
+    subcallHost.hidden = false;
+    const headSubs = subs.slice(0, visibleChildLimit);
+    /** @type {SessionToolItem[]} */
+    const pinnedTailSubs = [];
+    for (let i = visibleChildLimit; i < subs.length; i += 1) {
+      const sub = /** @type {SessionToolItem} */ (subs[i]);
+      if (
+        isToolStatusActive(sub.status) ||
+        subCards.get(sub.id)?.element.open === true
+      ) {
+        pinnedTailSubs.push(sub);
+      }
+    }
+    const hiddenCount = subs.length - headSubs.length - pinnedTailSubs.length;
+    /** @type {Set<string>} */
+    const seen = new Set();
+    /** @type {HTMLElement[]} */
+    const orderedNodes = [];
+
+    /**
+     * @param {SessionToolItem} sub
+     */
+    const mountOrUpdateChild = (sub) => {
+      seen.add(sub.id);
+      let c = subCards.get(sub.id);
+      if (!c) {
+        c = createToolCard({
+          doc,
+          item: sub,
+          ...(options.labels !== undefined ? { labels: options.labels } : {}),
+        });
+        subCards.set(sub.id, c);
+      } else {
+        c.update(sub);
+      }
+      orderedNodes.push(c.element);
+    };
+
+    for (const sub of headSubs) mountOrUpdateChild(sub);
+
+    if (hiddenCount > 0) {
+      if (!moreSubcallsBtn) {
+        moreSubcallsBtn = el(doc, "button", "aui-tool-block__more");
+        moreSubcallsBtn.type = "button";
+        moreSubcallsBtn.dataset["subcallMore"] = "true";
+        moreSubcallsBtn.addEventListener("click", () => {
+          visibleChildLimit += CHILD_PAGE_SIZE;
+          renderSubCalls(latest.subCalls ?? []);
+        });
+      }
+      const nextText = options.labels?.showMoreSubcalls
+        ? options.labels.showMoreSubcalls(hiddenCount)
+        : `Show ${hiddenCount} more`;
+      if (moreSubcallsBtn.textContent !== nextText) {
+        moreSubcallsBtn.textContent = nextText;
+      }
+      orderedNodes.push(moreSubcallsBtn);
+    }
+
+    for (const sub of pinnedTailSubs) mountOrUpdateChild(sub);
+
+    for (const [id, c] of [...subCards]) {
+      if (!seen.has(id)) {
+        c.destroy();
+        subCards.delete(id);
+      }
+    }
+    reconcileChildren(subcallHost, orderedNodes);
+  };
 
   /**
    * @param {SessionToolItem} item
@@ -347,35 +434,7 @@ export function createToolCard(options) {
     );
     supplementary.hidden = !supplementary.childElementCount;
 
-    const subs = item.subCalls ?? [];
-    if (!subs.length) {
-      subcallHost.hidden = true;
-      for (const child of subCards.values()) child.destroy();
-      subCards.clear();
-    } else {
-      subcallHost.hidden = false;
-      /** @type {Set<string>} */
-      const seen = new Set();
-      for (const sub of subs) {
-        seen.add(sub.id);
-        let c = subCards.get(sub.id);
-        if (!c) {
-          c = createToolCard({
-            doc,
-            item: sub,
-            ...(options.labels !== undefined ? { labels: options.labels } : {}),
-          });
-          subCards.set(sub.id, c);
-          subcallHost.append(c.element);
-        } else c.update(sub);
-      }
-      for (const [id, c] of [...subCards]) {
-        if (!seen.has(id)) {
-          c.destroy();
-          subCards.delete(id);
-        }
-      }
-    }
+    renderSubCalls(item.subCalls ?? []);
   };
 
   details.addEventListener("toggle", renderBody);

@@ -1055,8 +1055,11 @@ so the Agent settings are accessible. Navigation preserves the chat controller.
 While an Agent is running or waiting for a decision, Enter or the queue button
 adds a message to the current conversation. Up to five messages wait in order.
 You can remove a queued message or return it to an empty draft for editing.
-Automatic sending waits for a connected, idle conversation with an empty
-composer. The queue lives in the current browser session controller.
+Automatic sending waits for the panel to observe the connected conversation
+finish its turn with an empty composer. The queue lives in the current browser
+session controller. Drafts over 262,144 UTF-16 code units stay editable, but
+must be shortened before sending or queuing. With reduced motion enabled,
+progress indicators rotate more slowly and the arc length stays fixed.
 
 Copilot uses the workspace's light palette for its native controls and scrollbars
 regardless of the operating system theme. The wheel supplies its browser modules
@@ -1070,6 +1073,9 @@ The host connection controls follow controller connection state, including
 bounded retries after an unexpected transport loss and manual retry. Rapid disconnects share the same retry budget until a connection stays stable. Automatic recovery reopens the same remote sessions through the existing controller, retaining their observed transcript and unsent drafts. A dispatched prompt is never submitted again automatically. Updating the Agent catalog preserves a connection while its Agent remains available.
 
 Each selected session opens at its latest message. The transcript announces turn starts and outcomes and keeps failed and cancelled outcomes visible. Timed requests pause when the user focuses them.
+Pressing Escape with focus inside a permission card cancels that request and
+keeps Copilot open. The turn rail marks requests that need attention. Tool
+cards reveal additional nested calls in groups of 24.
 Reopening a connected drawer focuses the composer. The composer text area and
 model search stay borderless on focus. Keyboard navigation highlights the
 focused model option.
@@ -1077,8 +1083,10 @@ In a chat at least 560 CSS pixels wide, a rail on the right lets users jump
 between turns once there are two or more.
 Settled requests show the selected Agent option verbatim or a localized
 outcome. Generic tool calls without output show their input as the copyable
-fallback. Terminal updates preserve completed lines and apply ANSI changes to
-the active line.
+fallback. The terminal prompt shows the working directory's final component.
+The command and its output wrap to fit their panes. Both support independent
+vertical keyboard scrolling. Terminal updates preserve completed lines and
+apply ANSI changes to the active line.
 
 A toolbar immediately above the composer displays Prompts and References as text buttons, in that order, aligned with the left edge of the input. References follows
 the current workspace object selected by the user or an explicit location. A change

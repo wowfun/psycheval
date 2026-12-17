@@ -24,7 +24,7 @@
   .aui-menu {
     z-index: 60;
     inline-size: max-content;
-    min-inline-size: min(7.5rem, calc(100vw - 16px));
+    min-inline-size: 0;
     max-inline-size: min(300px, var(--aui-available-width, calc(100vw - 16px)));
     max-block-size: min(
       380px,
@@ -71,10 +71,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--aui-space-2);
+    gap: var(--aui-space-1-5);
     inline-size: 100%;
     min-block-size: var(--aui-space-control-md);
-    padding: var(--aui-space-1-5) var(--aui-space-2-5);
+    padding: var(--aui-space-1-5) var(--aui-space-2);
     border: 0;
     border-radius: var(--aui-radius-sm);
     background: transparent;
@@ -106,19 +106,34 @@
     cursor: not-allowed;
   }
 
-  .aui-menu__item[aria-checked] {
-    justify-content: flex-start;
+  .aui-menu__label {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
 
-  .aui-menu__item[aria-checked]::before {
+  .aui-menu__item:is([aria-checked], [aria-selected]) {
+    gap: var(--aui-space-1);
+    padding-inline-end: var(--aui-space-1-5);
+  }
+
+  .aui-menu__item[aria-checked] > .aui-icon:last-child {
+    flex: none;
+    margin-inline-start: auto;
+  }
+
+  .aui-menu__item[aria-checked="false"] > .aui-icon:last-child {
+    visibility: hidden;
+  }
+
+  .aui-menu__item[aria-checked]:not(:has(> .aui-icon))::after {
     content: "";
     flex: none;
-    inline-size: 1rem;
-    color: var(--aui-accent-brand);
-    font-weight: 600;
+    inline-size: 14px;
+    margin-inline-start: auto;
+    text-align: center;
   }
 
-  .aui-menu__item[aria-checked="true"]::before {
+  .aui-menu__item[aria-checked="true"]:not(:has(> .aui-icon))::after {
     content: "✓" / "";
   }
 

@@ -14,7 +14,7 @@ import { isToolStatusActive } from "../vendor/pretty-aui/session/tools.js";
  */
 
 /**
- * @typedef {{ readonly copy?: string; readonly copied?: string; readonly truncated?: string; readonly terminalTitle?: string; readonly terminalCommand?: string; readonly terminalOutput?: string; readonly noOutput?: string; readonly inputLabel?: string; readonly outputLabel?: string; readonly statusLabel?: (status: string) => string; readonly showMoreLines?: (remaining: number) => string; readonly showLessLines?: string; }} ToolBlockLabels
+ * @typedef {{ readonly copy?: string; readonly copied?: string; readonly truncated?: string; readonly terminalTitle?: string; readonly terminalCommand?: string; readonly terminalOutput?: string; readonly noOutput?: string; readonly inputLabel?: string; readonly outputLabel?: string; readonly statusLabel?: (status: string) => string; readonly showMoreLines?: (remaining: number) => string; readonly showMoreSubcalls?: (remaining: number) => string; readonly showLessLines?: string; }} ToolBlockLabels
  */
 
 const INITIAL_ROW_LIMIT = 20;
@@ -207,6 +207,25 @@ function renderTerminalLine(doc, line, committed) {
 }
 
 /**
+ * @param {SessionToolItem} item
+ * @param {number} textLength
+ * @returns {{ readonly hasCursor: boolean; readonly startOffset: number; readonly endOffset: number | undefined; }}
+ */
+function resolveToolStreamOffsets(
+  item,
+  textLength,
+) {
+  const endOffset = item.outputOffset;
+  const hasCursor =
+    item.outputEpoch !== undefined &&
+    (endOffset !== undefined || item.outputStartOffset !== undefined);
+  const startOffset =
+    item.outputStartOffset ??
+    (endOffset !== undefined ? Math.max(0, endOffset - textLength) : 0);
+  return { hasCursor, startOffset, endOffset };
+}
+
+/**
  * @param {HTMLElement} viewport
  */
 function mountTerminalOutput(viewport) {
@@ -219,7 +238,8 @@ function mountTerminalOutput(viewport) {
   /** @type {number | undefined} */
   let prevEpoch;
   /** @type {number | undefined} */
-  let prevOffset;
+  let prevEndOffset;
+  let prevStartOffset = 0;
   let renderedTotalCommitted = 0;
   let renderedDropped = 0;
   let renderedCommittedCount = 0;
@@ -230,7 +250,9 @@ function mountTerminalOutput(viewport) {
     /** @type {string} */ output,
     /** @type {string} */ truncationMarker,
     /** @type {number | undefined} */ epoch,
-    /** @type {number | undefined} */ offset,
+    /** @type {number} */ startOffset,
+    /** @type {number | undefined} */ endOffset,
+    /** @type {boolean} */ hasStreamCursor,
     /** @type {boolean} */ reset,
     /** @type {boolean} */ followTail,
   ) => {
@@ -257,14 +279,14 @@ function mountTerminalOutput(viewport) {
       truncationNode.remove();
     }
 
-    const hasStreamCursor = epoch !== undefined && offset !== undefined;
     /** @type {string} */
     let delta;
     let shouldReset = reset;
-    if (hasStreamCursor) {
+    if (hasStreamCursor && endOffset !== undefined) {
+      const windowAdvanced = startOffset !== prevStartOffset;
       const deltaLen =
-        prevEpoch === epoch && prevOffset !== undefined
-          ? offset - prevOffset
+        !windowAdvanced && prevEpoch === epoch && prevEndOffset !== undefined
+          ? endOffset - prevEndOffset
           : -1;
       if (!shouldReset && deltaLen >= 0 && deltaLen <= output.length) {
         delta = deltaLen === 0 ? "" : output.slice(output.length - deltaLen);
@@ -273,16 +295,25 @@ function mountTerminalOutput(viewport) {
         delta = output;
       }
       prevEpoch = epoch;
-      prevOffset = offset;
+      prevStartOffset = startOffset;
+      prevEndOffset = endOffset;
+      previousOutput = "";
     } else {
-      if (!shouldReset && output.startsWith(previousOutput)) {
+      if (
+        !shouldReset &&
+        startOffset === prevStartOffset &&
+        output.startsWith(previousOutput)
+      ) {
         delta = output.slice(previousOutput.length);
       } else {
         shouldReset = true;
         delta = output;
       }
+      prevEpoch = epoch;
+      prevStartOffset = startOffset;
+      prevEndOffset = endOffset;
+      previousOutput = output;
     }
-    previousOutput = output;
 
     if (shouldReset) {
       linesHost.replaceChildren();
@@ -322,12 +353,12 @@ function mountTerminalOutput(viewport) {
       const element = renderTerminalLine(doc, /** @type {AnsiLine} */ (unreadLines[i]), committed);
       fragment.append(element);
       if (committed) {
-        renderedTotalCommitted += 1;
         renderedCommittedCount += 1;
       } else {
         activeLine = element;
       }
     }
+    renderedTotalCommitted = buffer.droppedLines + buffer.committedLineCount;
     linesHost.append(fragment);
     if (wasAtBottom && viewport.scrollHeight > viewport.clientHeight) {
       viewport.scrollTop = viewport.scrollHeight;
@@ -426,6 +457,36 @@ export function createRichToolBlock(options) {
   /** @type {SessionToolItem} */
   let currentItem;
   let lastTerminalCommandKey = "";
+  /** @type {string | undefined} */
+  let cachedRawIn;
+  let cachedFormattedIn = "";
+  /** @type {Text | null} */
+  let ioOutTextNode = null;
+  /** @type {number | undefined} */
+  let prevIoOutEpoch;
+  let prevIoOutStartOffset = 0;
+  /** @type {number | undefined} */
+  let prevIoOutEndOffset;
+  let prevIoOutTruncationMarker = "";
+  let prevIoOutString = "";
+
+  const clearIoPaneDom = () => {
+    if (cachedRawIn !== undefined || ioInText.textContent) {
+      cachedRawIn = undefined;
+      cachedFormattedIn = "";
+      ioInText.textContent = "";
+    }
+    if (ioOutTextNode !== null || ioOutText.textContent) {
+      ioOutText.replaceChildren();
+      ioOutTextNode = null;
+      prevIoOutEpoch = undefined;
+      prevIoOutStartOffset = 0;
+      prevIoOutEndOffset = undefined;
+      prevIoOutTruncationMarker = "";
+      prevIoOutString = "";
+      delete ioOutText.dataset["error"];
+    }
+  };
 
   /**
    * @param {number} n
@@ -498,6 +559,10 @@ export function createRichToolBlock(options) {
       lastTerminalCommandKey = "";
       root.classList.toggle("aui-tool-block--terminal", terminal);
       root.classList.toggle("aui-tool-block--io", isIoDualPane);
+      for (const pane of [header, viewport]) {
+        if (terminal) pane.tabIndex = 0;
+        else pane.removeAttribute("tabindex");
+      }
       header.role = terminal ? "group" : null;
       header.ariaLabel = terminal
         ? (labels?.terminalCommand ?? "Command")
@@ -513,6 +578,9 @@ export function createRichToolBlock(options) {
       }
       if (presentation.kind !== "code") {
         delete viewport.dataset["codeViewport"];
+      }
+      if (!isIoDualPane) {
+        clearIoPaneDom();
       }
     }
 
@@ -531,33 +599,94 @@ export function createRichToolBlock(options) {
         presentation.kind === "io"
           ? (presentation.inputJson ?? item.inputText ?? "")
           : (item.inputText ?? "");
-      const formattedIn = rawIn ? formatDisplayInput(rawIn) : "";
-      const outBody =
-        presentation.kind === "io"
-          ? (presentation.outputJson ?? item.outputText)
-          : item.outputText;
-      const fullOut = outBody ? `${truncationMarker}${outBody}` : "";
-
-      const hasIn = formattedIn.length > 0;
-      const hasOut = fullOut.length > 0;
-
+      const rawInChanged = rawIn !== cachedRawIn;
+      if (rawInChanged) {
+        cachedRawIn = rawIn;
+        cachedFormattedIn = rawIn ? formatDisplayInput(rawIn) : "";
+      }
+      const hasIn = cachedFormattedIn.length > 0;
       ioInSection.hidden = !hasIn;
-      if (hasIn && ioInText.textContent !== formattedIn) {
-        ioInText.textContent = formattedIn;
+      if (hasIn) {
+        if (rawInChanged || !ioInText.firstChild) {
+          ioInText.textContent = cachedFormattedIn;
+        }
+      } else if (ioInText.firstChild) {
+        ioInText.textContent = "";
       }
 
-      ioDivider.hidden = !(hasIn && hasOut);
+      const usingCustomIoJson =
+        presentation.kind === "io" && presentation.outputJson !== undefined;
+      const outBody = usingCustomIoJson
+        ? /** @type {string} */ (presentation.outputJson)
+        : item.outputText;
+      const hasOut = Boolean(outBody);
 
+      ioDivider.hidden = !(hasIn && hasOut);
       ioOutSection.hidden = !hasOut;
+
       if (hasOut) {
-        if (ioOutText.textContent !== fullOut) {
-          ioOutText.textContent = fullOut;
+        const streamInfo = usingCustomIoJson
+          ? { hasCursor: false, startOffset: 0, endOffset: undefined }
+          : resolveToolStreamOffsets(item, outBody.length);
+        let appendedIncrementally = false;
+        if (ioOutTextNode && truncationMarker === prevIoOutTruncationMarker) {
+          if (streamInfo.hasCursor && streamInfo.endOffset !== undefined) {
+            const deltaLen =
+              streamInfo.startOffset === prevIoOutStartOffset &&
+              item.outputEpoch === prevIoOutEpoch &&
+              prevIoOutEndOffset !== undefined
+                ? streamInfo.endOffset - prevIoOutEndOffset
+                : -1;
+            if (deltaLen >= 0 && deltaLen <= outBody.length) {
+              if (deltaLen > 0) {
+                ioOutTextNode.appendData(
+                  outBody.slice(outBody.length - deltaLen),
+                );
+              }
+              appendedIncrementally = true;
+            }
+          } else if (
+            streamInfo.startOffset === prevIoOutStartOffset &&
+            outBody.startsWith(prevIoOutString)
+          ) {
+            const delta = outBody.slice(prevIoOutString.length);
+            if (delta) {
+              ioOutTextNode.appendData(delta);
+            }
+            appendedIncrementally = true;
+          }
         }
+        if (!appendedIncrementally) {
+          const fullOut = `${truncationMarker}${outBody}`;
+          if (!ioOutTextNode || ioOutText.firstChild !== ioOutTextNode) {
+            ioOutTextNode = doc.createTextNode(fullOut);
+            ioOutText.replaceChildren(ioOutTextNode);
+          } else {
+            ioOutTextNode.data = fullOut;
+          }
+        }
+        prevIoOutEpoch = item.outputEpoch;
+        prevIoOutStartOffset = streamInfo.startOffset;
+        prevIoOutEndOffset = streamInfo.endOffset;
+        prevIoOutTruncationMarker = truncationMarker;
+        prevIoOutString = streamInfo.hasCursor ? "" : outBody;
+
         if (item.status === "failed") {
-          ioOutText.dataset["error"] = "true";
-        } else {
+          if (ioOutText.dataset["error"] !== "true") {
+            ioOutText.dataset["error"] = "true";
+          }
+        } else if (ioOutText.dataset["error"] !== undefined) {
           delete ioOutText.dataset["error"];
         }
+      } else if (ioOutTextNode !== null || ioOutText.firstChild) {
+        ioOutText.replaceChildren();
+        ioOutTextNode = null;
+        prevIoOutEpoch = undefined;
+        prevIoOutStartOffset = 0;
+        prevIoOutEndOffset = undefined;
+        prevIoOutTruncationMarker = "";
+        prevIoOutString = "";
+        delete ioOutText.dataset["error"];
       }
 
       const copyHost = hasIn ? ioInSection : hasOut ? ioOutSection : undefined;
@@ -650,18 +779,26 @@ export function createRichToolBlock(options) {
         delete root.dataset["hasBody"];
       }
 
+      const streamInfo = resolveToolStreamOffsets(item, item.outputText.length);
+      const prevStreamInfo =
+        previous?.presentation.kind === "terminal"
+          ? resolveToolStreamOffsets(previous, previous.outputText.length)
+          : null;
       if (
         previous?.presentation.kind !== "terminal" ||
         previous.outputText !== item.outputText ||
         previous.outputEpoch !== item.outputEpoch ||
-        previous.outputOffset !== item.outputOffset ||
+        prevStreamInfo?.startOffset !== streamInfo.startOffset ||
+        prevStreamInfo?.endOffset !== streamInfo.endOffset ||
         previous.outputTruncated !== item.outputTruncated
       ) {
         updateTerminal?.(
           item.outputText,
           truncationMarker,
           item.outputEpoch,
-          item.outputOffset,
+          streamInfo.startOffset,
+          streamInfo.endOffset,
+          streamInfo.hasCursor,
           previous?.presentation.kind !== "terminal",
           isToolStatusActive(item.status),
         );
@@ -671,7 +808,14 @@ export function createRichToolBlock(options) {
     } else if (presentation.kind === "read") {
       viewport.hidden = false;
       terminalEmpty.hidden = true;
-      titleEl.textContent = `${presentation.path}${presentation.startLine !== undefined ? (presentation.endLine !== undefined ? `:${presentation.startLine}-${presentation.endLine}` : `:${presentation.startLine}`) : ""}`;
+      const startLine = presentation.startLine;
+      const validEndLine =
+        startLine !== undefined &&
+        presentation.endLine !== undefined &&
+        presentation.endLine >= startLine
+          ? presentation.endLine
+          : undefined;
+      titleEl.textContent = `${presentation.path}${startLine !== undefined ? (validEndLine !== undefined ? `:${startLine}-${validEndLine}` : `:${startLine}`) : ""}`;
       const st = presentation.startLine ?? 1;
       const count = expanded ? MAX_ROWS / 2 : 4;
       const sliced = sliceHeadAndTailLines(item.outputText, count, count);

@@ -25,7 +25,7 @@ function isOngoingDotState(state) {
  * @typedef {{ readonly element: HTMLSpanElement; update(state: SemanticDotState | string, pulse?: boolean): void; }} MountedStateDot
  */
 
-const ONGOING_PERIOD_MS = 1_500;
+const ONGOING_PERIOD_MS = 3_000;
 
 /**
  * @param {CreateStateDotOptions} [options]
@@ -38,27 +38,36 @@ export function createStateDot(
   const dot = doc.createElement("span");
   dot.className = "aui-state-dot";
 
-  const track = doc.createElement("span");
-  track.className = "aui-state-dot__track";
-  const rotor = doc.createElement("span");
-  rotor.className = "aui-state-dot__rotor";
+  let spinnerMounted = false;
+  /**
+   * @returns {void}
+   */
+  const ensureSpinnerSubtree = () => {
+    if (spinnerMounted) return;
+    spinnerMounted = true;
 
-  const clipLeft = doc.createElement("span");
-  clipLeft.className = "aui-state-dot__clip";
-  clipLeft.dataset["side"] = "left";
-  const arcLeft = doc.createElement("span");
-  arcLeft.className = "aui-state-dot__arc";
-  clipLeft.appendChild(arcLeft);
+    const track = doc.createElement("span");
+    track.className = "aui-state-dot__track";
+    const rotor = doc.createElement("span");
+    rotor.className = "aui-state-dot__rotor";
 
-  const clipRight = doc.createElement("span");
-  clipRight.className = "aui-state-dot__clip";
-  clipRight.dataset["side"] = "right";
-  const arcRight = doc.createElement("span");
-  arcRight.className = "aui-state-dot__arc";
-  clipRight.appendChild(arcRight);
+    const clipLeft = doc.createElement("span");
+    clipLeft.className = "aui-state-dot__clip";
+    clipLeft.dataset["side"] = "left";
+    const arcLeft = doc.createElement("span");
+    arcLeft.className = "aui-state-dot__arc";
+    clipLeft.appendChild(arcLeft);
 
-  rotor.append(clipLeft, clipRight);
-  dot.append(track, rotor);
+    const clipRight = doc.createElement("span");
+    clipRight.className = "aui-state-dot__clip";
+    clipRight.dataset["side"] = "right";
+    const arcRight = doc.createElement("span");
+    arcRight.className = "aui-state-dot__arc";
+    clipRight.appendChild(arcRight);
+
+    rotor.append(clipLeft, clipRight);
+    dot.append(track, rotor);
+  };
 
   if (options.ariaLabel) {
     dot.setAttribute("role", "img");
@@ -68,28 +77,43 @@ export function createStateDot(
   }
 
   let wasOngoing = false;
+  /** @type {string | undefined} */
+  let lastState;
+  /** @type {boolean | undefined} */
+  let lastPulse;
+
   /**
    * @param {SemanticDotState | string} state
    * @param {boolean} [pulse]
    * @returns {void}
    */
   const update = (state, pulse) => {
-    dot.dataset["state"] = state;
     const ongoing = isOngoingDotState(state);
+    const shouldPulse = Boolean(pulse && !ongoing);
+    if (state === lastState && shouldPulse === lastPulse) {
+      return;
+    }
+    if (state !== lastState) {
+      lastState = state;
+      dot.dataset["state"] = state;
+    }
     if (ongoing) {
-      dot.dataset["ongoing"] = "true";
+      ensureSpinnerSubtree();
       if (!wasOngoing) {
+        dot.dataset["ongoing"] = "true";
         dot.style.setProperty(
           "--aui-state-dot-phase",
           `-${Date.now() % ONGOING_PERIOD_MS}ms`,
         );
       }
-    } else {
+    } else if (wasOngoing) {
       delete dot.dataset["ongoing"];
     }
     wasOngoing = ongoing;
-    const shouldPulse = Boolean(pulse && !ongoing);
-    dot.dataset["pulse"] = shouldPulse ? "true" : "false";
+    if (shouldPulse !== lastPulse) {
+      lastPulse = shouldPulse;
+      dot.dataset["pulse"] = shouldPulse ? "true" : "false";
+    }
   };
 
   update(options.state ?? "idle", options.pulse);
