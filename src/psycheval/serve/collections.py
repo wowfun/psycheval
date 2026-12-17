@@ -23,16 +23,11 @@ from psycheval.serve.api_http import ProblemException, json_response, operation_
 from psycheval.serve.api_models import MAX_FILL_OWNERS, StrictRequest
 from psycheval.serve.api_support import writable_runtime
 from psycheval.serve.cell_writes import write_cell_groups
-from psycheval.serve.visibility import project_harbor_inventory
+from psycheval.serve.task_rows import project_task_dataset
 from psycheval.state.collections import (
     CollectionConflict,
     CollectionStore,
     directory_identity,
-)
-from psycheval.state.comments import (
-    TaskCommentStore,
-    attach_task_comments,
-    resolve_dataset_comment_key,
 )
 from psycheval.state.job_visibility import JobVisibility, rule_revision, validate_rule
 from psycheval.state.jobs import managed_config
@@ -244,24 +239,7 @@ class WorkspaceCollections:
             error = value.get("error")
             if error and role != "admin":
                 error = "Dataset unavailable"
-            projected = project_harbor_inventory({"datasets": [value]}, role)[
-                "datasets"
-            ][0]
-            dataset_key = resolve_dataset_comment_key(
-                Path(dataset.path),
-                dataset_id=dataset.id,
-                dataset_format=dataset.format,
-            )
-            dataset_comments = TaskCommentStore(self.workspace).read_dataset(
-                dataset_key
-            )
-            projected["tasks"] = [
-                attach_task_comments(
-                    task, dataset_comments.get(str(task.get("directory") or ""))
-                )
-                for task in projected.get("tasks", [])
-                if isinstance(task, dict)
-            ]
+            projected = project_task_dataset(value, role, self.workspace, dataset)
             overlay = self.store.read("dataset", Path(dataset.path))
             projected.update(
                 note=overlay["note"], collection_revision=overlay["revision"]

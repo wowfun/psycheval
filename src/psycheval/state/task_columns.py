@@ -3,12 +3,14 @@
 import hashlib
 import json
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from psycheval.file_access import blocking_file_lease, file_change_stamp
 from psycheval.jobs.storage import read_bytes, safe_path, write_text
 from psycheval.state.collections import CollectionConflict
+
+TaskColumnType = Literal["text", "enum", "number", "boolean", "list"]
 
 
 def _normalize_column(item: dict[str, Any]) -> dict[str, Any]:

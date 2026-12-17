@@ -7,7 +7,6 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote
 
@@ -63,14 +62,23 @@ from psycheval.serve.api_support import harbor_workspace, writable_runtime
 from psycheval.serve.cell_writes import validate_cell_groups, write_cell_groups
 from psycheval.serve.harbor_workspace import HarborWorkspaceError, config_revision
 from psycheval.serve.summary_xlsx import EXCEL_CONTENT_TYPE
+from psycheval.serve.task_rows import (
+    ITEM_COLUMNS,
+    TASK_COLUMNS,
+    is_item_column,
+    item_row,
+    metadata_columns,
+    project_task_dataset,
+    task_json_rows,
+    task_row,
+)
 from psycheval.serve.visibility import (
-    project_harbor_inventory,
     project_harbor_task_summary,
     project_harbor_text_file,
 )
 from psycheval.state.catalog import ReconcileScope
 from psycheval.state.collections import CollectionConflict
-from psycheval.state.task_columns import TaskColumns
+from psycheval.state.task_columns import TaskColumns, TaskColumnType
 
 BUILTIN_SUMMARY_GROUPINGS = frozenset(
     ("overall", "dataset", "category", "difficulty", "tags")
@@ -93,7 +101,7 @@ MAX_METADATA_TARGETS = 100_000
 class TaskColumnDefinition(_Request):
     key: CustomMetadataKey
     granularity: Literal["task", "item"] = "task"
-    type: Literal["text", "enum", "number", "boolean", "list"]
+    type: TaskColumnType
     options: list[str] = Field(default_factory=list)
     annotator_editable: bool = False
 
@@ -262,41 +270,6 @@ class TaskExport(_Request):
         raise ValueError(f"Invalid Task summary grouping: {value}")
 
 
-TASK_COLUMNS = {
-    "dataset": ("harbor_dataset", "Dataset"),
-    "task": ("task", "Task"),
-    "tags": ("tags", "Tags"),
-    "instruction": ("task_instruction", "Instruction"),
-    "skill_count": ("task_skills", "Skills"),
-    "input_file_count": ("task_files", "Files"),
-    "has_prepare": ("task_prepare", "Prepare"),
-    "rule_count": ("task_rules", "Rules"),
-    "rubric_count": ("task_rubrics", "Rubrics"),
-    "scoring_item_count": ("task_scoring_items", "Scoring items"),
-    "task_comments": ("task_comments", "Task comments"),
-    "scoring_comment_count": ("scoring_comments", "Scoring comments"),
-}
-ITEM_COLUMNS = {
-    key: value
-    for key, value in TASK_COLUMNS.items()
-    if key
-    not in {
-        "rule_count",
-        "rubric_count",
-        "scoring_item_count",
-        "scoring_comment_count",
-    }
-} | {
-    "step": ("task_scoring_step", "Step"),
-    "id": ("task_scoring_id", "ID"),
-    "type": ("task_scoring_type", "Type"),
-    "question": ("task_scoring_question", "Question"),
-    "pass_criteria": ("task_scoring_pass", "Pass criteria"),
-    "fail_criteria": ("task_scoring_fail", "Fail criteria"),
-    "scope_limits": ("task_scoring_scope", "Scope limits"),
-    "artifact_refs": ("task_scoring_artifacts", "Artifact refs"),
-    "scoring_comments": ("comments", "Comments"),
-}
 SUMMARY_COLUMNS = {
     "group": ("summary_group_by", "Group by"),
     "task_count": ("tasks", "Tasks"),
@@ -327,7 +300,7 @@ class SummaryMetric:
         kind, separator, option = measure.partition("/")
         if kind not in ("number", "boolean", "enum", "list"):
             return None
-        item_level = _item_column(column)
+        item_level = is_item_column(column)
         if not item_level and not is_custom_column_id(column):
             return None
         if separator and (not option or "/" in option or kind not in ("enum", "list")):
@@ -441,55 +414,25 @@ def task_summary(
     return result
 
 
-def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, Any]]:
-    from psycheval.state.comments import (
-        TaskCommentStore,
-        attach_task_comments,
-        resolve_dataset_comment_key,
+def read_task_dataset(library, dataset_id, role):
+    config_path = getattr(library, "config_path", None)
+    datasets = getattr(getattr(library, "config", None), "harbor_datasets", ())
+    dataset = next((item for item in datasets if item.id == dataset_id), None)
+    value = library.task_inventory(dataset_id)["datasets"][0]
+    return project_task_dataset(
+        value, role, config_path.parent if config_path else None, dataset
     )
 
-    config_path = getattr(library, "config_path", None)
-    comment_store = (
-        TaskCommentStore(config_path.parent) if config_path is not None else None
-    )
-    harbor_datasets = getattr(getattr(library, "config", None), "harbor_datasets", ())
+
+def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, Any]]:
     datasets = {}
     for ref in request.rows:
         if ref.dataset_id not in datasets:
-            projected = project_harbor_inventory(
-                library.task_inventory(ref.dataset_id), role
-            )
-            dataset_cfg = next(
-                (item for item in harbor_datasets if item.id == ref.dataset_id),
-                None,
-            )
-            dataset_comments = (
-                comment_store.read_dataset(
-                    resolve_dataset_comment_key(
-                        Path(dataset_cfg.path),
-                        dataset_id=dataset_cfg.id,
-                        dataset_format=dataset_cfg.format,
-                    )
-                )
-                if comment_store is not None and dataset_cfg is not None
-                else {}
-            )
+            projected = read_task_dataset(library, ref.dataset_id, role)
             datasets[ref.dataset_id] = {
-                task["directory"]: attach_task_comments(
-                    task, dataset_comments.get(str(task.get("directory") or ""))
-                )
-                for task in projected["datasets"][0]["tasks"]
+                task["directory"]: task for task in projected["tasks"]
             }
-    custom_columns = [
-        (key, parse_custom_column_id(key))
-        for key in request.columns
-        if is_custom_column_id(key)
-    ]
-    item_columns = [
-        (key, parse_custom_column_id(key.removeprefix("item-")))
-        for key in request.columns
-        if _item_column(key)
-    ]
+    custom_columns, item_columns = metadata_columns(request.columns)
     result, seen, item_indexes = [], set(), {}
     for ref in request.rows:
         task = datasets[ref.dataset_id].get(ref.task)
@@ -503,29 +446,12 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
         if identity in seen:
             continue
         seen.add(identity)
-        custom_metadata = (
-            task.get("custom_metadata")
-            if isinstance(task.get("custom_metadata"), dict)
-            else {}
-        )
-        row: dict[str, Any] = {
-            "dataset": ref.dataset_id,
-            "task": ref.task,
-            **{
-                key: task.get(key)
-                for key in TASK_COLUMNS
-                if key not in {"dataset", "task"}
-            },
-            **{
-                column_id: custom_metadata.get(raw_key)
-                for column_id, raw_key in custom_columns
-            },
-        }
+        row = task_row(ref.dataset_id, task, custom_columns)
         if request.mode == "summary":
             row.update(
                 category=task.get("category"),
                 difficulty=task.get("difficulty"),
-                custom_metadata=custom_metadata,
+                custom_metadata=task.get("custom_metadata") or {},
                 scoring_items=task.get("scoring_items", []),
             )
         if request.mode == "items":
@@ -540,31 +466,12 @@ def task_export_rows(library, request: TaskExport, role: str) -> list[dict[str, 
                 raise HarborWorkspaceError(
                     "Scoring items changed; refresh before exporting"
                 )
-            row = {
-                **row,
-                **{
-                    key: (
-                        (item or {}).get("comments", [])
-                        if key == "scoring_comments"
-                        else (item or {}).get(key)
-                    )
-                    for key in ITEM_COLUMNS
-                    if key not in TASK_COLUMNS
-                },
-            }
-            metadata = (item or {}).get("custom_metadata") or {}
-            row.update({key: metadata.get(raw_key) for key, raw_key in item_columns})
+            row = item_row(row, item, item_columns)
         result.append(row)
     if request.mode != "summary":
         return result
     return task_summary(
         result, request.group_by, request.columns, request.comparison_groups
-    )
-
-
-def _item_column(key: str) -> bool:
-    return key.startswith("item-meta:") and is_custom_column_id(
-        key.removeprefix("item-")
     )
 
 
@@ -576,16 +483,8 @@ def _valid_export_column(
     if mode == "summary":
         return SummaryMetric.parse(key) is not None
     return (mode in {"tasks", "items"} and is_custom_column_id(key)) or (
-        mode == "items" and _item_column(key)
+        mode == "items" and is_item_column(key)
     )
-
-
-def _json_export_key(key: str) -> str:
-    if _item_column(key):
-        return "item-meta:" + parse_custom_column_id(key.removeprefix("item-"))
-    if is_custom_column_id(key):
-        return f"meta:{parse_custom_column_id(key)}"
-    return key
 
 
 def build_task_export(
@@ -605,8 +504,7 @@ def build_task_export(
         raise HarborWorkspaceError("Invalid Task export columns")
     filename = f"peval-task-{request.mode}"
     if request.kind == "json":
-        keys = [(key, _json_export_key(key)) for key in columns]
-        projected = [{name: row.get(key) for key, name in keys} for row in rows]
+        projected = list(task_json_rows(rows, columns))
         return (
             (json.dumps(projected, ensure_ascii=False, indent=2) + "\n").encode(),
             "application/json; charset=utf-8",
@@ -629,7 +527,7 @@ def build_task_export(
             metric = SummaryMetric.parse(key) if request.mode == "summary" else None
             if metric:
                 title = metric.title(messages)
-            elif _item_column(key):
+            elif is_item_column(key):
                 title = f"{parse_custom_column_id(key.removeprefix('item-'))} · {messages['scoring_item']}"
             elif is_custom_column_id(key):
                 title = parse_custom_column_id(key)
