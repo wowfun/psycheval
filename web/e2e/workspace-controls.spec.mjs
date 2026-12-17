@@ -33,6 +33,7 @@ for (const locale of ["en", "zh-CN"]) test(`toolbar menus and transient feedback
     await actions.locator("summary").click();
     await expect(actions.locator("[data-source-state-action]")).toBeEnabled();
     await expect(actions.locator("[data-report-attach]")).toBeEnabled();
+    const grouping = page.locator(".summary-dimension-control");
     for (const width of [1440, 850, 390]) {
       await page.setViewportSize({ width, height: 900 });
       for (const [name, menu] of [["view", view], ["actions", actions]]) {
@@ -44,6 +45,14 @@ for (const locale of ["en", "zh-CN"]) test(`toolbar menus and transient feedback
         await page.screenshot({ path: testInfo.outputPath(`${name}-${locale}-${width}.png`) });
         await menu.locator("summary").press("Escape");
       }
+      await grouping.locator("summary").click();
+      const labels = grouping.locator("[data-dimension] label");
+      await expect(labels.first()).toBeVisible();
+      const wrappedOrOverflowing = await labels.evaluateAll(items => items.filter(label =>
+        label.clientHeight >= 2 * parseFloat(getComputedStyle(label).lineHeight) || label.scrollWidth > label.clientWidth
+      ).map(label => label.textContent));
+      expect(wrappedOrOverflowing).toEqual([]);
+      await grouping.locator("summary").press("Escape");
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.clock.install();

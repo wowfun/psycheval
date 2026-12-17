@@ -148,6 +148,9 @@
 .column-control-row[hidden] { display:none; }
 .column-control-panel > p { margin:8px 11px; overflow-wrap:anywhere; }
 .column-control-panel > p:empty { display:none; }
+.summary-dimension-control .column-control-row {
+  grid-template-columns:minmax(0,1fr) auto;
+}
 .summary-metric-control .column-control-row {
   grid-template-columns:minmax(0,1fr) auto auto;
 }
