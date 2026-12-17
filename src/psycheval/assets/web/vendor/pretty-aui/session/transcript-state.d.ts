@@ -93,6 +93,7 @@ export interface SessionMessageItem {
     readonly id: string;
     readonly role: "user" | "assistant" | "thought";
     readonly turnId?: string;
+    readonly segmentId?: string;
     readonly text: string;
     readonly contentRevision: number;
     readonly outputEpoch?: number;
@@ -290,6 +291,13 @@ export interface ExternalInteractionSettlementInput {
     };
     readonly resolution?: InteractionResolution;
 }
+export interface RespondInteractionParams {
+    readonly sessionKey: SessionKey;
+    readonly interactionId: string;
+    readonly expectedTurnId?: string;
+    readonly expectedRegistrationId?: string;
+    readonly resolution: InteractionResolution;
+}
 export interface ConversationStoreOptions {
     maxSessions?: number;
     maxItemsPerSession?: number;
@@ -300,7 +308,10 @@ export interface ConversationStoreOptions {
     maxItemChars?: number;
     maxToolOutputChars?: number;
     maxToolLifetimeChars?: number;
+    maxDraftChars?: number;
     maxSingleImageBytes?: number;
+    maxSingleFileBytes?: number;
+    allowFiles?: boolean;
     maxAttachmentsPerDraft?: number;
     maxSentImagePreviews?: number;
     maxTransportFrameChars?: number;
@@ -411,6 +422,9 @@ export interface SessionStore {
         streaming?: boolean;
     }): string;
     readTurnAssistantText?(sessionKey: SessionKey, turnId: string): string | undefined;
+    readMessageSegmentText?(sessionKey: SessionKey, turnId: string, segmentId: string): string | undefined;
+    removeMessageSegment?(sessionKey: SessionKey, turnId: string, segmentId: string): boolean;
+    hasRetainedTurn?(sessionKey: SessionKey, turnId: string): boolean;
     replaceMessageText(params: {
         sessionKey: SessionKey;
         role: "user" | "assistant" | "thought";
@@ -450,17 +464,14 @@ export interface SessionStore {
     }): {
         readonly accepted: boolean;
         readonly interactionId: string;
+        readonly registrationId: string;
         readonly resolution: Promise<InteractionResolution>;
     };
-    respondInteraction(params: {
-        sessionKey: SessionKey;
-        interactionId: string;
-        expectedTurnId?: string;
-        resolution: InteractionResolution;
-    }): void;
-    pauseInteractionTimer(sessionKey: SessionKey, interactionId: string, nowMs?: number): boolean;
-    resumeInteractionTimer(sessionKey: SessionKey, interactionId: string, nowMs?: number): boolean;
-    holdInteractionTimer(sessionKey: SessionKey, interactionId: string): boolean;
+    respondInteraction(params: RespondInteractionParams): void;
+    pauseInteractionTimer(sessionKey: SessionKey, interactionId: string, nowMs?: number, expectedRegistrationId?: string): boolean;
+    resumeInteractionTimer(sessionKey: SessionKey, interactionId: string, nowMs?: number, expectedRegistrationId?: string): boolean;
+    holdInteractionTimer(sessionKey: SessionKey, interactionId: string, expectedRegistrationId?: string): boolean;
+    getInteractionState?(sessionKey: SessionKey, interactionId: string, registrationId?: string): "pending" | "expired" | "settled" | "missing";
     completeElicitationById(elicitationId: string): boolean;
     settleExternalInteraction(params: ExternalInteractionSettlementInput): boolean;
     revokeInteraction(interactionId: string, wireCancelResolution?: InteractionResolution, sessionKey?: SessionKey): boolean;
@@ -483,6 +494,7 @@ type InternalTranscriptItem = {
     id: string;
     role: "user" | "assistant" | "thought";
     turnId: string | undefined;
+    segmentId: string | undefined;
     buffer: TailBuffer;
     contentRevision: number;
     streaming: boolean;
@@ -524,9 +536,13 @@ interface InternalSessionState {
         readonly snap: SessionSnapshot;
     }>;
     itemById: Map<string, InternalTranscriptItem>;
+    segmentsByTurn: Map<string, Map<string, Extract<InternalTranscriptItem, {
+        kind: "message";
+    }>>>;
     toolsByCallId: Map<string, MutableToolRecord>;
     topLevelToolItemByCallId: Map<string, InternalTranscriptItem>;
     provisionalChildrenByParentCallId: Map<string, Set<string>>;
+    registrationOutcomes: Map<string, InteractionOutcome>;
     lastStreamMessageIds: {
         user: string | null;
         assistant: string | null;

@@ -118,6 +118,7 @@ export interface SessionToolItem {
     readonly outputMode: "append" | "replace";
     readonly outputText: string;
     readonly outputEpoch?: number;
+    readonly outputStartOffset?: number;
     readonly outputOffset?: number;
     readonly copyText: string;
     readonly outputTruncated: boolean;
@@ -126,6 +127,8 @@ export interface SessionToolItem {
     readonly supplementary: readonly SupplementaryBlock[];
     readonly subCalls: readonly SessionToolItem[];
 }
+export type ToolUpdateInput = SessionToolUpdateInput;
+export type ToolCallSnapshot = SessionToolItem;
 export interface MutableToolRecord {
     readonly id: string;
     readonly toolCallId: string;

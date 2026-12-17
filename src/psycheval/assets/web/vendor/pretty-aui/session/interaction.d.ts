@@ -71,6 +71,7 @@ export interface InteractionTimerFields {
     readonly timeoutPolicy?: "cancel" | "recommended";
 }
 export interface InteractionSubmissionFields {
+    readonly registrationId?: string;
     readonly submitting?: boolean;
     readonly submitError?: string;
 }
@@ -130,10 +131,11 @@ export interface SettledQuestionAnswerRecord {
     readonly redacted: boolean;
     readonly displayValue?: string;
 }
-export type InteractionOutcome = "selected" | "allowed" | "allowed_for_session" | "denied" | "cancelled" | "answered" | "skipped" | "approved_plan" | "requested_changes" | "submitted" | "declined";
+export type InteractionOutcome = "selected" | "allowed" | "allowed_for_session" | "denied" | "cancelled" | "expired" | "answered" | "skipped" | "approved_plan" | "requested_changes" | "submitted" | "declined";
 export interface SettledInteractionItem {
     readonly id: string;
     readonly interactionId: string;
+    readonly registrationId?: string;
     readonly turnId?: string;
     readonly interactionType: PendingInteraction["type"];
     readonly title: string;
@@ -174,6 +176,7 @@ export interface ElicitationFormModel {
 export declare function extractSchemaFields(schema: Readonly<Record<string, unknown>> | undefined): NormalizedFormField[];
 export declare function createElicitationFormModel(schema: Readonly<Record<string, unknown>> | undefined): ElicitationFormModel;
 export declare function createNeutralInteractionResolution(interaction: PendingInteraction): InteractionResolution;
+export declare function createRecommendedTimeoutResolution(interaction: PendingInteraction): InteractionResolution | null;
 export declare function createTimeoutInteractionResolution(interaction: PendingInteraction): InteractionResolution;
 export declare function findMatchingApprovalOption(options: readonly PermissionOptionItem[], rememberForSession: boolean | undefined): PermissionOptionItem | undefined;
 export declare function validatePermissionResolution(interaction: Extract<PendingInteraction, {

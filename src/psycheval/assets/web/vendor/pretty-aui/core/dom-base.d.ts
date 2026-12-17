@@ -27,3 +27,5 @@ export declare function trackInputModality(doc?: Document): Destroyable & {
 };
 export declare function focusWithoutRing(element: HTMLElement | null | undefined, options?: FocusOptions): void;
 export declare function isCoarsePointer(target?: (Window & typeof globalThis) | Node | null): boolean;
+/** Drop obsolete siblings first so stable controls keep focus. */
+export declare function reconcileChildren(container: HTMLElement, desired: readonly HTMLElement[]): void;

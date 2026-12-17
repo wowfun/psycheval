@@ -75,6 +75,20 @@ export interface AcpControllerOptions {
     readonly cancelAckTimeoutMs?: number;
     readonly host?: AcpHostHooks;
 }
+export type AcpEmbeddedResourceContents = {
+    readonly uri: string;
+    readonly mimeType?: string;
+    readonly text: string;
+} | {
+    readonly uri: string;
+    readonly mimeType?: string;
+    readonly blob: string;
+};
+export interface AcpEmbeddedResourceBlock {
+    readonly type: "resource";
+    readonly resource: AcpEmbeddedResourceContents;
+}
+export type AcpContentBlock = ContentBlock | AcpEmbeddedResourceBlock;
 export interface AcpController {
     readonly store: ConversationStore;
     readonly protocolVersion: AcpProtocolVersion | null;
@@ -99,7 +113,7 @@ export interface AcpController {
      * without disturbing concurrent background sessions.
      */
     resetSession(sessionKey: SessionKey, options?: AcpSessionOptions): Promise<SessionKey>;
-    send(sessionKey: SessionKey, explicitBlocks?: readonly ContentBlock[]): TurnSubmission;
+    send(sessionKey: SessionKey, explicitBlocks?: readonly AcpContentBlock[]): TurnSubmission;
     interrupt(sessionKey: SessionKey, turnId?: string): Promise<void>;
     setConfigOption(sessionKey: SessionKey, configId: string, value: string | boolean): Promise<void>;
     authenticate(methodId: string): Promise<void>;

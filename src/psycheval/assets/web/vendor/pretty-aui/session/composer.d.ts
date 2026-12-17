@@ -1,6 +1,7 @@
 import { type SessionErrorCode } from "./errors.js";
 export { SessionError, type SessionErrorCode, type SessionErrorOptions, } from "./errors.js";
 export type SessionKey = string;
+export declare const DEFAULT_MAX_DRAFT_CHARS = 262144;
 export declare const DEFAULT_MAX_SINGLE_IMAGE_BYTES = 8388608;
 export declare const DEFAULT_MAX_SINGLE_FILE_BYTES = 33554432;
 export declare const DEFAULT_MAX_ATTACHMENTS_PER_DRAFT = 8;
@@ -116,6 +117,7 @@ export interface RecoverableSubmission {
 export interface ComposerDraftSnapshot {
     readonly sessionKey: SessionKey;
     readonly text: string;
+    readonly maxDraftChars: number;
     readonly attachments: readonly ComposerAttachment[];
     readonly queuedPrompts: readonly QueuedPromptItem[];
     readonly pendingConfigIds: readonly string[];
@@ -124,13 +126,16 @@ export interface ComposerDraftSnapshot {
     readonly locked: boolean;
     readonly recoverableSubmission: RecoverableSubmission | null;
 }
+export type ComposerSnapshot = ComposerDraftSnapshot;
 export type ComposerActionFn = (context: {
     readonly sessionKey: SessionKey;
     readonly signal: AbortSignal;
 }) => Promise<string | null | undefined>;
 export interface ComposerManagerOptions {
+    maxDraftChars?: number;
     maxSingleImageBytes?: number;
     maxSingleFileBytes?: number;
+    allowFiles?: boolean;
     maxAttachmentsPerDraft?: number;
     maxSentImagePreviews?: number;
     maxTransportFrameChars?: number;
@@ -142,9 +147,12 @@ export interface ComposerManagerOptions {
         readonly sessionKey: SessionKey;
     }) => void;
 }
+export type CreateComposerManagerOptions = ComposerManagerOptions;
 export interface ComposerManager {
+    readonly maxDraftChars: number;
     readonly maxSingleImageBytes: number;
     readonly maxSingleFileBytes: number;
+    readonly allowFiles: boolean;
     readonly maxAttachmentsPerDraft: number;
     readonly maxSentImagePreviews: number;
     readonly maxTransportFrameChars: number | undefined;
